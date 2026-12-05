@@ -100,6 +100,10 @@ sample, in Noto Sans Arabic) stays one span per word with its letters joined, sc
 - **Email and number fields** are `<input type="text">` with `inputmode="email"` or `inputmode="decimal"`, since
   browsers give `type="email"` and `type="number"` no selection API. Fuju's text controls do not ask for these
   purposes yet; the page supports them (the browser checks set them through the page's debug hook).
+- **Publishing through a symbolic link.** The .NET 11.0.100 WebAssembly SDK fails to publish a project reached through
+  a symbolic link (on macOS, `/tmp` is one) outside the artifacts layout, with or without Fuju: `Source file
+  '<project>/obj/Release/net11.0/_framework/<app>.<hash>.pdb' does not exist for framework asset materialization`.
+  Publish from the real path (`cd -P`), with `UseArtifactsOutput`, or with `-p:DebugType=none`.
 - **Scope.** No CSS layout, native scroll containers or browser-side paragraph measurement: layout and scroll offsets
   are Fuju's. Mobile virtual keyboards are not covered by the automated checks.
 
