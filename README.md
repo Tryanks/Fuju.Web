@@ -107,8 +107,8 @@ Known limits:
 
 - The checks read Chromium's own accessibility tree (through the DevTools Protocol); in Firefox and WebKit they read
   the mirror's DOM, which the browsers then map themselves. No screen reader is driven by the checks.
-- A field is read in its place through `aria-owns`, which browsers map unevenly: where a browser does not, the field is
-  still read once, at its own place in the page (among the drawn elements, before the mirror).
+- A field is read in its place through `aria-owns`. That reading order is checked in Chromium's accessibility tree
+  only; in Firefox and WebKit the checks see that each field is owned, not how the browser orders it.
 - Only the rows of a virtualized list or table that are shown are elements; `aria-rowindex` and `aria-rowcount` say
   where they are among all of them.
 - A number box's name is its field's (`NumberBoxNode.Field`), as Fuju's semantics put it there.
