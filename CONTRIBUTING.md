@@ -47,6 +47,10 @@ dotnet test --project tests/Tryanks.Fuju.Web.Tests/Tryanks.Fuju.Web.Tests.csproj
 dotnet publish tests/Tryanks.Fuju.Web.Tests/Tryanks.Fuju.Web.Tests.csproj -c Release -r osx-arm64 -p:FujuNativeDir=<dir>/
 ```
 
+The tests run under the JIT with a shared library linked from that archive, and linked again only when the archive is
+newer than the library: after a build with Fuju's own library (`dotnet build Tryanks.Fuju.Web.slnx`, for instance),
+`touch <dir>/aarch64-apple-darwin/libfuju_native.a` before the tests.
+
 ## Browser checks
 
 ```sh
