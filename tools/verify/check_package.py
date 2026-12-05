@@ -10,6 +10,7 @@ damage tracking) or any WebGPU code or WGSL shader. With --browser it also opens
 
 --source adds a feed for the Fuju packages, for a Fuju version global.json pins that is not on nuget.org. Exits
 non-zero on the first failure; the temporary directory is removed unless --keep is given.
+Each run leaves its check version of the package (tryanks.fuju.web/0.0.0-check.*) in the NuGet package cache.
 """
 
 import argparse

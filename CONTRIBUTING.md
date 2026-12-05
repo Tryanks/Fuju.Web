@@ -18,9 +18,11 @@ checks and publishes.
   `pip install playwright && python3 -m playwright install chromium firefox webkit` (or run the scripts with
   `uv run --with playwright python3 ...`).
 
-`global.json` pins the Fuju version (`Fuju.Sdk`) the package is built against and depends on; its packages come from
-nuget.org. To build against Fuju packages from another feed, give that feed in a `nuget.config` outside the repository
-(`--configfile`) rather than committing it.
+`global.json` pins the Fuju version (`Fuju.Sdk`) the package is built against and depends on. The repository restores
+from nuget.org only, so the pinned version must be one published there. The current pin, a Fuju build with the seams
+this package needs, is not yet: until it is replaced by a published version, the build (here and in CI) restores only
+with a feed that has it, given in a `nuget.config` outside the repository (`--configfile`; `check_package.py
+--source`) and never committed.
 
 ## Building and testing
 

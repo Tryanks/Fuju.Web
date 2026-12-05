@@ -29,7 +29,7 @@ so that the application's other targets keep Fuju's own platforms:
 ```
 
 Keep `[Main]` on your `App` subclass as usual; `Fuju.Sdk` reads `PlatformEntryAttribute` from the platform package and
-generates the browser entry point. `dotnet publish -c Release` writes the site to `bin/Release/net11.0/browser-wasm/publish/wwwroot`
+generates the browser entry point. `dotnet publish -c Release` writes the site to `bin/Release/net11.0/publish/wwwroot`
 (`artifacts/publish/<project>/release/wwwroot` with `UseArtifactsOutput`).
 
 The application's settings are stored in the page's `localStorage` under its id: `FujuApplicationId`, else
