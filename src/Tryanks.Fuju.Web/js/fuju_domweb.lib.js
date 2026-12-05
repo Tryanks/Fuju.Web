@@ -2584,6 +2584,9 @@ addToLibrary({
       w.a11yRoot = root;
     }
     root.replaceChildren(FujuDomWeb.a11yBuildElement(data, id));
+    // The focused hidden input is named after what has focus, which may just have changed.
+    const active = document.activeElement;
+    if (active === w.input || active === w.password) FujuDomWeb.exposeHiddenInput(w, active);
   }),
 
   fuju_domweb_a11y_destroy__deps: ['$FujuDomWeb'],
