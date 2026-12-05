@@ -10,9 +10,20 @@
     <FujuFrameworkAssembly>true</FujuFrameworkAssembly>
   </PropertyGroup>
 
+  <!--
+    The package's version: FujuVersionPrefix-VersionSuffix. Local packs are "dev"; a preview sets VersionSuffix
+    (-p:VersionSuffix=preview.1), a release sets FujuRelease=true and no suffix.
+  -->
+  <PropertyGroup>
+    <FujuVersionPrefix>0.1.0</FujuVersionPrefix>
+    <FujuVersionSuffix Condition="'$(FujuRelease)' != 'true'">dev</FujuVersionSuffix>
+    <FujuVersionSuffix Condition="'$(VersionSuffix)' != ''">$(VersionSuffix)</FujuVersionSuffix>
+    <VersionPrefix>$(FujuVersionPrefix)</VersionPrefix>
+    <VersionSuffix>$(FujuVersionSuffix)</VersionSuffix>
+  </PropertyGroup>
+
   <PropertyGroup>
     <IsPackable>true</IsPackable>
-    <VersionSuffix Condition="'$(VersionSuffix)' == '' and '$(FujuRelease)' != 'true'">dev</VersionSuffix>
 
     <Authors>Tryanks</Authors>
     <Copyright>Copyright 2026 Tryanks</Copyright>
