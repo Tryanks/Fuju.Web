@@ -12,6 +12,7 @@ using Fuju.Testing;
 using Fuju.Theming;
 using Fuju.Typography;
 using Tryanks.Fuju.Web.Presentation;
+using Tryanks.Fuju.Web.Typography;
 
 namespace Tryanks.Fuju.Web.Tests.Presentation;
 
@@ -337,15 +338,21 @@ public sealed class DomPaintSinkTests
     [TestMethod]
     public void SteadyFramesDoNotAllocate()
     {
+        // The browser's own text system, with the bundled font, so that text spans go through its font descriptors and
+        // glyph advances as they do on the page.
+        using var textSystem = new WebTextSystem();
+        textSystem.AddFont(File.ReadAllBytes(Path.Combine(Build.RepositoryPaths.FindRepoRoot(), "src/Tryanks.Fuju.Web/fonts/default.ttf")));
+        FontId font = textSystem.ResolveFont(new FontDescriptor());
         SteadyPainter painter = null!;
         TextNode label = null!;
         using var ui = DomSinkHarness.Open(() =>
         {
-            painter = new SteadyPainter();
+            painter = new SteadyPainter(font);
             label = UI.Text("Steady text");
             return UI.Column(painter, label);
-        });
+        }, textSystem);
         Assert.IsGreaterThan(0, ui.Decoder.LastCounts.DefineGlyphImage + ui.Decoder.LastCounts.DrawGlyphImage, "the painter draws a run without text");
+        Assert.IsGreaterThan(0, ui.Decoder.LastCounts.DrawGlyphSpan, "the label is drawn as text");
 
         ui.Decoder.Enabled = false;
         long bytes = 0;
@@ -416,12 +423,12 @@ public sealed class DomPaintSinkTests
 
     // Paints the sink's costlier primitives: a glyph run without text, a path built while painting, an immutable path
     // and an image; and a shadow.
-    private sealed class SteadyPainter : global::Fuju.Layout
+    private sealed class SteadyPainter(FontId font = default) : global::Fuju.Layout
     {
         private readonly ShapedGlyph[] _glyphs =
         [
-            new ShapedGlyph { Font = new FontId(0), Glyph = 36, X = 0 },
-            new ShapedGlyph { Font = new FontId(0), Glyph = 37, X = 9 },
+            new ShapedGlyph { Font = font, Glyph = 36, X = 0 },
+            new ShapedGlyph { Font = font, Glyph = 37, X = 9 },
         ];
 
         private readonly PathBuilder _builder = new();
@@ -558,9 +565,9 @@ public sealed class DomPaintSinkTests
 
         public FrameDecoder Decoder => _platform.Decoder;
 
-        public static DomSinkHarness Open(Func<Node> content)
+        public static DomSinkHarness Open(Func<Node> content, ITextSystem? textSystem = null)
         {
-            var platform = new StubPlatform();
+            var platform = new StubPlatform(textSystem ?? new TestTextSystem());
             var session = App.Start(new HarnessApp(content), platform);
             session.OpenMainWindow();
             platform.Window!.Events.OnFrame(TimeSpan.Zero);
@@ -619,12 +626,12 @@ public sealed class DomPaintSinkTests
             protected override Window MainWindow() => Window("DomSinkHarness", new Size(400, 400), content);
         }
 
-        private sealed class StubPlatform : IPlatform
+        private sealed class StubPlatform(ITextSystem textSystem) : IPlatform
         {
             private readonly Queue<Action> _posted = new();
             public FrameDecoder Decoder { get; } = new();
             public StubWindow? Window { get; private set; }
-            public ITextSystem TextSystem { get; } = new TestTextSystem();
+            public ITextSystem TextSystem { get; } = textSystem;
 
             public IPlatformWindow CreateWindow(in WindowOptions options, IWindowEvents events) =>
                 Window = new StubWindow(options.Size, events, TextSystem, Decoder, this);
@@ -658,6 +665,8 @@ public sealed class DomPaintSinkTests
             public float Scale => 1f;
             public PixelSize PixelSize => new((int)Size.Width, (int)Size.Height);
             public IPaintSink PaintSink => _sink;
+
+            IRenderer IPlatformWindow.Renderer => throw new NotSupportedException("The stub window paints into a sink.");
 
             public void RequestFrame() => _frameRequested = true;
             public bool ConsumeFrameRequest()
