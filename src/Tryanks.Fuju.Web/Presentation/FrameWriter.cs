@@ -202,8 +202,7 @@ internal sealed class FrameWriter
             return;
         if (text.IsEmpty)
         {
-            WriteInt32(0);
-            WriteInt32(0);
+            WriteStringPlace(0, 0);
             return;
         }
 
@@ -214,8 +213,7 @@ internal sealed class FrameWriter
         text.CopyTo(_strings.AsSpan(offset));
         _stringLength = needed;
 
-        WriteInt32(offset);
-        WriteInt32(text.Length);
+        WriteStringPlace(offset, text.Length);
     }
 
     /// <summary>
@@ -239,15 +237,23 @@ internal sealed class FrameWriter
             return;
         if (length <= 0)
         {
-            WriteInt32(0);
-            WriteInt32(0);
+            WriteStringPlace(0, 0);
             return;
         }
 
         int offset = _stringLength;
         _stringLength += length;
-        WriteInt32(offset);
-        WriteInt32(length);
+        WriteStringPlace(offset, length);
+    }
+
+    // Where a string is in this frame's string area: not part of the content (the characters are hashed), since the
+    // same string lands elsewhere in another frame.
+    private void WriteStringPlace(int offset, int length)
+    {
+        EnsureOpCapacity(8);
+        BinaryPrimitives.WriteInt32LittleEndian(_ops.AsSpan(_opLength, 4), offset);
+        BinaryPrimitives.WriteInt32LittleEndian(_ops.AsSpan(_opLength + 4, 4), length);
+        _opLength += 8;
     }
 
     public void WriteBytes(ReadOnlySpan<byte> bytes)

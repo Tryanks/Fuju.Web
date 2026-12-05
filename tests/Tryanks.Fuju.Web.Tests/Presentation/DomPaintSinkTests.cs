@@ -269,6 +269,27 @@ public sealed class DomPaintSinkTests
     }
 
     [TestMethod]
+    public void AKeptNodeThatDrawsTextIsTheSameUnderVerifyWhereverItsStringsLand()
+    {
+        // Hovering the link repaints the link's node only: the text around it is kept, and its strings, which land
+        // elsewhere in each frame's string area, are the same content.
+        AppTheme.Mode = ThemeMode.Light;
+        using var ui = DomSinkHarness.Open(() => UI.Column(
+            UI.Text("A label written before the text"),
+            UI.Text(UI.Span("Text before "), UI.Hyperlink("a link", () => { })).TestId("rich")));
+        int kept = 0;
+        for (float x = 2; x < 300; x += 6)
+        {
+            ui.MovePointer(new Point(x, 26));
+            ui.SettleAnimations();
+            kept += ui.Decoder.LastCounts.KeepNode;
+        }
+
+        Assert.IsGreaterThan(0, kept, "the text was kept while its link was hovered");
+        AssertSameAsFullRepaint(ui, "link hovered");
+    }
+
+    [TestMethod]
     public void AKeptNodeWhoseContentChangedIsFoundUnderVerify()
     {
         var decoder = new FrameDecoder();
