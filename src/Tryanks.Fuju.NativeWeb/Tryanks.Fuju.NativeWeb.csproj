@@ -8,11 +8,13 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Using Include="Fuju" />
     <InternalsVisibleTo Include="Tryanks.Fuju.NativeWeb.Tests" />
   </ItemGroup>
 
   <ItemGroup>
     <Compile Remove="build/**" />
+    <AdditionalFiles Include="build/*.targets" Visible="false" />
     <None Include="build/**" Pack="true" PackagePath="buildTransitive/%(RecursiveDir)" Visible="false" />
     <None Include="host/**" Pack="true" PackagePath="host/%(RecursiveDir)" Visible="false" />
     <None Include="js/**" Pack="true" PackagePath="js/%(RecursiveDir)" Visible="false" />

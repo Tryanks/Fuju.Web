@@ -1,5 +1,1657 @@
-/* JavaScript runtime bridge for Tryanks.Fuju.NativeWeb (expanded in N2). */
-mergeInto(LibraryManager.library, {
-  $FujuNativeWeb__deps: [],
-  $FujuNativeWeb: {},
+// The browser side of Tryanks.Fuju.NativeWeb: an Emscripten JavaScript library linked into dotnet.native.js.
+
+addToLibrary({
+  $FujuNativeWeb__deps: ['$UTF16ToString'],
+  $FujuNativeWeb: {
+    callbacks: null,
+    scratch: 0,
+    scratchChars: 0,
+    busy: 0,
+    queue: [],
+    flushScheduled: false,
+    windows: new Map(),
+    popups: new Map(),
+    channel: null,
+    pendingRead: -1,
+    pendingCopy: null,
+    pendingCopyHtml: null,
+    keyDispatching: false,
+    keyKeepsDefault: false,
+    host: null,
+    firstFrameReported: false,
+    uriFrame: null,
+    safeAreaProbe: null,
+
+    // Must match Browser.Callbacks in Interop/Browser.cs.
+    FRAME: 0,
+    RESIZE: 1,
+    POINTER: 2,
+    WHEEL: 3,
+    KEY: 4,
+    TEXT: 5,
+    FOCUS: 6,
+    CLIPBOARD: 7,
+    POSTED: 8,
+    SCRATCH: 9,
+    APPEARANCE: 10,
+    FETCH: 11,
+    IMAGE: 12,
+    CLOSE_REQUESTED: 13,
+    SAFE_AREA: 14,
+    ACCESSIBILITY: 15,
+    STATE: 16,
+    FILE: 17,
+    FONT: 18,
+    TEXT_FIELD: 19,
+
+    call(slot, ...args) {
+      return FujuNativeWeb.callbacks[slot](...args);
+    },
+
+    deliver(fn) {
+      if (FujuNativeWeb.busy > 0) {
+        FujuNativeWeb.queue.push(fn);
+        FujuNativeWeb.scheduleFlush();
+        return undefined;
+      }
+      FujuNativeWeb.busy++;
+      try {
+        return fn();
+      } finally {
+        FujuNativeWeb.busy--;
+        if (FujuNativeWeb.busy === 0 && FujuNativeWeb.queue.length > 0) FujuNativeWeb.scheduleFlush();
+      }
+    },
+
+    scheduleFlush() {
+      if (FujuNativeWeb.flushScheduled) return;
+      FujuNativeWeb.flushScheduled = true;
+      queueMicrotask(() => {
+        FujuNativeWeb.flushScheduled = false;
+        while (FujuNativeWeb.queue.length > 0 && FujuNativeWeb.busy === 0) FujuNativeWeb.deliver(FujuNativeWeb.queue.shift());
+      });
+    },
+
+    guard(fn) {
+      FujuNativeWeb.busy++;
+      try {
+        return fn();
+      } finally {
+        FujuNativeWeb.busy--;
+        if (FujuNativeWeb.busy === 0 && FujuNativeWeb.queue.length > 0) FujuNativeWeb.scheduleFlush();
+      }
+    },
+
+    writeStrings(...strings) {
+      let total = 0;
+      for (const s of strings) total += s.length;
+      if (total > FujuNativeWeb.scratchChars) {
+        const pointer = FujuNativeWeb.call(FujuNativeWeb.SCRATCH, total);
+        if (!pointer) return false;
+        FujuNativeWeb.scratch = pointer;
+        FujuNativeWeb.scratchChars = Math.max(total, FujuNativeWeb.scratchChars * 2);
+      }
+      let index = FujuNativeWeb.scratch >> 1;
+      for (const s of strings) {
+        for (let i = 0; i < s.length; i++) HEAPU16[index++] = s.charCodeAt(i);
+      }
+      return true;
+    },
+
+    writeBytes(bytes) {
+      const neededChars = (bytes.length + 1) >> 1;
+      if (neededChars > FujuNativeWeb.scratchChars) {
+        const pointer = FujuNativeWeb.call(FujuNativeWeb.SCRATCH, neededChars);
+        if (!pointer) return false;
+        FujuNativeWeb.scratch = pointer;
+        FujuNativeWeb.scratchChars = Math.max(neededChars, FujuNativeWeb.scratchChars * 2);
+      }
+      if (bytes.length > 0) HEAPU8.set(bytes, FujuNativeWeb.scratch);
+      return true;
+    },
+
+    sniffImageMime(bytes) {
+      if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+      if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
+      if (bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) return 'image/gif';
+      if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
+          && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return 'image/webp';
+      if (bytes.length >= 12 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
+        const brand = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]);
+        if (brand === 'avif' || brand === 'avis') return 'image/avif';
+      }
+      if (bytes.length >= 2 && bytes[0] === 0x42 && bytes[1] === 0x4d) return 'image/bmp';
+      if (bytes.length >= 4 && bytes[0] === 0x00 && bytes[1] === 0x00 && (bytes[2] === 0x01 || bytes[2] === 0x02) && bytes[3] === 0x00) return 'image/x-icon';
+      return '';
+    },
+
+    imageCoverSize(w, h, desiredW, desiredH) {
+      if (w <= 0 || h <= 0) return [1, 1];
+      if (desiredW <= 0 && desiredH <= 0) return [w, h];
+      const sw = desiredW > 0 ? desiredW / w : 0;
+      const sh = desiredH > 0 ? desiredH / h : 0;
+      const scale = Math.max(sw, sh);
+      if (scale <= 0 || scale >= 0.999) return [w, h];
+      return [
+        Math.max(1, Math.min(w, Math.ceil(w * scale - 1e-6))),
+        Math.max(1, Math.min(h, Math.ceil(h * scale - 1e-6))),
+      ];
+    },
+
+    imageError(request, message) {
+      const text = message ? String(message) : 'Image decode failed.';
+      FujuNativeWeb.deliver(() => {
+        if (FujuNativeWeb.writeStrings(text)) FujuNativeWeb.call(FujuNativeWeb.IMAGE, request, 0, text.length, 0, 0, 0, 0, 0);
+        else FujuNativeWeb.call(FujuNativeWeb.IMAGE, request, 0, 0, 0, 0, 0, 0, 0);
+      });
+    },
+
+    imageCanvasPixels(source, width, height) {
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) throw new Error('Canvas 2D context is unavailable.');
+      ctx.drawImage(source, 0, 0, width, height);
+      const data = ctx.getImageData(0, 0, width, height).data;
+      return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    },
+
+    async decodeImage(request, bytes, wantPixels, desiredW, desiredH) {
+      const mime = FujuNativeWeb.sniffImageMime(bytes);
+      const canUseImageDecoder = typeof ImageDecoder === 'function'
+        && (mime === 'image/gif' || mime === 'image/webp' || mime === 'image/avif')
+        && await ImageDecoder.isTypeSupported(mime).catch(() => false);
+
+      if (canUseImageDecoder) {
+        let decoder = null;
+        try {
+          decoder = new ImageDecoder({ data: bytes, type: mime, preferAnimation: true });
+          await decoder.tracks.ready;
+          const track = decoder.tracks.selectedTrack;
+          if (!track) throw new Error('The image has no decodable track.');
+          const frameCount = Math.max(1, track.frameCount | 0);
+          const animated = track.animated || frameCount > 1;
+          const first = await decoder.decode({ frameIndex: 0, completeFramesOnly: true });
+          let intrinsicW = 0;
+          let intrinsicH = 0;
+          try {
+            intrinsicW = first.image.displayWidth || first.image.codedWidth || 0;
+            intrinsicH = first.image.displayHeight || first.image.codedHeight || 0;
+            if (intrinsicW <= 0 || intrinsicH <= 0) throw new Error('The image has no size.');
+            if (!wantPixels) {
+              FujuNativeWeb.deliver(() => FujuNativeWeb.call(FujuNativeWeb.IMAGE, request, 1, intrinsicW, intrinsicH, animated ? 1 : 0, 0, 0, 0));
+              return;
+            }
+            const [targetW, targetH] = FujuNativeWeb.imageCoverSize(intrinsicW, intrinsicH, desiredW, desiredH);
+            const rawLoops = track.repetitionCount;
+            const loopCount = !animated ? 1 : (!Number.isFinite(rawLoops) ? 0 : Math.max(1, Math.round(rawLoops) + 1));
+            FujuNativeWeb.deliver(() => FujuNativeWeb.call(FujuNativeWeb.IMAGE, request, 2, targetW, targetH, intrinsicW, intrinsicH, frameCount, loopCount));
+
+            for (let i = 0; i < frameCount; i++) {
+              const res = i === 0 ? first : await decoder.decode({ frameIndex: i, completeFramesOnly: true });
+              try {
+                const pixels = FujuNativeWeb.imageCanvasPixels(res.image, targetW, targetH);
+                const durationMs = animated ? Math.max(0, Math.round((res.image.duration || 0) / 1000)) : 0;
+                FujuNativeWeb.deliver(() => {
+                  if (!FujuNativeWeb.writeBytes(pixels)) {
+                    FujuNativeWeb.call(FujuNativeWeb.IMAGE, request, 0, 0, 0, 0, 0, 0, 0);
+                    return;
+                  }
+                  FujuNativeWeb.call(FujuNativeWeb.IMAGE, request, 3, i, durationMs, pixels.length, 0, 0, 0);
+                });
+              } finally {
+                if (i !== 0 && res.image) res.image.close();
+              }
+            }
+            FujuNativeWeb.deliver(() => FujuNativeWeb.call(FujuNativeWeb.IMAGE, request, 4, 0, 0, 0, 0, 0, 0));
+          } finally {
+            if (first.image) first.image.close();
+          }
+          return;
+        } finally {
+          if (decoder) decoder.close();
+        }
+      }
+
+      const blob = mime ? new Blob([bytes], { type: mime }) : new Blob([bytes]);
+      const bitmap = await createImageBitmap(blob, { imageOrientation: 'from-image', premultiplyAlpha: 'none' });
+      try {
+        const intrinsicW = bitmap.width | 0;
+        const intrinsicH = bitmap.height | 0;
+        if (intrinsicW <= 0 || intrinsicH <= 0) throw new Error('The image has no size.');
+        if (!wantPixels) {
+          FujuNativeWeb.deliver(() => FujuNativeWeb.call(FujuNativeWeb.IMAGE, request, 1, intrinsicW, intrinsicH, 0, 0, 0, 0));
+          return;
+        }
+        const [targetW, targetH] = FujuNativeWeb.imageCoverSize(intrinsicW, intrinsicH, desiredW, desiredH);
+        const pixels = FujuNativeWeb.imageCanvasPixels(bitmap, targetW, targetH);
+        FujuNativeWeb.deliver(() => FujuNativeWeb.call(FujuNativeWeb.IMAGE, request, 2, targetW, targetH, intrinsicW, intrinsicH, 1, 1));
+        FujuNativeWeb.deliver(() => {
+          if (!FujuNativeWeb.writeBytes(pixels)) {
+            FujuNativeWeb.call(FujuNativeWeb.IMAGE, request, 0, 0, 0, 0, 0, 0, 0);
+            return;
+          }
+          FujuNativeWeb.call(FujuNativeWeb.IMAGE, request, 3, 0, 0, pixels.length, 0, 0, 0);
+        });
+        FujuNativeWeb.deliver(() => FujuNativeWeb.call(FujuNativeWeb.IMAGE, request, 4, 0, 0, 0, 0, 0, 0));
+      } finally {
+        bitmap.close();
+      }
+    },
+
+    textCanvas: null,
+    textFont: null,
+    textContext(family, language, weight, italic, rtl, size) {
+      if (!FujuNativeWeb.textCanvas) {
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 64;
+        canvas.setAttribute('aria-hidden', 'true');
+        canvas.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;visibility:hidden;pointer-events:none;';
+        document.body.appendChild(canvas);
+        FujuNativeWeb.textCanvas = canvas.getContext('2d', { willReadFrequently: true });
+      }
+      const ctx = FujuNativeWeb.textCanvas;
+      const lang = language || navigator.language || '';
+      const font = (italic ? 'italic ' : '') + weight + ' ' + size + 'px ' + (family ? JSON.stringify(family) + ', ' : '') + 'sans-serif';
+      const key = font + '|' + lang + '|' + rtl;
+      if (FujuNativeWeb.textFont !== key) {
+        FujuNativeWeb.textFont = key;
+        if (ctx.canvas.lang !== lang) ctx.canvas.lang = lang;
+        if ('lang' in ctx) ctx.lang = lang;
+        ctx.font = font;
+        ctx.direction = rtl ? 'rtl' : 'ltr';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'alphabetic';
+        ctx.fillStyle = '#000';
+      }
+      return ctx;
+    },
+
+    text(pointer, length) {
+      return length > 0 ? UTF16ToString(pointer, length * 2) : '';
+    },
+
+    hostElement() {
+      if (FujuNativeWeb.host) return FujuNativeWeb.host;
+      FujuNativeWeb.host = document.getElementById('fuju') || document.querySelector('[data-fuju]') || document.body;
+      return FujuNativeWeb.host;
+    },
+
+    isFullScreen() {
+      return (document.fullscreenElement || document.webkitFullscreenElement || null) === FujuNativeWeb.hostElement();
+    },
+
+    layer() {
+      return FujuNativeWeb.isFullScreen() ? FujuNativeWeb.hostElement() : document.body;
+    },
+
+    reportState(w) {
+      if (!w || w.closed) return;
+      const state = w.main && FujuNativeWeb.isFullScreen() ? 3 : 0;
+      FujuNativeWeb.deliver(() => FujuNativeWeb.call(FujuNativeWeb.STATE, w.id, state));
+    },
+
+    onFullScreenChange() {
+      const layer = FujuNativeWeb.layer();
+      for (const w of FujuNativeWeb.windows.values()) {
+        if (!w.main && w.element.parentNode !== layer) layer.appendChild(w.element);
+      }
+      for (const w of FujuNativeWeb.windows.values()) {
+        if (w.main) FujuNativeWeb.reportState(w);
+      }
+    },
+
+    modifiers(e) {
+      let m = 0;
+      if (e.shiftKey) m |= 1;
+      if (e.ctrlKey) m |= 2;
+      if (e.altKey) m |= 4;
+      if (e.metaKey) m |= 8;
+      if (e.getModifierState) {
+        if (e.getModifierState('CapsLock')) m |= 256;
+        if (e.getModifierState('NumLock')) m |= 512;
+      }
+      return m;
+    },
+
+    isApple() {
+      const platform = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '';
+      return /mac|iphone|ipad|ipod/i.test(platform);
+    },
+
+    isNativeFieldTarget(el) {
+      return !!(el && el.hasAttribute && el.hasAttribute('data-fuju-field'));
+    },
+
+    windowOwnsFocus(w) {
+      const active = document.activeElement;
+      if (!active) return false;
+      if (active === w.input || active === w.password) return true;
+      return !!(w.element && w.element.contains(active) && FujuNativeWeb.isNativeFieldTarget(active));
+    },
+
+    CURSORS: ['default', 'pointer', 'text', 'vertical-text', 'crosshair', 'grab', 'grabbing', 'not-allowed', 'copy',
+      'alias', 'context-menu', 'help', 'wait', 'progress', 'move', 'ew-resize', 'ns-resize', 'nwse-resize', 'nesw-resize',
+      'col-resize', 'row-resize', 'zoom-in', 'zoom-out', 'none'],
+
+    INPUT_MODES: ['text', 'text', 'text', 'decimal', 'tel', 'email', 'url', 'search'],
+
+    createSurface(w) {
+      const surface = document.createElement('div');
+      surface.className = 'fuju-surface';
+      // Important: never set aria-hidden on the surface root itself so focusable native fields inside it remain valid.
+      surface.style.cssText = 'position:absolute;inset:0;overflow:hidden;' +
+        'touch-action:none;user-select:none;-webkit-user-select:none;outline:none;cursor:' + FujuNativeWeb.CURSORS[w.cursor];
+      w.element.insertBefore(surface, w.element.firstChild);
+      w.surface = surface;
+      FujuNativeWeb.attachSurface(w);
+      return surface;
+    },
+
+    measure(w, entry) {
+      const rect = w.surface.getBoundingClientRect();
+      let cssWidth = rect.width, cssHeight = rect.height;
+      if (entry && entry.contentBoxSize && entry.contentBoxSize[0]) {
+        cssWidth = entry.contentBoxSize[0].inlineSize;
+        cssHeight = entry.contentBoxSize[0].blockSize;
+      }
+      const dpr = window.devicePixelRatio || 1;
+      const pxWidth = Math.max(0, Math.round(cssWidth * dpr));
+      const pxHeight = Math.max(0, Math.round(cssHeight * dpr));
+      return { cssWidth, cssHeight, pxWidth, pxHeight, dpr };
+    },
+
+    onResize(w, entry) {
+      if (w.closed) return;
+      const m = FujuNativeWeb.measure(w, entry);
+      const old = w.metrics;
+      if (old && old.cssWidth === m.cssWidth && old.cssHeight === m.cssHeight && old.pxWidth === m.pxWidth &&
+          old.pxHeight === m.pxHeight && old.dpr === m.dpr) return;
+      w.metrics = m;
+      FujuNativeWeb.deliver(() => FujuNativeWeb.call(FujuNativeWeb.RESIZE, w.id, m.cssWidth, m.cssHeight, m.pxWidth, m.pxHeight, m.dpr));
+      if (w.frameRequested && !w.closed) {
+        cancelAnimationFrame(w.frameHandle);
+        FujuNativeWeb.runFrame(w, performance.now());
+      }
+    },
+
+    watchScale(w) {
+      if (w.scaleQuery) w.scaleQuery.removeEventListener('change', w.onScale);
+      w.scaleQuery = matchMedia('(resolution: ' + (window.devicePixelRatio || 1) + 'dppx)');
+      w.onScale = () => { FujuNativeWeb.onResize(w, null); FujuNativeWeb.watchScale(w); };
+      w.scaleQuery.addEventListener('change', w.onScale);
+    },
+
+    runFrame(w, time) {
+      w.frameRequested = false;
+      w.frameHandle = 0;
+      if (w.closed) return;
+      FujuNativeWeb.deliver(() => FujuNativeWeb.call(FujuNativeWeb.FRAME, w.id, time));
+      if (!FujuNativeWeb.firstFrameReported) {
+        FujuNativeWeb.firstFrameReported = true;
+        const host = FujuNativeWeb.hostElement();
+        host.removeAttribute('data-fuju-loading');
+        host.dispatchEvent(new CustomEvent('fuju:first-frame', { bubbles: true, detail: { time: performance.now() } }));
+      }
+    },
+
+    position(w, e) {
+      const rect = w.surface.getBoundingClientRect();
+      return [e.clientX - rect.left, e.clientY - rect.top];
+    },
+
+    pointer(w, e, kind, button, clicks) {
+      const [x, y] = FujuNativeWeb.position(w, e);
+      const type = e.pointerType === 'touch' ? 1 : e.pointerType === 'pen' ? 2 : 0;
+      const id = type === 0 ? 0 : e.pointerId >>> 0;
+      FujuNativeWeb.deliver(() => FujuNativeWeb.call(FujuNativeWeb.POINTER, w.id, kind, id, type, button, clicks, x, y, FujuNativeWeb.modifiers(e)));
+    },
+
+    touchAt: -10000,
+    followsTouch() {
+      return performance.now() - FujuNativeWeb.touchAt < 1000;
+    },
+
+    MOVE: 0, DOWN: 1, UP: 2, LEAVE: 3, CANCEL: 4,
+    button(b) { return b === 0 ? 1 : b === 2 ? 2 : b === 1 ? 3 : -1; },
+
+    attachSurface(w) {
+      const surface = w.surface;
+      const on = (type, fn, options) => surface.addEventListener(type, fn, options);
+
+      on('mousedown', (e) => {
+        const nativeField = FujuNativeWeb.isNativeFieldTarget(e.target);
+        if (!nativeField) e.preventDefault();
+        if (FujuNativeWeb.followsTouch()) return;
+        if (!w.isPopup && !nativeField) FujuNativeWeb.focusInput(w);
+        const b = FujuNativeWeb.button(e.button);
+        if (b > 0) FujuNativeWeb.pointer(w, e, FujuNativeWeb.DOWN, b, e.detail);
+      });
+      on('mouseup', (e) => {
+        if (FujuNativeWeb.followsTouch()) return;
+        const b = FujuNativeWeb.button(e.button);
+        if (b > 0) FujuNativeWeb.pointer(w, e, FujuNativeWeb.UP, b, e.detail);
+        if (!w.isPopup && w.textInput && w.textInput.active && !FujuNativeWeb.isNativeFieldTarget(document.activeElement)) {
+          FujuNativeWeb.focusInput(w);
+        }
+      });
+      on('pointerdown', (e) => {
+        const nativeField = FujuNativeWeb.isNativeFieldTarget(e.target);
+        if (!nativeField) {
+          try { surface.setPointerCapture(e.pointerId); } catch (_) { }
+        }
+        if (e.pointerType === 'mouse') return;
+        if (!nativeField) e.preventDefault();
+        FujuNativeWeb.touchAt = performance.now();
+        if (!w.isPopup && !nativeField) FujuNativeWeb.focusInput(w);
+        const b = FujuNativeWeb.button(e.button);
+        if (b > 0) FujuNativeWeb.pointer(w, e, FujuNativeWeb.DOWN, b, 0);
+      });
+      on('pointerup', (e) => {
+        if (e.pointerType === 'mouse') return;
+        FujuNativeWeb.touchAt = performance.now();
+        const b = FujuNativeWeb.button(e.button);
+        if (b > 0) FujuNativeWeb.pointer(w, e, FujuNativeWeb.UP, b, 0);
+        if (w.isPopup || !w.textInput || !w.textInput.active || FujuNativeWeb.isNativeFieldTarget(document.activeElement)) return;
+        const focused = document.activeElement;
+        if ((focused === w.input || focused === w.password) && w.focusedReadOnly) focused.blur();
+        FujuNativeWeb.focusInput(w);
+      });
+      on('pointermove', (e) => {
+        if (e.button >= 0 && e.pointerType !== 'mouse') {
+          const b = FujuNativeWeb.button(e.button);
+          if (b > 0) FujuNativeWeb.pointer(w, e, (e.buttons & (1 << e.button)) ? FujuNativeWeb.DOWN : FujuNativeWeb.UP, b, 0);
+          return;
+        }
+        FujuNativeWeb.pointer(w, e, FujuNativeWeb.MOVE, 0, 0);
+      });
+      on('pointercancel', (e) => FujuNativeWeb.pointer(w, e, FujuNativeWeb.CANCEL, 0, 0));
+      on('pointerleave', (e) => FujuNativeWeb.pointer(w, e, FujuNativeWeb.LEAVE, 0, 0));
+      on('contextmenu', (e) => {
+        if (!FujuNativeWeb.isNativeFieldTarget(e.target)) e.preventDefault();
+      });
+      on('wheel', (e) => {
+        e.preventDefault();
+        const [x, y] = FujuNativeWeb.position(w, e);
+        const legacy = e.wheelDeltaY !== undefined ? e.wheelDeltaY : 0;
+        const legacyX = e.wheelDeltaX !== undefined ? e.wheelDeltaX : 0;
+        const notched = e.deltaMode !== 0 || ((legacy !== 0 || legacyX !== 0) && legacy % 120 === 0 && legacyX % 120 === 0) ? 1 : 0;
+        FujuNativeWeb.deliver(() => FujuNativeWeb.call(FujuNativeWeb.WHEEL, w.id, x, y, e.deltaX, e.deltaY, e.deltaMode, notched, FujuNativeWeb.modifiers(e)));
+      }, { passive: false });
+
+      w.observer = new ResizeObserver((entries) => {
+        for (const entry of entries) FujuNativeWeb.onResize(w, entry);
+      });
+      try {
+        w.observer.observe(surface, { box: 'device-pixel-content-box' });
+      } catch (_) {
+        w.observer.observe(surface);
+      }
+    },
+
+    focusInput(w) {
+      const input = w.textInput.active && w.textInput.purpose === 2 ? w.password : w.input;
+      if (document.activeElement !== input) input.focus({ preventScroll: true });
+    },
+
+    createInput(w, tag) {
+      const input = document.createElement(tag);
+      if (tag === 'input') input.type = 'password';
+      input.setAttribute('autocomplete', 'off');
+      input.setAttribute('autocorrect', 'off');
+      input.setAttribute('autocapitalize', 'off');
+      input.setAttribute('spellcheck', 'false');
+      input.setAttribute('aria-hidden', 'true');
+      input.tabIndex = -1;
+      input.readOnly = true;
+      input.setAttribute('inputmode', 'none');
+      input.style.cssText = 'position:absolute;left:0;top:0;width:1px;height:1px;padding:0;margin:0;border:0;' +
+        'outline:none;resize:none;overflow:hidden;opacity:0;color:transparent;background:transparent;' +
+        'caret-color:transparent;font-size:16px;line-height:1;white-space:pre;z-index:-1;';
+      w.element.appendChild(input);
+      FujuNativeWeb.attachInput(w, input);
+      return input;
+    },
+
+    sendText(w, kind, text, start, length) {
+      if (!FujuNativeWeb.writeStrings(text)) return;
+      FujuNativeWeb.deliver(() => FujuNativeWeb.call(FujuNativeWeb.TEXT, w.id, kind, text.length, start, length));
+    },
+
+    reportComposition(w, input) {
+      if (!w.composing) return;
+      const text = input.value;
+      const start = input.selectionStart || 0;
+      const length = Math.max(0, (input.selectionEnd || 0) - start);
+      if (text === w.lastComposition && start === w.lastSelection && length === w.lastSelectionLength) return;
+      w.lastComposition = text;
+      w.lastSelection = start;
+      w.lastSelectionLength = length;
+      FujuNativeWeb.sendText(w, 2, text, start, length);
+    },
+
+    attachInput(w, input) {
+      const on = (type, fn) => input.addEventListener(type, fn);
+      on('keydown', (e) => {
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.code === 'Backspace' || e.code === 'Delete') w.lastDeleteKeyAt = performance.now();
+        FujuNativeWeb.key(w, e, 0);
+      });
+      on('keyup', (e) => {
+        if (e.isComposing) return;
+        FujuNativeWeb.key(w, e, 1);
+      });
+      on('beforeinput', (e) => {
+        if (!w.textInput.active) { e.preventDefault(); return; }
+        const type = e.inputType || '';
+        if (!e.isComposing && !w.composing && (type === 'deleteContentBackward' || type === 'deleteContentForward')) {
+          if (performance.now() - (w.lastDeleteKeyAt || 0) > 50) {
+            e.preventDefault();
+            const k = type === 'deleteContentForward' ? 'Delete' : 'Backspace';
+            const synth = { code: k, key: k, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, repeat: false };
+            FujuNativeWeb.key(w, synth, 0);
+            FujuNativeWeb.key(w, synth, 1);
+          }
+        }
+      });
+      on('input', (e) => {
+        if (!w.textInput.active) { input.value = ''; return; }
+        if (e.isComposing || w.composing) { FujuNativeWeb.reportComposition(w, input); return; }
+        const type = e.inputType || '';
+        if (type === 'insertCompositionText' || type === 'insertFromComposition' || w.compositionJustEnded) return;
+        if (type === 'insertText' || type === 'insertReplacementText') {
+          const data = e.data !== null && e.data !== undefined ? e.data : input.value;
+          if (data) FujuNativeWeb.sendText(w, 0, data, 0, 0);
+        } else if ((type === 'insertLineBreak' || type === 'insertParagraph') && w.textInput.purpose === 1) {
+          FujuNativeWeb.sendText(w, 0, '\n', 0, 0);
+        }
+        input.value = '';
+      });
+      on('compositionstart', () => {
+        if (!w.textInput.active || w.discardComposition) return;
+        w.composing = true;
+        w.lastComposition = null;
+        input.value = '';
+        FujuNativeWeb.sendText(w, 1, '', 0, 0);
+      });
+      on('compositionupdate', () => setTimeout(() => FujuNativeWeb.reportComposition(w, input), 0));
+      on('compositionend', (e) => {
+        if (!w.composing) return;
+        w.composing = false;
+        if (w.discardComposition) return;
+        const data = e.data || '';
+        if (data) FujuNativeWeb.sendText(w, 0, data, 0, 0);
+        FujuNativeWeb.sendText(w, 3, '', 0, 0);
+        w.compositionJustEnded = true;
+        setTimeout(() => { w.compositionJustEnded = false; if (!w.composing) input.value = ''; }, 0);
+      });
+      on('focus', () => {
+        w.focusedReadOnly = input.readOnly;
+        FujuNativeWeb.setFocus(w, document.hasFocus());
+      });
+      on('blur', () => queueMicrotask(() => {
+        if (!FujuNativeWeb.windowOwnsFocus(w)) FujuNativeWeb.setFocus(w, false);
+      }));
+      on('paste', (e) => {
+        const text = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
+        e.preventDefault();
+        if (FujuNativeWeb.pendingRead >= 0) {
+          const request = FujuNativeWeb.pendingRead;
+          FujuNativeWeb.pendingRead = -1;
+          FujuNativeWeb.clipboardResult(request, 1, text);
+        } else if (w.textInput.active && text) {
+          FujuNativeWeb.sendText(w, 0, text, 0, 0);
+        }
+      });
+    },
+
+    setFocus(w, focused) {
+      if (w.closed || w.focused === focused) return;
+      w.focused = focused;
+      if (!focused && w.composing) w.composing = false;
+      FujuNativeWeb.deliver(() => FujuNativeWeb.call(FujuNativeWeb.FOCUS, w.id, focused ? 1 : 0));
+    },
+
+    key(w, e, up) {
+      if (!FujuNativeWeb.writeStrings(e.code || '', e.key || '')) return false;
+      FujuNativeWeb.keyDispatching = true;
+      FujuNativeWeb.keyKeepsDefault = false;
+      let handled = 0;
+      try {
+        handled = FujuNativeWeb.deliver(() => FujuNativeWeb.call(FujuNativeWeb.KEY, w.id, up, (e.code || '').length, (e.key || '').length,
+          FujuNativeWeb.modifiers(e), e.repeat ? 1 : 0)) || 0;
+      } finally {
+        FujuNativeWeb.keyDispatching = false;
+      }
+      if (handled && !FujuNativeWeb.keyKeepsDefault && typeof e.preventDefault === 'function') e.preventDefault();
+      if (FujuNativeWeb.pendingRead >= 0 && FujuNativeWeb.keyKeepsDefault) {
+        const request = FujuNativeWeb.pendingRead;
+        setTimeout(() => {
+          if (FujuNativeWeb.pendingRead === request) {
+            FujuNativeWeb.pendingRead = -1;
+            FujuNativeWeb.clipboardResult(request, 0, '');
+          }
+        }, 0);
+      }
+      return !!handled;
+    },
+
+    clipboardResult(request, status, text) {
+      if (status === 1 && !FujuNativeWeb.writeStrings(text)) status = 0;
+      FujuNativeWeb.deliver(() => FujuNativeWeb.call(FujuNativeWeb.CLIPBOARD, request, status, status === 1 ? text.length : 0));
+    },
+
+    copyCommand(value, html) {
+      FujuNativeWeb.pendingCopy = value;
+      FujuNativeWeb.pendingCopyHtml = html;
+      let ok = false;
+      try {
+        ok = document.execCommand('copy');
+      } catch (_) {
+        ok = false;
+      } finally {
+        FujuNativeWeb.pendingCopy = null;
+        FujuNativeWeb.pendingCopyHtml = null;
+      }
+      return ok ? 1 : -1;
+    },
+
+    measureInsets() {
+      if (!FujuNativeWeb.safeAreaProbe) {
+        const p = document.createElement('div');
+        p.setAttribute('aria-hidden', 'true');
+        p.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;visibility:hidden;pointer-events:none;' +
+          'padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px);';
+        FujuNativeWeb.safeAreaProbe = p;
+      }
+      const probe = FujuNativeWeb.safeAreaProbe;
+      if (!probe.isConnected && document.body) document.body.appendChild(probe);
+      let st = 0, sr = 0, sb = 0, sl = 0;
+      if (probe.isConnected) {
+        const cs = getComputedStyle(probe);
+        st = parseFloat(cs.paddingTop) || 0;
+        sr = parseFloat(cs.paddingRight) || 0;
+        sb = parseFloat(cs.paddingBottom) || 0;
+        sl = parseFloat(cs.paddingLeft) || 0;
+      }
+      let kb = 0;
+      const vv = window.visualViewport;
+      if (vv) kb = Math.max(0, Math.round(window.innerHeight - (vv.height + vv.offsetTop)));
+      return { st, sr, sb, sl, kt: 0, kr: 0, kb, kl: 0 };
+    },
+
+    pushInsetsForWindow(w) {
+      if (!w || w.closed || w.isPopup) return;
+      const ins = FujuNativeWeb.measureInsets();
+      const prev = w.lastInsets;
+      if (prev && prev.st === ins.st && prev.sr === ins.sr && prev.sb === ins.sb && prev.sl === ins.sl && prev.kb === ins.kb) return;
+      w.lastInsets = ins;
+      FujuNativeWeb.deliver(() => FujuNativeWeb.call(FujuNativeWeb.SAFE_AREA, w.id, ins.st, ins.sr, ins.sb, ins.sl, ins.kt, ins.kr, ins.kb, ins.kl));
+    },
+
+    pushAllInsets() {
+      for (const w of FujuNativeWeb.windows.values()) {
+        if (!w.isPopup) FujuNativeWeb.pushInsetsForWindow(w);
+      }
+    },
+
+    handleGlobalPointerDown(e) {
+      if (FujuNativeWeb.popups.size === 0) return;
+      const target = e.target;
+      const list = Array.from(FujuNativeWeb.popups.values());
+      for (const p of list) {
+        if (p.element && target && p.element.contains(target)) return;
+      }
+      for (let i = list.length - 1; i >= 0; i--) {
+        const p = list[i];
+        let rootId = p.ownerId;
+        while (FujuNativeWeb.popups.has(rootId)) rootId = FujuNativeWeb.popups.get(rootId).ownerId;
+        const owner = FujuNativeWeb.windows.get(rootId);
+        if (owner && owner.element && target && owner.element.contains(target)) continue;
+        FujuNativeWeb.deliver(() => FujuNativeWeb.call(FujuNativeWeb.CLOSE_REQUESTED, p.id));
+      }
+    },
+
+    a11yBuildElement(node, windowId) {
+      const tag = node.tag || 'div';
+      const el = document.createElement(tag);
+      el.__fujuLo = node.lo | 0;
+      el.__fujuHi = node.hi | 0;
+      el.setAttribute('data-fuju-a11y-id', String(node.hi >>> 0) + ':' + String(node.lo >>> 0));
+      if (node.testId) el.setAttribute('data-testid', node.testId);
+      if (node.role) el.setAttribute('role', node.role);
+      if (node.inputType && tag === 'input') el.type = node.inputType;
+      if (node.name) el.setAttribute('aria-label', node.name);
+      if (node.description) el.setAttribute('aria-description', node.description);
+      if (node.placeholder && (tag === 'input' || tag === 'textarea')) el.placeholder = node.placeholder;
+      if (node.roleDescription) el.setAttribute('aria-roledescription', node.roleDescription);
+      if (node.stateDescription) el.setAttribute('aria-valuetext', node.stateDescription);
+      if (node.disabled) {
+        el.setAttribute('aria-disabled', 'true');
+        if ('disabled' in el) el.disabled = true;
+      }
+      if (node.readOnly) el.setAttribute('aria-readonly', 'true');
+      if (node.required) el.setAttribute('aria-required', 'true');
+      if (node.invalid) el.setAttribute('aria-invalid', 'true');
+      if (node.checked !== undefined) {
+        el.setAttribute('aria-checked', String(node.checked));
+        if (tag === 'input' && (el.type === 'checkbox' || el.type === 'radio')) {
+          el.checked = node.checked === 'true';
+          el.indeterminate = node.checked === 'mixed';
+        }
+      }
+      if (node.expanded !== undefined) el.setAttribute('aria-expanded', node.expanded ? 'true' : 'false');
+      if (node.selected !== undefined) el.setAttribute('aria-selected', node.selected ? 'true' : 'false');
+      if (node.live) el.setAttribute('aria-live', node.live);
+      if (node.level > 0) el.setAttribute('aria-level', String(node.level));
+      if (node.posInSet > 0) el.setAttribute('aria-posinset', String(node.posInSet));
+      if (node.setSize > 0) el.setAttribute('aria-setsize', String(node.setSize));
+      if (node.num !== undefined) {
+        el.setAttribute('aria-valuenow', String(node.num));
+        if (tag === 'input' && (el.type === 'range' || el.type === 'number')) el.value = String(node.num);
+      }
+      if (node.min !== undefined) {
+        el.setAttribute('aria-valuemin', String(node.min));
+        if (tag === 'input' && (el.type === 'range' || el.type === 'number')) el.min = String(node.min);
+      }
+      if (node.max !== undefined) {
+        el.setAttribute('aria-valuemax', String(node.max));
+        if (tag === 'input' && (el.type === 'range' || el.type === 'number')) el.max = String(node.max);
+      }
+      if (node.value && tag !== 'input' && tag !== 'textarea' && !node.name) el.textContent = node.value;
+      else if (node.value && (tag === 'input' || tag === 'textarea')) el.value = node.value;
+      else if (node.name && (tag === 'button' || tag === 'a' || tag === 'span' || tag === 'p' || /^h[1-6]$/.test(tag))) el.textContent = node.name;
+
+      const b = node.bounds || [0, 0, 0, 0];
+      el.style.cssText = 'position:absolute;left:' + b[0] + 'px;top:' + b[1] + 'px;width:' + Math.max(1, b[2]) +
+        'px;height:' + Math.max(1, b[3]) + 'px;margin:0;padding:0;border:0;pointer-events:auto;';
+      if (node.focused) el.setAttribute('data-fuju-focused', 'true');
+      el.tabIndex = (node.focusable || node.clickable || node.setsValue) && !node.disabled ? 0 : -1;
+
+      if (node.clickable) {
+        el.addEventListener('click', (e) => {
+          e.stopPropagation();
+          FujuNativeWeb.deliver(() => FujuNativeWeb.call(FujuNativeWeb.ACCESSIBILITY, windowId, el.__fujuLo, el.__fujuHi, 0, 0));
+        });
+      }
+      if (node.focusable) {
+        el.addEventListener('focus', () => {
+          FujuNativeWeb.deliver(() => FujuNativeWeb.call(FujuNativeWeb.ACCESSIBILITY, windowId, el.__fujuLo, el.__fujuHi, 1, 0));
+        });
+      }
+      if (node.setsValue && (tag === 'input' || tag === 'textarea')) {
+        el.addEventListener('input', () => {
+          const val = el.value || '';
+          if (FujuNativeWeb.writeStrings(val))
+            FujuNativeWeb.deliver(() => FujuNativeWeb.call(FujuNativeWeb.ACCESSIBILITY, windowId, el.__fujuLo, el.__fujuHi, 2, val.length));
+        });
+      }
+
+      if (node.children) {
+        for (const child of node.children) el.appendChild(FujuNativeWeb.a11yBuildElement(child, windowId));
+      }
+      return el;
+    },
+
+    files: new Map(),
+    nextFile: 1,
+    fileRequests: new Set(),
+    fileDatabase: null,
+
+    keepFile(value) {
+      const id = FujuNativeWeb.nextFile++;
+      FujuNativeWeb.files.set(id, value);
+      return id;
+    },
+
+    fileResult(request, status, make, drop) {
+      FujuNativeWeb.deliver(() => {
+        if (!FujuNativeWeb.fileRequests.delete(request)) {
+          if (drop) drop();
+          return;
+        }
+        let handle = 0, number = 0, text = '';
+        if (make) ({ handle = 0, number = 0, text = '' } = make());
+        if (text && !FujuNativeWeb.writeStrings(text)) {
+          status = -1;
+          text = '';
+        }
+        FujuNativeWeb.call(FujuNativeWeb.FILE, request, status, handle, number, text.length);
+      });
+    },
+
+    fileError(request, e) {
+      const name = e && e.name;
+      const status = name === 'NotAllowedError' || name === 'SecurityError' ? -2
+        : name === 'NotFoundError' ? -3 : name === 'TypeMismatchError' ? -4 : -1;
+      const message = String((e && e.message) || e || 'The file could not be used.');
+      FujuNativeWeb.fileResult(request, status, () => ({ text: message }));
+    },
+
+    fileItems(request, values) {
+      FujuNativeWeb.fileResult(request, 0, () => ({
+        text: values.map((v) => (v.kind === 'directory' ? 'd' : v.kind === 'file' ? 'f' : 'b') + FujuNativeWeb.keepFile(v) + '/' + v.name).join('\0'),
+      }));
+    },
+
+    fileTask(request, step) {
+      FujuNativeWeb.fileRequests.add(request);
+      Promise.resolve().then(step).catch((e) => FujuNativeWeb.fileError(request, e));
+    },
+
+    fileHandle(id, kind) {
+      const value = FujuNativeWeb.files.get(id);
+      if (!value || value.kind !== kind) throw new DOMException('The ' + kind + ' is no longer available.', 'NotFoundError');
+      return value;
+    },
+
+    async permit(handle, mode) {
+      if (!handle.queryPermission || (await handle.queryPermission({ mode })) === 'granted') return;
+      if ((await handle.requestPermission({ mode })) !== 'granted') {
+        throw new DOMException('The user did not allow access to ' + handle.name + '.', 'NotAllowedError');
+      }
+    },
+
+    fileSettle(request, promise) {
+      if (!request) {
+        promise.catch(() => {});
+        return;
+      }
+      FujuNativeWeb.fileRequests.add(request);
+      promise.then(() => FujuNativeWeb.fileResult(request, 0), (e) => FujuNativeWeb.fileError(request, e));
+    },
+
+    openFileDatabase(name) {
+      if (!FujuNativeWeb.fileDatabase) {
+        FujuNativeWeb.fileDatabase = new Promise((resolve, reject) => {
+          const open = indexedDB.open(name, 1);
+          open.onupgradeneeded = () => open.result.createObjectStore('handles');
+          open.onsuccess = () => resolve(open.result);
+          open.onerror = () => reject(open.error);
+        });
+        FujuNativeWeb.fileDatabase.catch(() => { FujuNativeWeb.fileDatabase = null; });
+      }
+      return FujuNativeWeb.fileDatabase;
+    },
+
+    fileStore(database, mode, act) {
+      return new Promise((resolve, reject) => {
+        const transaction = database.transaction('handles', mode);
+        const request = act(transaction.objectStore('handles'));
+        transaction.oncomplete = () => resolve(request.result);
+        transaction.onerror = () => reject(transaction.error);
+        transaction.onabort = () => reject(transaction.error);
+      });
+    },
+
+    applyFrame(surfaceId, opsPtr, opsLength, stringsPtr, stringChars) {
+      const w = FujuNativeWeb.windows.get(surfaceId) || FujuNativeWeb.popups.get(surfaceId);
+      if (!w || w.closed || !w.surface || opsLength <= 0) return;
+      const end = opsPtr + opsLength;
+      let p = opsPtr;
+      while (p < end) {
+        const op = HEAPU8[p++];
+        if (op === 1) {
+          w.surface.replaceChildren();
+        } else if (op === 2) {
+          const r = HEAPU8[p++], g = HEAPU8[p++], b = HEAPU8[p++], a = HEAPU8[p++];
+          w.surface.style.backgroundColor = 'rgba(' + r + ',' + g + ',' + b + ',' + (a / 255).toFixed(4) + ')';
+        } else {
+          break;
+        }
+      }
+      void stringsPtr;
+      void stringChars;
+    },
+  },
+
+  fuju_nativeweb_init__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_init: (callbacks, count, scratch, scratchChars) => {
+    FujuNativeWeb.callbacks = [];
+    for (let i = 0; i < count; i++) {
+      const pointer = HEAPU32[(callbacks >> 2) + i];
+      FujuNativeWeb.callbacks.push({{{ makeDynCall('v', 'pointer') }}});
+    }
+    FujuNativeWeb.scratch = scratch;
+    FujuNativeWeb.scratchChars = scratchChars;
+    FujuNativeWeb.channel = new MessageChannel();
+    FujuNativeWeb.channel.port1.onmessage = () => FujuNativeWeb.deliver(() => FujuNativeWeb.call(FujuNativeWeb.POSTED));
+    document.addEventListener('copy', (e) => FujuNativeWeb.onCopy(e));
+    document.addEventListener('cut', (e) => FujuNativeWeb.onCopy(e));
+    let resizePending = false;
+    window.addEventListener('resize', () => {
+      if (resizePending) return;
+      resizePending = true;
+      requestAnimationFrame(() => {
+        resizePending = false;
+        for (const w of FujuNativeWeb.windows.values()) FujuNativeWeb.onResize(w, null);
+        FujuNativeWeb.pushAllInsets();
+      });
+    });
+    window.addEventListener('orientationchange', () => requestAnimationFrame(() => FujuNativeWeb.pushAllInsets()));
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', () => FujuNativeWeb.pushAllInsets());
+      window.visualViewport.addEventListener('scroll', () => FujuNativeWeb.pushAllInsets());
+    }
+    window.addEventListener('pointerdown', (e) => FujuNativeWeb.handleGlobalPointerDown(e), true);
+    for (const name of ['fullscreenchange', 'webkitfullscreenchange', 'fullscreenerror', 'webkitfullscreenerror']) {
+      document.addEventListener(name, () => FujuNativeWeb.onFullScreenChange());
+    }
+    window.addEventListener('blur', () => { for (const w of FujuNativeWeb.windows.values()) FujuNativeWeb.setFocus(w, false); });
+    window.addEventListener('focus', () => {
+      for (const w of FujuNativeWeb.windows.values()) {
+        if (FujuNativeWeb.windowOwnsFocus(w)) FujuNativeWeb.setFocus(w, true);
+      }
+    });
+    FujuNativeWeb.onCopy = (e) => {
+      if (FujuNativeWeb.pendingCopy === null) return;
+      e.clipboardData.setData('text/plain', FujuNativeWeb.pendingCopy);
+      if (FujuNativeWeb.pendingCopyHtml !== null) e.clipboardData.setData('text/html', FujuNativeWeb.pendingCopyHtml);
+      e.preventDefault();
+    };
+    let flags = 0;
+    if (globalThis.isSecureContext) flags |= 1;
+    if (FujuNativeWeb.isApple()) flags |= 2;
+    return flags;
+  },
+
+  fuju_nativeweb_window_create__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_window_create: (id, title, titleLength, width, height, flags, metrics) => FujuNativeWeb.guard(() => {
+    const main = (flags & 1) !== 0;
+    const element = document.createElement('div');
+    element.className = main ? 'fuju-window fuju-main-window' : 'fuju-window fuju-secondary-window';
+    element.setAttribute('data-fuju-window-id', String(id));
+    if (main) {
+      element.style.cssText = 'position:absolute;inset:0;overflow:hidden;';
+      const host = FujuNativeWeb.hostElement();
+      if (getComputedStyle(host).position === 'static') host.style.position = 'relative';
+      host.appendChild(element);
+      document.title = FujuNativeWeb.text(title, titleLength);
+    } else {
+      element.style.cssText = 'position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);overflow:hidden;' +
+        'width:' + width + 'px;height:' + height + 'px;max-width:100vw;max-height:100vh;' +
+        'box-shadow:0 8px 32px rgba(0,0,0,.35);z-index:' + (1000 + id) + ';';
+      element.setAttribute('aria-label', FujuNativeWeb.text(title, titleLength));
+      FujuNativeWeb.layer().appendChild(element);
+    }
+    const w = {
+      id, element, surface: null, closed: false, isPopup: false, main, cursor: 0, frameRequested: false, frameHandle: 0, delayTimer: 0, metrics: null,
+      focused: false, composing: false, discardComposition: false, compositionJustEnded: false,
+      lastComposition: null, lastSelection: 0, lastSelectionLength: 0, lastDeleteKeyAt: 0,
+      textInput: { active: false, purpose: 0 }, lastInsets: null, a11yRoot: null,
+    };
+    FujuNativeWeb.windows.set(id, w);
+    w.input = FujuNativeWeb.createInput(w, 'textarea');
+    w.password = FujuNativeWeb.createInput(w, 'input');
+    FujuNativeWeb.createSurface(w);
+    const m = FujuNativeWeb.measure(w, null);
+    w.metrics = m;
+    FujuNativeWeb.watchScale(w);
+    if ((flags & 2) === 0) FujuNativeWeb.focusInput(w);
+    w.focused = document.hasFocus() && FujuNativeWeb.windowOwnsFocus(w);
+    const out = metrics >> 3;
+    HEAPF64[out] = m.cssWidth;
+    HEAPF64[out + 1] = m.cssHeight;
+    HEAPF64[out + 2] = m.pxWidth;
+    HEAPF64[out + 3] = m.pxHeight;
+    HEAPF64[out + 4] = m.dpr;
+    HEAPF64[out + 5] = w.focused ? 1 : 0;
+    queueMicrotask(() => FujuNativeWeb.pushInsetsForWindow(w));
+  }),
+
+  fuju_nativeweb_window_destroy__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_window_destroy: (id) => FujuNativeWeb.guard(() => {
+    const w = FujuNativeWeb.windows.get(id);
+    if (!w) return;
+    w.closed = true;
+    if (w.delayTimer) { clearTimeout(w.delayTimer); w.delayTimer = 0; }
+    if (w.frameHandle) cancelAnimationFrame(w.frameHandle);
+    w.observer.disconnect();
+    if (w.scaleQuery) w.scaleQuery.removeEventListener('change', w.onScale);
+    if (w.a11yRoot) { w.a11yRoot.remove(); w.a11yRoot = null; }
+    w.element.remove();
+    FujuNativeWeb.windows.delete(id);
+  }),
+
+  fuju_nativeweb_window_request_frame__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_window_request_frame: (id) => {
+    const w = FujuNativeWeb.windows.get(id);
+    if (!w || w.closed) return;
+    if (w.delayTimer) { clearTimeout(w.delayTimer); w.delayTimer = 0; }
+    if (w.frameRequested) return;
+    w.frameRequested = true;
+    w.frameHandle = requestAnimationFrame((time) => FujuNativeWeb.runFrame(w, time));
+  },
+
+  fuju_nativeweb_window_request_frame_after__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_window_request_frame_after: (id, delayMs) => {
+    const w = FujuNativeWeb.windows.get(id);
+    if (!w || w.closed) return;
+    if (w.delayTimer) { clearTimeout(w.delayTimer); w.delayTimer = 0; }
+    w.delayTimer = setTimeout(() => {
+      w.delayTimer = 0;
+      if (!w.closed && !w.frameRequested) {
+        w.frameRequested = true;
+        w.frameHandle = requestAnimationFrame((time) => FujuNativeWeb.runFrame(w, time));
+      }
+    }, Math.max(0, delayMs));
+  },
+
+  fuju_nativeweb_window_viewport_rect__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_window_viewport_rect: (id, rectOut) => {
+    const w = FujuNativeWeb.windows.get(id);
+    const out = rectOut >> 3;
+    const vv = window.visualViewport;
+    const vw = vv ? vv.width : window.innerWidth;
+    const vh = vv ? vv.height : window.innerHeight;
+    if (!w || !w.surface) {
+      HEAPF64[out] = 0; HEAPF64[out + 1] = 0; HEAPF64[out + 2] = 0; HEAPF64[out + 3] = 0;
+      HEAPF64[out + 4] = vw; HEAPF64[out + 5] = vh;
+      return;
+    }
+    const r = w.surface.getBoundingClientRect();
+    HEAPF64[out] = r.left;
+    HEAPF64[out + 1] = r.top;
+    HEAPF64[out + 2] = r.width;
+    HEAPF64[out + 3] = r.height;
+    HEAPF64[out + 4] = vw;
+    HEAPF64[out + 5] = vh;
+  },
+
+  fuju_nativeweb_popup_create__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_popup_create: (id, ownerId, left, top, width, height, zIndex, opaque, metrics) => FujuNativeWeb.guard(() => {
+    const element = document.createElement('div');
+    element.className = 'fuju-popup';
+    element.setAttribute('data-fuju-popup-id', String(id));
+    element.style.cssText = 'position:fixed;left:' + left + 'px;top:' + top + 'px;width:' + width + 'px;height:' + height + 'px;' +
+      'overflow:hidden;visibility:hidden;z-index:' + (2000 + zIndex) + ';background:' + (opaque ? '#fff' : 'transparent') + ';';
+    FujuNativeWeb.layer().appendChild(element);
+    const w = {
+      id, ownerId, element, surface: null, closed: false, isPopup: true, cursor: 0,
+      frameRequested: false, frameHandle: 0, delayTimer: 0, metrics: null,
+    };
+    FujuNativeWeb.windows.set(id, w);
+    FujuNativeWeb.popups.set(id, w);
+    FujuNativeWeb.createSurface(w);
+    const m = FujuNativeWeb.measure(w, null);
+    w.metrics = m;
+    FujuNativeWeb.watchScale(w);
+    const out = metrics >> 3;
+    HEAPF64[out] = m.cssWidth;
+    HEAPF64[out + 1] = m.cssHeight;
+    HEAPF64[out + 2] = m.pxWidth;
+    HEAPF64[out + 3] = m.pxHeight;
+    HEAPF64[out + 4] = m.dpr;
+    HEAPF64[out + 5] = 0;
+  }),
+
+  fuju_nativeweb_popup_move__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_popup_move: (id, left, top, width, height, metrics) => FujuNativeWeb.guard(() => {
+    const w = FujuNativeWeb.popups.get(id);
+    if (!w || w.closed) return;
+    w.element.style.left = left + 'px';
+    w.element.style.top = top + 'px';
+    w.element.style.width = width + 'px';
+    w.element.style.height = height + 'px';
+    const m = FujuNativeWeb.measure(w, null);
+    w.metrics = m;
+    const out = metrics >> 3;
+    HEAPF64[out] = m.cssWidth;
+    HEAPF64[out + 1] = m.cssHeight;
+    HEAPF64[out + 2] = m.pxWidth;
+    HEAPF64[out + 3] = m.pxHeight;
+    HEAPF64[out + 4] = m.dpr;
+    HEAPF64[out + 5] = 0;
+  }),
+
+  fuju_nativeweb_popup_show__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_popup_show: (id) => {
+    const w = FujuNativeWeb.popups.get(id);
+    if (w && !w.closed) w.element.style.visibility = 'visible';
+  },
+
+  fuju_nativeweb_popup_destroy__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_popup_destroy: (id) => FujuNativeWeb.guard(() => {
+    const w = FujuNativeWeb.popups.get(id) || FujuNativeWeb.windows.get(id);
+    if (!w) return;
+    w.closed = true;
+    if (w.delayTimer) { clearTimeout(w.delayTimer); w.delayTimer = 0; }
+    if (w.frameHandle) cancelAnimationFrame(w.frameHandle);
+    w.observer.disconnect();
+    if (w.scaleQuery) w.scaleQuery.removeEventListener('change', w.onScale);
+    w.element.remove();
+    FujuNativeWeb.popups.delete(id);
+    FujuNativeWeb.windows.delete(id);
+  }),
+
+  fuju_nativeweb_apply_frame__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_apply_frame: (surfaceId, opsPtr, opsLength, stringsPtr, stringChars) => FujuNativeWeb.guard(() => {
+    FujuNativeWeb.applyFrame(surfaceId, opsPtr, opsLength, stringsPtr, stringChars);
+  }),
+
+  fuju_nativeweb_storage_get__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_storage_get: (keyPtr, keyLen) => {
+    try {
+      const val = globalThis.localStorage ? globalThis.localStorage.getItem(FujuNativeWeb.text(keyPtr, keyLen)) : null;
+      if (val === null) return -1;
+      if (!FujuNativeWeb.writeStrings(val)) return -1;
+      return val.length;
+    } catch (_) {
+      return -1;
+    }
+  },
+
+  fuju_nativeweb_storage_set__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_storage_set: (keyPtr, keyLen, valPtr, valLen) => {
+    try {
+      if (globalThis.localStorage) globalThis.localStorage.setItem(FujuNativeWeb.text(keyPtr, keyLen), FujuNativeWeb.text(valPtr, valLen));
+    } catch (_) { }
+  },
+
+  fuju_nativeweb_storage_remove__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_storage_remove: (keyPtr, keyLen) => {
+    try {
+      if (globalThis.localStorage) globalThis.localStorage.removeItem(FujuNativeWeb.text(keyPtr, keyLen));
+    } catch (_) { }
+  },
+
+  fuju_nativeweb_a11y_sync__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_a11y_sync: (id, jsonPtr, jsonLen) => FujuNativeWeb.guard(() => {
+    const w = FujuNativeWeb.windows.get(id);
+    if (!w || w.closed) return;
+    const data = JSON.parse(FujuNativeWeb.text(jsonPtr, jsonLen));
+    let root = w.a11yRoot;
+    if (!root) {
+      root = document.createElement('div');
+      root.className = 'fuju-a11y';
+      root.style.cssText = 'position:absolute;inset:0;overflow:hidden;pointer-events:none;opacity:0;z-index:-2;';
+      w.element.appendChild(root);
+      w.a11yRoot = root;
+    }
+    root.replaceChildren(FujuNativeWeb.a11yBuildElement(data, id));
+  }),
+
+  fuju_nativeweb_a11y_destroy__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_a11y_destroy: (id) => FujuNativeWeb.guard(() => {
+    const w = FujuNativeWeb.windows.get(id);
+    if (!w || !w.a11yRoot) return;
+    w.a11yRoot.remove();
+    w.a11yRoot = null;
+  }),
+
+  fuju_nativeweb_window_set_title__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_window_set_title: (id, title, titleLength) => {
+    const w = FujuNativeWeb.windows.get(id);
+    if (!w) return;
+    const text = FujuNativeWeb.text(title, titleLength);
+    if (w.element.classList.contains('fuju-main-window')) document.title = text;
+    else w.element.setAttribute('aria-label', text);
+  },
+
+  fuju_nativeweb_window_set_state__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_window_set_state: (id, state) => FujuNativeWeb.guard(() => {
+    const w = FujuNativeWeb.windows.get(id);
+    if (!w || w.closed) return;
+    const host = FujuNativeWeb.hostElement();
+    const full = FujuNativeWeb.isFullScreen();
+    let change = null;
+    if (w.main && state === 3 && !full) {
+      change = host.requestFullscreen ? () => host.requestFullscreen()
+        : host.webkitRequestFullscreen ? () => host.webkitRequestFullscreen() : null;
+    } else if (w.main && state !== 3 && full) {
+      change = document.exitFullscreen ? () => document.exitFullscreen()
+        : document.webkitExitFullscreen ? () => document.webkitExitFullscreen() : null;
+    }
+    if (!change) {
+      FujuNativeWeb.reportState(w);
+      return;
+    }
+    try {
+      const done = change();
+      if (done && done.catch) done.catch(() => FujuNativeWeb.reportState(w));
+    } catch {
+      FujuNativeWeb.reportState(w);
+    }
+  }),
+
+  fuju_nativeweb_window_set_cursor__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_window_set_cursor: (id, shape) => {
+    const w = FujuNativeWeb.windows.get(id);
+    if (!w || !w.surface) return;
+    w.cursor = shape >= 0 && shape < FujuNativeWeb.CURSORS.length ? shape : 0;
+    w.surface.style.cursor = FujuNativeWeb.CURSORS[w.cursor];
+  },
+
+  fuju_nativeweb_window_set_text_input__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_window_set_text_input: (id, active, purpose, x, y, width, height) => FujuNativeWeb.guard(() => {
+    const w = FujuNativeWeb.windows.get(id);
+    if (!w) return;
+    const was = w.textInput;
+    const target = active && purpose === 2 ? w.password : w.input;
+    for (const input of [w.input, w.password]) {
+      input.style.left = x + 'px';
+      input.style.top = y + 'px';
+      input.style.width = Math.max(1, width) + 'px';
+      input.style.height = Math.max(1, height) + 'px';
+    }
+    if (was.active === !!active && was.purpose === purpose) return;
+    if (w.composing) {
+      w.discardComposition = true;
+      const hadFocus = document.activeElement === w.input || document.activeElement === w.password;
+      w.input.blur();
+      w.password.blur();
+      w.composing = false;
+      if (hadFocus) target.focus({ preventScroll: true });
+      w.discardComposition = false;
+    }
+    w.textInput = { active: !!active, purpose };
+    for (const input of [w.input, w.password]) {
+      input.value = '';
+      input.readOnly = !active;
+      input.setAttribute('inputmode', active ? FujuNativeWeb.INPUT_MODES[purpose] || 'text' : 'none');
+      if (active && purpose === 7) input.setAttribute('enterkeyhint', 'search');
+      else input.removeAttribute('enterkeyhint');
+    }
+    const focused = document.activeElement;
+    if (focused !== w.input && focused !== w.password) return;
+    if (was.active && !active) focused.blur();
+    if (document.activeElement !== target) target.focus({ preventScroll: true });
+  }),
+
+  fuju_nativeweb_post_wake__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_post_wake: () => FujuNativeWeb.channel.port2.postMessage(0),
+
+  fuju_nativeweb_clipboard_write__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_clipboard_write: (request, text, length) => {
+    const value = FujuNativeWeb.text(text, length);
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(value).then(() => FujuNativeWeb.clipboardResult(request, 2, ''), () => FujuNativeWeb.clipboardResult(request, 0, ''));
+      return 0;
+    }
+    return FujuNativeWeb.copyCommand(value, null);
+  },
+
+  fuju_nativeweb_clipboard_write_html__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_clipboard_write_html: (request, text, length, html, htmlLength) => {
+    const value = FujuNativeWeb.text(text, length);
+    const markup = FujuNativeWeb.text(html, htmlLength);
+    if (navigator.clipboard && navigator.clipboard.write && globalThis.ClipboardItem) {
+      const item = new ClipboardItem({
+        'text/plain': new Blob([value], { type: 'text/plain' }),
+        'text/html': new Blob([markup], { type: 'text/html' }),
+      });
+      navigator.clipboard.write([item]).then(() => FujuNativeWeb.clipboardResult(request, 2, ''), () => FujuNativeWeb.clipboardResult(request, 0, ''));
+      return 0;
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(value).then(() => FujuNativeWeb.clipboardResult(request, 2, ''), () => FujuNativeWeb.clipboardResult(request, 0, ''));
+      return 0;
+    }
+    return FujuNativeWeb.copyCommand(value, markup);
+  },
+
+  fuju_nativeweb_clipboard_read__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_clipboard_read: (request) => {
+    if (navigator.clipboard && navigator.clipboard.readText) {
+      navigator.clipboard.readText().then((text) => FujuNativeWeb.clipboardResult(request, 1, text), () => FujuNativeWeb.clipboardResult(request, 0, ''));
+      return 0;
+    }
+    if (!FujuNativeWeb.keyDispatching || FujuNativeWeb.pendingRead >= 0) return -1;
+    FujuNativeWeb.pendingRead = request;
+    FujuNativeWeb.keyKeepsDefault = true;
+    return 0;
+  },
+
+  fuju_nativeweb_open_uri__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_open_uri: (uri, length) => {
+    const url = FujuNativeWeb.text(uri, length);
+    try {
+      const scheme = url.slice(0, url.indexOf(':') + 1).toLowerCase();
+      if (scheme === 'javascript:') return 0;
+      if (scheme === 'http:' || scheme === 'https:') {
+        window.open(url, '_blank', 'noopener,noreferrer');
+        return 1;
+      }
+      let frame = FujuNativeWeb.uriFrame;
+      if (!frame || !frame.isConnected) {
+        frame = FujuNativeWeb.uriFrame = document.createElement('iframe');
+        frame.setAttribute('aria-hidden', 'true');
+        frame.tabIndex = -1;
+        frame.style.cssText = 'position:absolute;width:0;height:0;border:0;visibility:hidden;';
+        document.body.appendChild(frame);
+      }
+      frame.src = url;
+      return 1;
+    } catch (_) {
+      return 0;
+    }
+  },
+
+  fuju_nativeweb_report_exit__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_report_exit: (kind, code, message, messageLength) => {
+    const host = FujuNativeWeb.hostElement();
+    host.removeAttribute('data-fuju-loading');
+    const detail = { code, message: FujuNativeWeb.text(message, messageLength) };
+    host.setAttribute(kind === 0 ? 'data-fuju-exited' : 'data-fuju-failed', '');
+    host.dispatchEvent(new CustomEvent(kind === 0 ? 'fuju:exit' : 'fuju:error', { bubbles: true, detail }));
+  },
+
+  fuju_nativeweb_appearance__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_appearance: (values) => {
+    const q = (query) => globalThis.matchMedia && matchMedia(query).matches;
+    const forced = q('(forced-colors: active)');
+    let flags = 0;
+    if (q('(prefers-color-scheme: dark)')) flags |= 1;
+    if (q('(prefers-contrast: more)') || forced) flags |= 2;
+    if (forced) flags |= 4;
+    if (q('(prefers-reduced-motion: reduce)')) flags |= 8;
+    if (!FujuNativeWeb.probe) {
+      FujuNativeWeb.probe = document.createElement('span');
+      FujuNativeWeb.probe.style.cssText = 'position:absolute;width:0;height:0;overflow:hidden;visibility:hidden;';
+      FujuNativeWeb.probe.setAttribute('aria-hidden', 'true');
+    }
+    const probe = FujuNativeWeb.probe;
+    if (!probe.isConnected) document.body.appendChild(probe);
+    const colour = (keyword, out) => {
+      probe.style.color = '';
+      probe.style.color = keyword;
+      if (!probe.style.color) return false;
+      const m = /rgba?\(([^)]*)\)/.exec(getComputedStyle(probe).color);
+      if (!m) return false;
+      const parts = m[1].split(/[\s,\/]+/).filter((p) => p.length > 0).map(Number);
+      const o = (values >> 3) + out;
+      HEAPF64[o] = parts[0] / 255;
+      HEAPF64[o + 1] = parts[1] / 255;
+      HEAPF64[o + 2] = parts[2] / 255;
+      HEAPF64[o + 3] = parts.length > 3 ? parts[3] : 1;
+      return true;
+    };
+    if (colour('AccentColor', 1)) flags |= 16;
+    const palette = ['Canvas', 'CanvasText', 'ButtonFace', 'ButtonText', 'Highlight', 'HighlightText', 'GrayText', 'LinkText'];
+    for (let i = 0; i < palette.length; i++) colour(palette[i], 5 + i * 4);
+    HEAPF64[values >> 3] = flags;
+  },
+
+  fuju_nativeweb_observe_appearance__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_observe_appearance: (observe) => {
+    if (!FujuNativeWeb.appearanceQueries) {
+      FujuNativeWeb.appearanceQueries = ['(prefers-color-scheme: dark)', '(prefers-contrast: more)', '(forced-colors: active)',
+        '(prefers-reduced-motion: reduce)'].map((query) => matchMedia(query));
+      FujuNativeWeb.onAppearance = () => FujuNativeWeb.deliver(() => FujuNativeWeb.call(FujuNativeWeb.APPEARANCE));
+    }
+    for (const query of FujuNativeWeb.appearanceQueries) {
+      query.removeEventListener('change', FujuNativeWeb.onAppearance);
+      if (observe) query.addEventListener('change', FujuNativeWeb.onAppearance);
+    }
+  },
+
+  fuju_nativeweb_fetch_bytes__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_fetch_bytes: (request, urlPtr, urlLength) => {
+    const url = FujuNativeWeb.text(urlPtr, urlLength);
+    fetch(url).then(
+      async (response) => {
+        if (!response.ok) {
+          FujuNativeWeb.deliver(() => FujuNativeWeb.call(FujuNativeWeb.FETCH, request, response.status, 0));
+          return;
+        }
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        FujuNativeWeb.deliver(() => {
+          if (!FujuNativeWeb.writeBytes(bytes)) {
+            FujuNativeWeb.call(FujuNativeWeb.FETCH, request, -2, 0);
+            return;
+          }
+          FujuNativeWeb.call(FujuNativeWeb.FETCH, request, 0, bytes.length);
+        });
+      },
+      () => {
+        FujuNativeWeb.deliver(() => FujuNativeWeb.call(FujuNativeWeb.FETCH, request, -1, 0));
+      });
+  },
+
+  fuju_nativeweb_image_info__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_image_info: (request, dataPtr, length) => {
+    const copy = HEAPU8.slice(dataPtr, dataPtr + length);
+    FujuNativeWeb.decodeImage(request, copy, false, 0, 0).catch((e) => FujuNativeWeb.imageError(request, e && e.message ? e.message : e));
+  },
+
+  fuju_nativeweb_image_decode__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_image_decode: (request, dataPtr, length, desiredWidth, desiredHeight) => {
+    const copy = HEAPU8.slice(dataPtr, dataPtr + length);
+    FujuNativeWeb.decodeImage(request, copy, true, desiredWidth, desiredHeight).catch((e) => FujuNativeWeb.imageError(request, e && e.message ? e.message : e));
+  },
+
+  fuju_nativeweb_text_measure__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_text_measure: (text, length, family, familyLength, language, languageLength, weight, italic, rtl, size, out) => {
+    const ctx = FujuNativeWeb.textContext(FujuNativeWeb.text(family, familyLength), FujuNativeWeb.text(language, languageLength), weight, italic, rtl, size);
+    const m = ctx.measureText(FujuNativeWeb.text(text, length));
+    const ascent = m.fontBoundingBoxAscent, descent = m.fontBoundingBoxDescent;
+    HEAPF64.set([m.width, ascent >= 0 ? ascent : size * 0.8, descent >= 0 ? descent : size * 0.2,
+      m.actualBoundingBoxLeft, m.actualBoundingBoxRight, m.actualBoundingBoxAscent, m.actualBoundingBoxDescent], out >> 3);
+  },
+
+  fuju_nativeweb_text_draw__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_text_draw: (text, length, family, familyLength, language, languageLength, weight, italic, rtl, size, x, y, width, height, pixels) => {
+    const ctx = FujuNativeWeb.textContext(FujuNativeWeb.text(family, familyLength), FujuNativeWeb.text(language, languageLength), weight, italic, rtl, size);
+    const canvas = ctx.canvas;
+    if (canvas.width < width || canvas.height < height) {
+      canvas.width = Math.max(canvas.width, width);
+      canvas.height = Math.max(canvas.height, height);
+      FujuNativeWeb.textFont = null;
+      FujuNativeWeb.textContext(FujuNativeWeb.text(family, familyLength), FujuNativeWeb.text(language, languageLength), weight, italic, rtl, size);
+    }
+    ctx.clearRect(0, 0, width, height);
+    ctx.fillText(FujuNativeWeb.text(text, length), x, y);
+    HEAPU8.set(ctx.getImageData(0, 0, width, height).data, pixels);
+  },
+
+  fuju_nativeweb_file_features__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_file_features: () =>
+    (typeof globalThis.showOpenFilePicker === 'function' ? 1 : 0) |
+    (typeof globalThis.showSaveFilePicker === 'function' ? 2 : 0) |
+    (typeof globalThis.showDirectoryPicker === 'function' ? 4 : 0),
+
+  fuju_nativeweb_file_pick__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_file_pick: (request, kind, multiple, options, optionsLength, accept, acceptLength, startIn) => FujuNativeWeb.guard(() => {
+    FujuNativeWeb.fileRequests.add(request);
+    const refused = () => {
+      console.warn('A file picker opens only while the page handles a click or a key press; this one was asked for at another time.');
+      FujuNativeWeb.fileResult(request, 1);
+    };
+    if (navigator.userActivation && !navigator.userActivation.isActive) {
+      refused();
+      return;
+    }
+    const picker = kind === 0 ? globalThis.showOpenFilePicker : kind === 1 ? globalThis.showSaveFilePicker : globalThis.showDirectoryPicker;
+    if (typeof picker === 'function') {
+      let shown;
+      try {
+        const o = JSON.parse(FujuNativeWeb.text(options, optionsLength));
+        const start = startIn ? FujuNativeWeb.files.get(startIn) : null;
+        if (start && start.kind) o.startIn = start;
+        shown = picker.call(globalThis, o);
+      } catch (e) {
+        shown = Promise.reject(e);
+      }
+      shown.then(
+        (chosen) => FujuNativeWeb.fileItems(request, Array.isArray(chosen) ? chosen : [chosen]),
+        (e) => {
+          if (e && e.name === 'AbortError') FujuNativeWeb.fileResult(request, 1);
+          else if (e && e.name === 'SecurityError') refused();
+          else FujuNativeWeb.fileError(request, e);
+        });
+      return;
+    }
+    if (kind !== 0) {
+      FujuNativeWeb.fileResult(request, 1);
+      return;
+    }
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.multiple = multiple !== 0;
+    const types = FujuNativeWeb.text(accept, acceptLength);
+    if (types) input.accept = types;
+    input.tabIndex = -1;
+    input.setAttribute('aria-hidden', 'true');
+    input.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none;';
+    let answered = false;
+    const answer = (files) => {
+      if (answered) return;
+      answered = true;
+      input.remove();
+      if (files && files.length > 0) FujuNativeWeb.fileItems(request, Array.from(files));
+      else FujuNativeWeb.fileResult(request, 1);
+    };
+    input.addEventListener('change', () => answer(input.files));
+    input.addEventListener('cancel', () => answer(null));
+    document.body.appendChild(input);
+    input.click();
+  }),
+
+  fuju_nativeweb_file_cancel__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_file_cancel: (request) => {
+    FujuNativeWeb.fileRequests.delete(request);
+  },
+
+  fuju_nativeweb_file_release__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_file_release: (id) => {
+    const value = FujuNativeWeb.files.get(id);
+    FujuNativeWeb.files.delete(id);
+    if (value && value.stream) value.chain.then(() => value.stream.close()).catch(() => value.stream.abort().catch(() => {}));
+  },
+
+  fuju_nativeweb_file_read__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_file_read: (request, id) => FujuNativeWeb.fileTask(request, async () => {
+    let file = FujuNativeWeb.files.get(id);
+    if (file && file.kind === 'file') {
+      await FujuNativeWeb.permit(file, 'read');
+      file = await file.getFile();
+    }
+    if (!(file instanceof Blob)) throw new DOMException('The file is no longer available.', 'NotFoundError');
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    FujuNativeWeb.fileResult(request, 0, () => ({ handle: FujuNativeWeb.keepFile(bytes), number: bytes.length }));
+  }),
+
+  fuju_nativeweb_file_take__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_file_take: (id, destination, length) => {
+    const bytes = FujuNativeWeb.files.get(id);
+    FujuNativeWeb.files.delete(id);
+    if (bytes instanceof Uint8Array) HEAPU8.set(bytes.subarray(0, length), destination);
+  },
+
+  fuju_nativeweb_file_write_open__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_file_write_open: (request, id) => FujuNativeWeb.fileTask(request, async () => {
+    const handle = FujuNativeWeb.fileHandle(id, 'file');
+    await FujuNativeWeb.permit(handle, 'readwrite');
+    const stream = await handle.createWritable();
+    FujuNativeWeb.fileResult(request, 0, () => ({ handle: FujuNativeWeb.keepFile({ stream, chain: Promise.resolve() }) }),
+      () => stream.abort().catch(() => {}));
+  }),
+
+  fuju_nativeweb_writable_write__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_writable_write: (request, id, data, length) => {
+    const w = FujuNativeWeb.files.get(id);
+    if (!w || !w.stream) {
+      FujuNativeWeb.fileSettle(request, Promise.reject(new DOMException('The file is closed.', 'InvalidStateError')));
+      return;
+    }
+    const chunk = HEAPU8.slice(data, data + length);
+    w.chain = w.chain.then(() => w.stream.write(chunk));
+    FujuNativeWeb.fileSettle(request, w.chain);
+  },
+
+  fuju_nativeweb_writable_flush__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_writable_flush: (request, id) => {
+    const w = FujuNativeWeb.files.get(id);
+    FujuNativeWeb.fileSettle(request, w && w.stream ? w.chain : Promise.resolve());
+  },
+
+  fuju_nativeweb_writable_close__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_writable_close: (request, id) => {
+    const w = FujuNativeWeb.files.get(id);
+    FujuNativeWeb.files.delete(id);
+    if (!w || !w.stream) {
+      FujuNativeWeb.fileSettle(request, Promise.resolve());
+      return;
+    }
+    FujuNativeWeb.fileSettle(request, w.chain.then(() => w.stream.close(), (e) => {
+      w.stream.abort().catch(() => {});
+      throw e;
+    }));
+  },
+
+  fuju_nativeweb_folder_list__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_folder_list: (request, id) => FujuNativeWeb.fileTask(request, async () => {
+    const folder = FujuNativeWeb.fileHandle(id, 'directory');
+    await FujuNativeWeb.permit(folder, 'read');
+    const entries = [];
+    for await (const entry of folder.values()) entries.push(entry);
+    FujuNativeWeb.fileItems(request, entries);
+  }),
+
+  fuju_nativeweb_folder_create_file__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_folder_create_file: (request, id, name, nameLength) => FujuNativeWeb.fileTask(request, async () => {
+    const folder = FujuNativeWeb.fileHandle(id, 'directory');
+    const fileName = FujuNativeWeb.text(name, nameLength);
+    await FujuNativeWeb.permit(folder, 'readwrite');
+    FujuNativeWeb.fileItems(request, [await folder.getFileHandle(fileName, { create: true })]);
+  }),
+
+  fuju_nativeweb_file_remember__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_file_remember: (id, key, keyLength, database, databaseLength) => {
+    const handle = FujuNativeWeb.files.get(id);
+    if (!handle || !handle.kind || !globalThis.indexedDB) return 0;
+    const k = FujuNativeWeb.text(key, keyLength);
+    FujuNativeWeb.openFileDatabase(FujuNativeWeb.text(database, databaseLength))
+      .then((db) => FujuNativeWeb.fileStore(db, 'readwrite', (store) => store.put(handle, k)))
+      .catch((e) => console.warn('A file could not be remembered: ' + ((e && e.message) || e)));
+    return 1;
+  },
+
+  fuju_nativeweb_file_restore__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_file_restore: (request, key, keyLength, database, databaseLength) => {
+    FujuNativeWeb.fileRequests.add(request);
+    const k = FujuNativeWeb.text(key, keyLength);
+    const name = FujuNativeWeb.text(database, databaseLength);
+    (async () => {
+      if (!globalThis.indexedDB) return null;
+      const db = await FujuNativeWeb.openFileDatabase(name);
+      const handle = await FujuNativeWeb.fileStore(db, 'readonly', (store) => store.get(k));
+      if (!handle || !handle.kind) return null;
+      const state = handle.queryPermission ? await handle.queryPermission({ mode: 'read' }) : 'granted';
+      if (state === 'denied') return null;
+      if (state === 'granted') {
+        try {
+          if (handle.kind === 'file') await handle.getFile();
+          else for await (const _ of handle.keys()) break;
+        } catch (e) {
+          if (e && e.name === 'NotFoundError') return null;
+        }
+      }
+      return handle;
+    })().then(
+      (handle) => (handle ? FujuNativeWeb.fileItems(request, [handle]) : FujuNativeWeb.fileResult(request, 1)),
+      () => FujuNativeWeb.fileResult(request, 1));
+  },
+
+  fuju_nativeweb_file_download__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_file_download: (name, nameLength, data, length) => FujuNativeWeb.guard(() => {
+    const url = URL.createObjectURL(new Blob([HEAPU8.slice(data, data + length)], { type: 'application/octet-stream' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = FujuNativeWeb.text(name, nameLength);
+    link.style.display = 'none';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }),
+
+  fuju_nativeweb_log__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_log: (level, text, length) => {
+    const message = FujuNativeWeb.text(text, length);
+    if (level >= 2) console.error(message);
+    else if (level === 1) console.warn(message);
+    else console.log(message);
+  },
 });

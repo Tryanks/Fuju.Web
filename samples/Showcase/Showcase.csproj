@@ -28,7 +28,7 @@
     <ProjectReference Include="../../src/Tryanks.Fuju.NativeWeb/Tryanks.Fuju.NativeWeb.csproj" />
   </ItemGroup>
 
-  <Import Project="Sdk.targets" Sdk="Fuju.Sdk" />
   <Import Project="../../src/Tryanks.Fuju.NativeWeb/build/Tryanks.Fuju.NativeWeb.targets" />
+  <Import Project="Sdk.targets" Sdk="Fuju.Sdk" />
 
 </Project>
