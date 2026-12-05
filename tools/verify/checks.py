@@ -230,6 +230,17 @@ def verify_text_fields_tab(app):
     page.keyboard.type("Line 2")
     wait_mirror(page, multi_sel, "Line 1\nLine 2", "Multi=[Line 1\\nLine 2]")
 
+    # A multiline field with more lines than it shows scrolls itself under the wheel.
+    for i in range(3, 13):
+        page.keyboard.press("Enter")
+        page.keyboard.type(f"Line {i}")
+    page.wait_for_function(f"() => document.querySelector({multi_sel!r}).value.endsWith('Line 12')", timeout=5000)
+    page.evaluate(f"() => {{ document.querySelector({multi_sel!r}).scrollTop = 0; }}")
+    box = get_box(page, multi_sel)
+    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    page.mouse.wheel(0, 120)
+    page.wait_for_function(f"() => document.querySelector({multi_sel!r}).scrollTop > 0", timeout=5000)
+
     # Tab out of the last field goes to a button: the focus moves to the window's hidden input without the window
     # reporting a loss of focus, and the button has Fuju's focus (Space presses it).
     reports_before = page.evaluate(reports)
@@ -250,3 +261,21 @@ def verify_text_fields_tab(app):
     unnamed = unnamed_textboxes(app)
     assert unnamed == 0, f"{unnamed} unnamed text boxes are exposed"
 
+
+def verify_focused_field_removal(app, other_tab_testid):
+    """A field removed while it has focus (here by switching tabs through the accessibility mirror, which moves no
+    DOM focus) hands the focus to the window's hidden input, and the window reports no loss of focus."""
+    page = app.page
+    primary_sel = 'input[data-fuju-field][data-testid="tf-primary"]'
+    click_center(page, primary_sel)
+    page.wait_for_function(f"() => document.activeElement === document.querySelector({primary_sel!r})", timeout=5000)
+    reports = "() => document.querySelector('.fuju-main-window').__fujuFocusReports || 0"
+    reports_before = page.evaluate(reports)
+    page.evaluate(f"() => document.querySelector('.fuju-a11y [data-testid=\"{other_tab_testid}\"]').click()")
+    page.wait_for_function(f"() => !document.querySelector({primary_sel!r})", timeout=5000)
+    page.wait_for_function(
+        "() => { const a = document.activeElement; return a && a.closest('.fuju-main-window') && !a.hasAttribute('data-fuju-field'); }",
+        timeout=5000,
+    )
+    reports_after = page.evaluate(reports)
+    assert reports_after == reports_before, f"The window reported {reports_after - reports_before} focus changes when a focused field went away"

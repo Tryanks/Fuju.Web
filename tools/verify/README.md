@@ -17,8 +17,9 @@ uv run --with playwright python3 tools/verify/verify_all.py artifacts/publish/Sh
   the one Fuju laid it out on, listing every span. A span with no advance or baseline fails, as does letter-spacing on
   a span with ligatures or joined Arabic letters, or a tab in a span.
 - `verify_textfields.py <wwwroot>`: the native text fields: editing, programmatic text without echo, Tab between fields
-  and from the last field to a button without the window losing focus, password reveal, multiline input, and one named
-  accessible text box per field.
+  and from the last field to a button without the window losing focus, password reveal, multiline input and its own
+  scrolling under the wheel, one named accessible text box per field, and the focus staying in the window when a
+  focused field goes away.
 
 The accessibility counts use Chromium's own tree through the DevTools Protocol; in Firefox and WebKit they use
 Playwright's role computation, which the scripts print.
