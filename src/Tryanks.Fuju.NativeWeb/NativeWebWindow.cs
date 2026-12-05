@@ -62,6 +62,14 @@ internal sealed unsafe partial class NativeWebWindow : IPlatformWindow, INativeW
 
     public bool IsClosed => _closed;
 
+    internal DomPaintSink Sink => _paintSink;
+
+    DomPaintSink INativeWebPopupOwner.Sink => _paintSink;
+
+    IReadOnlyList<NativeWebPopup> INativeWebPopupOwner.ChildPopups => _popups;
+
+    Point INativeWebPopupOwner.SurfaceOriginInRootWindow => default;
+
     /// <summary>Whether this is the window that fills the host element.</summary>
     public bool IsMain { get; }
 

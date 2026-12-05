@@ -56,6 +56,16 @@ internal sealed unsafe class NativeWebPopup : IPlatformPopup, INativeWebSurface,
 
     public bool IsClosed => _closed;
 
+    internal DomPaintSink Sink => _paintSink;
+
+    DomPaintSink INativeWebPopupOwner.Sink => _paintSink;
+
+    IReadOnlyList<NativeWebPopup> INativeWebPopupOwner.ChildPopups => _popups;
+
+    Point INativeWebPopupOwner.SurfaceOriginInRootWindow =>
+        new(_owner.SurfaceOriginInRootWindow.X + _surfaceOriginInOwner.X,
+            _owner.SurfaceOriginInRootWindow.Y + _surfaceOriginInOwner.Y);
+
     public PopupPlacement Placement => _placement;
 
     public Size Size => _size;

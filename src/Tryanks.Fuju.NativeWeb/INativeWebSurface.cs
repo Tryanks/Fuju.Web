@@ -1,4 +1,5 @@
 using Fuju.Platform;
+using Tryanks.Fuju.NativeWeb.Presentation;
 
 namespace Tryanks.Fuju.NativeWeb;
 
@@ -38,6 +39,12 @@ internal interface INativeWebPopupOwner
     float Scale { get; }
 
     bool IsClosed { get; }
+
+    DomPaintSink Sink { get; }
+
+    IReadOnlyList<NativeWebPopup> ChildPopups { get; }
+
+    Point SurfaceOriginInRootWindow { get; }
 
     void RegisterPopup(NativeWebPopup popup);
 

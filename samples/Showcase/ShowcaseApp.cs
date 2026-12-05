@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using Fuju;
+using Fuju.Fluent;
 using Fuju.Imaging;
 using static Fuju.UI;
 
@@ -19,6 +20,10 @@ public sealed partial class N5ShowcaseView : Component
         "<svg viewBox='0 0 32 32' xmlns='http://www.w3.org/2000/svg'><circle cx='16' cy='16' r='14' fill='#0078D4'/><path d='M9 16 L14 21 L23 11' stroke='#FFFFFF' stroke-width='3' fill='none'/></svg>");
 
     [State] public partial int Count { get; set; }
+    [State] public partial string MenuChoice { get; set; } = "None";
+    [State] public partial string DialogAnswer { get; set; } = "None";
+    [State] public partial bool SecondaryOpen { get; set; }
+    [State] public partial int SecondaryCount { get; set; }
 
     protected override Node Build() =>
         Column(
@@ -78,8 +83,43 @@ public sealed partial class N5ShowcaseView : Component
                 Canvas(c => c.StrokePolyline([new Point(4, 24), new Point(16, 6), new Point(28, 24)], new Color(0.8f, 0.2f, 0.2f, 1f), 3)).Width(32).Height(28).TestId("stroke-canvas"),
                 Image(s_svgSample).Width(32).Height(32).TestId("svg-image"),
                 Image(s_rasterSample).Width(40).Height(40).CornerRadius(6).TestId("raster-image")
-            ).Gap(16).AlignItems(Align.Center)
+            ).Gap(16).AlignItems(Align.Center),
+            Row(
+                Button("Open Menu", () => { })
+                    .TestId("menu-btn")
+                    .MenuFlyout(
+                        MenuFlyoutItem("Action A", () => MenuChoice = "Action A"),
+                        MenuFlyoutSeparator(),
+                        MenuFlyoutItem("Action B", () => MenuChoice = "Action B")),
+                Button("Tooltip Target", () => { })
+                    .TestId("tooltip-btn")
+                    .ToolTip("Helpful tooltip text"),
+                Button("Open Dialog", OpenDialogAsync).TestId("dialog-btn"),
+                ToggleSwitch("Secondary Window", () => SecondaryOpen, v => SecondaryOpen = v).TestId("secondary-switch"),
+                Text(() => $"Menu={MenuChoice}; Dialog={DialogAnswer}; Sec={SecondaryCount}").TestId("n6-status")
+            ).Gap(12).AlignItems(Align.Center),
+            ShowWindow(() => SecondaryOpen,
+                new Window("Secondary Window", new Size(340, 180), () =>
+                    Column(
+                        Text(() => $"Secondary clicks: {SecondaryCount}").FontSize(16).TestId("secondary-text"),
+                        Row(
+                            Button("Click Secondary", () => SecondaryCount++).TestId("secondary-click"),
+                            Button("Close Secondary", () => SecondaryOpen = false).TestId("secondary-close")
+                        ).Gap(8)
+                    ).Padding(20).Gap(12)),
+                closed: () => SecondaryOpen = false)
         ).Padding(24).Gap(12);
+
+    private async Task OpenDialogAsync()
+    {
+        ContentDialogResult res = await Dialog.Show(
+            "Confirm Action",
+            "Proceed with DOM rendering?",
+            primary: "Confirm",
+            close: "Cancel",
+            defaultButton: ContentDialogButton.Primary);
+        DialogAnswer = res == ContentDialogResult.Primary ? "Confirmed" : "Cancelled";
+    }
 
     private static byte[] CreateSampleBmp()
     {
