@@ -56,6 +56,9 @@ internal static unsafe class Browser
     public static extern void fuju_nativeweb_apply_frame(int surfaceId, byte* ops, int opsLength, char* strings, int stringChars);
 
     [DllImport(Libraries.Browser)]
+    public static extern void fuju_nativeweb_bitmap_upload(int surfaceId, int bitmapId, int width, int height, byte* pixels, int byteLength);
+
+    [DllImport(Libraries.Browser)]
     public static extern void fuju_nativeweb_text_measure(char* text, int length, char* family, int familyLength, char* language, int languageLength,
         int weight, int italic, int rightToLeft, double size, double* metrics);
 

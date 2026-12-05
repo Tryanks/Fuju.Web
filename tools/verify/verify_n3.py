@@ -20,7 +20,7 @@ def main():
             const incQuad = inc?.querySelector('.fuju-quad');
             window.__incQuad = incQuad;
             return {
-                canvasCount: surf.querySelectorAll('canvas').length,
+                canvasCount: surf.querySelectorAll('canvas:not(.fuju-image):not(.fuju-glyph-canvas)').length,
                 quadCount: surf.querySelectorAll('.fuju-quad').length,
                 shadow: card?.querySelector('.fuju-shadow')?.style.boxShadow || '',
                 cardRadius: card?.querySelector('.fuju-quad')?.style.borderRadius || '',

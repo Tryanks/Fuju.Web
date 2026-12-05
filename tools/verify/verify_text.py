@@ -66,7 +66,7 @@ def main():
             }
 
             return {
-                canvasCount: surf.querySelectorAll('canvas').length,
+                canvasCount: surf.querySelectorAll('canvas:not(.fuju-image):not(.fuju-glyph-canvas)').length,
                 spanCount: spans.length,
                 texts: spans.map(s => s.textContent),
                 widthFailures,

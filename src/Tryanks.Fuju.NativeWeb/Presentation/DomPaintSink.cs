@@ -22,11 +22,17 @@ internal sealed unsafe class DomPaintSink : IPaintSink
     private readonly Stack<int> _freeIds = new();
     private readonly Stack<NodeRecord> _recordPool = new();
     private readonly NodeRecord _rootRecord = new();
+    private readonly HashSet<int> _definedPaths = [];
+    private readonly Dictionary<Bitmap, BitmapSlot> _bitmaps = [];
+    private readonly Stack<int> _freeBitmapIds = new();
+    private readonly List<Bitmap> _releaseScratch = [];
     private NodeRecord[] _stack = new NodeRecord[32];
     private int _stackDepth;
     private int _nextId = 1;
+    private int _nextBitmapId = 1;
     private int _frameEpoch;
     private float _frameScale = 1f;
+    private bool _frameIsFull;
 
     public DomPaintSink(int surfaceId, ITextSystem? textSystem = null)
         : this(surfaceId, textSystem, null)
@@ -48,6 +54,7 @@ internal sealed unsafe class DomPaintSink : IPaintSink
     {
         _writer.Reset();
         _frameScale = frame.Scale > 0f ? frame.Scale : 1f;
+        _frameIsFull = frame.IsFull;
         _frameEpoch++;
         if (_frameEpoch == 0)
             _frameEpoch = 1;
@@ -58,6 +65,9 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         if (frame.IsFull)
         {
             ClearSkeleton();
+            foreach (BitmapSlot slot in _bitmaps.Values)
+                slot.RefCount = 0;
+            _definedPaths.Clear();
             _writer.WriteOp(FrameOp.Reset);
         }
 
@@ -72,6 +82,28 @@ internal sealed unsafe class DomPaintSink : IPaintSink
             PopAndPruneChildren(_rootRecord);
             _stackDepth = 0;
         }
+
+        if (_frameIsFull && _bitmaps.Count > 0)
+        {
+            _releaseScratch.Clear();
+            foreach (KeyValuePair<Bitmap, BitmapSlot> pair in _bitmaps)
+            {
+                if (pair.Value.RefCount <= 0 || pair.Key.IsDisposed)
+                    _releaseScratch.Add(pair.Key);
+            }
+            for (int i = 0; i < _releaseScratch.Count; i++)
+            {
+                Bitmap bmp = _releaseScratch[i];
+                if (_bitmaps.Remove(bmp, out BitmapSlot? dropped))
+                {
+                    _freeBitmapIds.Push(dropped.Id);
+                    _writer.WriteOp(FrameOp.ReleaseBitmap);
+                    _writer.WriteInt32(dropped.Id);
+                }
+            }
+            _releaseScratch.Clear();
+        }
+        _frameIsFull = false;
 
         if (_submitter is not null)
         {
@@ -105,6 +137,7 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         record.Parent = parent;
         record.VisitedEpoch = _frameEpoch;
         record.NextChildren.Clear();
+        record.NextBitmaps?.Clear();
         parent.NextChildren.Add(record);
         PushRecord(record);
 
@@ -120,6 +153,10 @@ internal sealed unsafe class DomPaintSink : IPaintSink
     public void EndNode()
     {
         NodeRecord record = _stack[--_stackDepth];
+        ReleaseBitmaps(record.PrevBitmaps);
+        List<BitmapSlot>? prevBitmaps = record.PrevBitmaps;
+        record.PrevBitmaps = record.NextBitmaps;
+        record.NextBitmaps = prevBitmaps;
         PopAndPruneChildren(record);
         _writer.WriteOp(FrameOp.EndNode);
     }
@@ -448,12 +485,115 @@ internal sealed unsafe class DomPaintSink : IPaintSink
 
     public void DrawImage(Bitmap bitmap, Rect source, Rect bounds, CornerRadii cornerRadii, Color tint, bool nearest)
     {
-        // Added in N5.
+        if (bitmap.IsDisposed || bitmap.Width <= 0 || bitmap.Height <= 0 || bounds.Width <= 0f || bounds.Height <= 0f || tint.A <= 0f)
+            return;
+
+        if (!_bitmaps.TryGetValue(bitmap, out BitmapSlot? slot))
+        {
+            int id = _freeBitmapIds.Count > 0 ? _freeBitmapIds.Pop() : _nextBitmapId++;
+            slot = new BitmapSlot(id, bitmap);
+            _bitmaps.Add(bitmap, slot);
+        }
+
+        int version = bitmap.Version;
+        if (slot.UploadedVersion != version)
+        {
+            ReadOnlySpan<byte> pixels = bitmap.Pixels;
+            if (_submitter is null)
+            {
+                fixed (byte* ptr = pixels)
+                    Browser.fuju_nativeweb_bitmap_upload(_surfaceId, slot.Id, bitmap.Width, bitmap.Height, ptr, pixels.Length);
+            }
+            slot.UploadedVersion = version;
+        }
+
+        NodeRecord current = _stack[_stackDepth - 1];
+        if (!current.ContainsNextBitmap(slot))
+        {
+            current.AddNextBitmap(slot);
+            slot.RefCount++;
+        }
+
+        _writer.WriteOp(FrameOp.DrawImage);
+        _writer.WriteInt32(slot.Id);
+        _writer.WriteInt32(version);
+        _writer.WriteRect(source);
+        _writer.WriteRect(bounds);
+        _writer.WriteCornerRadii(cornerRadii);
+        _writer.WriteColor(tint);
+        _writer.WriteByte(nearest ? (byte)1 : (byte)0);
     }
 
     public void DrawPath(in PaintPath path, in PaintBrush brush)
     {
-        // Added in N5.
+        if (brush.Opacity <= 0f || path.Commands.IsEmpty || !(path.Scale > 0f))
+            return;
+        if (!brush.IsStroke && brush.Kind == PaintBrushKind.Solid && brush.Color.A <= 0f)
+            return;
+
+        PathSvgBuilder.Resolve(in path, out int pathKey, out string svgD);
+        if (string.IsNullOrEmpty(svgD))
+            return;
+
+        if (pathKey > 0 && _definedPaths.Add(pathKey))
+        {
+            _writer.WriteOp(FrameOp.DefinePath);
+            _writer.WriteInt32(pathKey);
+            _writer.WriteStringRef(svgD);
+        }
+
+        _writer.WriteOp(FrameOp.DrawPath);
+        _writer.WriteInt32(pathKey);
+        if (pathKey == 0)
+            _writer.WriteStringRef(svgD);
+        _writer.WriteByte((byte)path.FillRule);
+        _writer.WriteSingle(path.Origin.X);
+        _writer.WriteSingle(path.Origin.Y);
+        _writer.WriteSingle(path.Scale);
+        _writer.WriteSingle(path.MirrorAxis);
+
+        _writer.WriteByte((byte)brush.Kind);
+        _writer.WriteByte(brush.IsStroke ? (byte)1 : (byte)0);
+        if (brush.IsStroke)
+        {
+            _writer.WriteSingle(brush.StrokeWidth);
+            _writer.WriteByte((byte)brush.StrokeJoin);
+            _writer.WriteByte((byte)brush.StrokeCap);
+            _writer.WriteSingle(brush.MiterLimit);
+        }
+
+        if (brush.Kind == PaintBrushKind.Solid)
+        {
+            _writer.WriteColor(brush.Color, brush.Opacity);
+        }
+        else if (brush.Kind == PaintBrushKind.LinearGradient)
+        {
+            _writer.WriteSingle(brush.GradientStart.X);
+            _writer.WriteSingle(brush.GradientStart.Y);
+            _writer.WriteSingle(brush.GradientEnd.X);
+            _writer.WriteSingle(brush.GradientEnd.Y);
+            WriteGradientStops(brush.Stops, brush.Opacity);
+        }
+        else
+        {
+            _writer.WriteSingle(brush.RadialA);
+            _writer.WriteSingle(brush.RadialB);
+            _writer.WriteSingle(brush.RadialC);
+            _writer.WriteSingle(brush.RadialD);
+            _writer.WriteSingle(brush.RadialE);
+            _writer.WriteSingle(brush.RadialF);
+            WriteGradientStops(brush.Stops, brush.Opacity);
+        }
+    }
+
+    private void WriteGradientStops(ReadOnlySpan<GradientStop> stops, float opacity)
+    {
+        _writer.WriteInt32(stops.Length);
+        for (int i = 0; i < stops.Length; i++)
+        {
+            _writer.WriteSingle(stops[i].Offset);
+            _writer.WriteColor(stops[i].Color, opacity);
+        }
     }
 
     public void PushClip(Rect bounds, CornerRadii cornerRadii)
@@ -582,8 +722,28 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         record.NextChildren = prev;
     }
 
+    private void ReleaseBitmaps(List<BitmapSlot>? list)
+    {
+        if (list is null || list.Count == 0)
+            return;
+        for (int i = 0; i < list.Count; i++)
+        {
+            BitmapSlot slot = list[i];
+            slot.RefCount--;
+            if (slot.RefCount <= 0 && _bitmaps.Remove(slot.Bitmap))
+            {
+                _freeBitmapIds.Push(slot.Id);
+                _writer.WriteOp(FrameOp.ReleaseBitmap);
+                _writer.WriteInt32(slot.Id);
+            }
+        }
+        list.Clear();
+    }
+
     private void DropSubtree(NodeRecord record)
     {
+        ReleaseBitmaps(record.PrevBitmaps);
+        ReleaseBitmaps(record.NextBitmaps);
         if (record.Node is { } node && _nodes.TryGetValue(node, out NodeRecord? active) && ReferenceEquals(active, record))
         {
             _nodes.Remove(node);
@@ -614,6 +774,8 @@ internal sealed unsafe class DomPaintSink : IPaintSink
             NodeRecord rec = pair.Value;
             rec.Children.Clear();
             rec.NextChildren.Clear();
+            rec.PrevBitmaps?.Clear();
+            rec.NextBitmaps?.Clear();
             rec.Node = null;
             rec.Parent = null;
             rec.Id = 0;
@@ -629,6 +791,14 @@ internal sealed unsafe class DomPaintSink : IPaintSink
 
     private NodeRecord RentRecord() => _recordPool.Count > 0 ? _recordPool.Pop() : new NodeRecord();
 
+    private sealed class BitmapSlot(int id, Bitmap bitmap)
+    {
+        public int Id { get; } = id;
+        public Bitmap Bitmap { get; } = bitmap;
+        public int UploadedVersion = -1;
+        public int RefCount;
+    }
+
     private sealed class NodeRecord
     {
         public int Id;
@@ -637,5 +807,25 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         public int VisitedEpoch;
         public List<NodeRecord> Children = [];
         public List<NodeRecord> NextChildren = [];
+        public List<BitmapSlot>? PrevBitmaps;
+        public List<BitmapSlot>? NextBitmaps;
+
+        public bool ContainsNextBitmap(BitmapSlot slot)
+        {
+            if (NextBitmaps is null)
+                return false;
+            for (int i = 0; i < NextBitmaps.Count; i++)
+            {
+                if (ReferenceEquals(NextBitmaps[i], slot))
+                    return true;
+            }
+            return false;
+        }
+
+        public void AddNextBitmap(BitmapSlot slot)
+        {
+            NextBitmaps ??= new List<BitmapSlot>(2);
+            NextBitmaps.Add(slot);
+        }
     }
 }
