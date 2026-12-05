@@ -294,6 +294,8 @@ addToLibrary({
         // Text spans set font-kerning: normal; the canvas's default (auto) leaves kerning to the browser, and Firefox
         // then measures Japanese in its fallback font without the kerning it draws the span with.
         ctx.fontKerning = 'normal';
+        // And they advance by unhinted widths, which the canvas measures with where it can.
+        if ('textRendering' in ctx) ctx.textRendering = 'geometricPrecision';
         ctx.direction = rtl ? 'rtl' : 'ltr';
         ctx.textAlign = 'left';
         ctx.textBaseline = 'alphabetic';
@@ -1506,10 +1508,13 @@ addToLibrary({
     },
 
     // The base style of a text span. Kerning, ligatures and contextual alternates are on, as HarfRust shapes with
-    // them; the browser neither picks an optical size nor resizes text on its own; tabs never reach a span.
+    // them; the browser neither picks an optical size nor resizes text on its own; tabs never reach a span. Glyphs
+    // advance by the font's unhinted widths, as HarfRust's do: Chromium on Linux otherwise rounds each glyph's hinted
+    // advance to a whole pixel, which moves the glyphs inside a span by several pixels from where HarfRust put them.
     TEXT_CSS: 'position:absolute;white-space:pre;line-height:0;width:max-content;pointer-events:none;' +
       'user-select:none;-webkit-user-select:none;font-kerning:normal;font-variant-ligatures:normal;' +
-      'font-feature-settings:normal;font-optical-sizing:none;-webkit-text-size-adjust:100%;text-size-adjust:100%;',
+      'font-feature-settings:normal;font-optical-sizing:none;-webkit-text-size-adjust:100%;text-size-adjust:100%;' +
+      'text-rendering:geometricPrecision;',
 
     // The distance from the top of a text span to its baseline, measured once per font and size with an empty
     // inline-block, which sits on the baseline.

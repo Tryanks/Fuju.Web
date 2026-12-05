@@ -53,11 +53,13 @@ The application's settings are stored in the page's `localStorage` under its id:
   same font, registered with the page as a `FontFace`, at the baseline HarfRust gave it. The browser shapes the span's
   text itself, so its glyphs and the gaps between them are the browser's; a span is split where HarfRust's positions
   diverge (a tab, a change of font or baseline, though never between letters that join), and its width is corrected
-  to HarfRust's advance with letter-spacing. Synthetic bold where letter-spacing would break a ligature apart is drawn
-  a cluster per span at HarfRust's positions, each widened by padding after its glyphs; letters that join stay in one
-  span, scaled horizontally (between 0.5 and 2) to HarfRust's width. Text in the browser's own fonts is measured by the
-  browser with the kerning its spans are drawn with. Runs drawn without text (glyph runs from a canvas) are rasterized
-  once into a 2D `<canvas>`.
+  to HarfRust's advance with letter-spacing. Spans are drawn with `text-rendering: geometricPrecision`, so their
+  glyphs advance by the font's unhinted widths, as HarfRust's do (Chromium on Linux otherwise rounds each glyph's
+  hinted advance to a whole pixel, 20 px over a line of the Showcase). Synthetic bold where letter-spacing would
+  break a ligature apart is drawn a cluster per span at HarfRust's positions, each widened by padding after its glyphs;
+  letters that join stay in one span, scaled horizontally (between 0.5 and 2) to HarfRust's width. Text in the
+  browser's own fonts is measured by the browser with the kerning and the unhinted widths its spans are drawn with.
+  Runs drawn without text (glyph runs from a canvas) are rasterized once into a 2D `<canvas>`.
 - **Vector graphics and images.** Paths and icons are inline `<svg>` elements; raster images and mutable bitmaps are 2D
   `<canvas>` elements. A bitmap's pixels are uploaded again at the end of a frame in which its version changed, even
   when no node painted it again (`Bitmap.Update` alone).
@@ -115,15 +117,17 @@ Known limits:
 
 ## Measured text fidelity
 
-`tools/verify/verify_text.py` compares every span of the Showcase's typography page (88 spans, 38 of them in the
-bundled font without synthetic bold) with HarfRust's layout. For those 38, the width each browser gives a span before
-correction differs from HarfRust's advance by at most 0.02 px in Chromium, 0.29 px in WebKit and 0.11 px in Firefox;
-text in the browser's own fonts (CJK, emoji) by at most 0.02 px; after correction every span is within 0.11 px, and
-every baseline within 0.01 px. Synthetic bold (a weight the font does not have) is drawn narrower by the browsers than
-by HarfRust, which widens each glyph: such a span is letter-spaced to HarfRust's width; a ligature (the Showcase's
-`ffi`) is a span of its own, padded after its glyphs (0.6 px in Chromium), not scaled. Synthetic-bold Arabic (the Showcase's
-sample, in Noto Sans Arabic) stays one span per word with its letters joined, scaled to HarfRust's width: by 7.6% to
-11.9% in Chromium and WebKit and by -1.2% to 2.5% in Firefox, which emboldens with wider advances itself.
+`tools/verify/verify_text.py` compares every span of the Showcase's typography page (89 spans, 39 of them in the
+bundled font without synthetic bold) with HarfRust's layout. For those 39, the width each browser gives a span before
+correction differs from HarfRust's advance by at most 0.02 px in Chromium, 0.29 px in WebKit and 0.11 px in Firefox, on
+macOS and on Linux alike. Text in the browser's own fonts (Hebrew, CJK, emoji) differs by at most 0.02 px on macOS and
+0.3 px in Chromium on Linux, whose Hebrew fallback font kerns letters the page measures one by one. After correction
+every span is within 0.11 px of HarfRust's width (0.14 px in Firefox on Linux), and every baseline within 0.01 px.
+Synthetic bold (a weight the font does not have) is drawn narrower by the browsers than by HarfRust, which widens each
+glyph: such a span is letter-spaced to HarfRust's width; a ligature (the Showcase's `ffi`) is a span of its own, padded
+after its glyphs (0.6 px in Chromium), not scaled. Synthetic-bold Arabic (the Showcase's sample, in Noto Sans Arabic)
+stays one span per word with its letters joined, scaled to HarfRust's width: by 7.6% to 11.9% in Chromium and WebKit,
+and in Firefox, which emboldens with wider advances itself, by -1.2% to 2.5% on macOS and 1.7% to 5.5% on Linux.
 
 ## Known limitations
 
