@@ -1,107 +1,18 @@
 THIRD-PARTY NOTICES
 
-Tryanks.Fuju.Web uses the following third-party components and bundled assets:
-
-The Rust standard library Rust 1.100.1
-Licence: MIT OR Apache-2.0 (used under MIT)
-Source: https://github.com/rust-lang/rust
-
-Linked into the native library by rustc. The complete copyright notices of the standard library, including the
-crates it is built from, are in COPYRIGHT-library.html of the Rust 1.100.1 toolchain (share/doc/rust/).
-
-Copyright (c) The Rust Project Contributors
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-
-harfrust_capi 0.16.2
-Licence: MIT
-Source: https://crates.io/crates/harfrust_capi/0.16.2
-Crates: harfrust_capi 0.16.2
-
-The MIT License (MIT)
-
-Copyright (c) HarfBuzz developers
-Copyright (c) 2020 Yevhenii Reizner
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-----------------------------------------------------------------------------------------------------
-resvg, usvg, svgtypes and resvg's C API v0.50.0 (commit 5bdbae64eefadc4bf0caa56dcf91702037929086)
-Licence: Apache-2.0 OR MIT (used under MIT)
-Source: https://github.com/linebender/resvg
-Crates: resvg 0.50.0, resvg-capi 0.50.0, usvg 0.50.0, svgtypes 0.16.2
-
-Copyright 2017 the Resvg Authors
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
+The Tryanks.Fuju.Web package contains one third-party component:
 
 ----------------------------------------------------------------------------------------------------
 Roboto 2.138 (v2.138)
 Licence: Apache-2.0
 Source: https://github.com/googlefonts/roboto-2
 
-Default bundled sans-serif interface font for web applications (`src/Tryanks.Fuju.Web/fonts/default.ttf`, licensed under Apache-2.0; see LICENSE).
+The default interface font (fonts/default.ttf in the package, src/Tryanks.Fuju.Web/fonts/default.ttf in the
+repository), unmodified. The text of the Apache License, Version 2.0 is in LICENSE.
 
+----------------------------------------------------------------------------------------------------
+Components of the packages this package depends on
 
+An application built with this package also links Fuju's native library from the Fuju.Native.browser-wasm package
+(text shaping with HarfRust, SVG rendering with resvg, and the Rust standard library they are built with), which
+this package references but does not contain. Their notices ship in that package's THIRD-PARTY-NOTICES.

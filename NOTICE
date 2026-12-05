@@ -1,9 +1,9 @@
 Tryanks.Fuju.Web
 Copyright 2026 Tryanks
 
-This product includes software and browser host code derived from Fuju
-(https://github.com/eimsound/Fuju), licensed under the Apache License, Version 2.0:
-  - src/Tryanks.Fuju.Web/ (browser host lifecycle, input mapping, clipboard, file pickers, accessibility mirror, typography catalog/shaping glue)
-  - src/Tryanks.Fuju.Web/Shared/ (copied typography and tap-counting helpers)
-  - src/Tryanks.Fuju.Web/host/ and js/ (initial host harness and JS runtime integration)
-  - src/Tryanks.Fuju.Web/fonts/default.ttf (Roboto default interface font)
+This product includes code derived from Fuju (https://github.com/eimsound/Fuju), Copyright 2026 Tryanks, licensed
+under the Apache License, Version 2.0: the browser host (src/Tryanks.Fuju.Web/host/ and js/: page start-up, input,
+clipboard, file pickers and the accessibility mirror), the browser platform's window, input and typography code under
+src/Tryanks.Fuju.Web/, and the helpers under src/Tryanks.Fuju.Web/Shared/.
+
+Third-party components are listed in THIRD-PARTY-NOTICES.
