@@ -51,9 +51,13 @@ class App:
         page.on("console", self._on_console)
         page.on("response", lambda resp: self.failed_requests.append(f"{resp.status} {resp.url}") if resp.status >= 400 else None)
 
+    # WebKit on Linux reports, as an error, a key of the page's viewport tag it does not support (interactive-widget,
+    # which Chromium and Firefox use to resize the page for a virtual keyboard); it is not an error of the page.
+    _BROWSER_NOTICES = ('Viewport argument key "interactive-widget" not recognized and ignored.',)
+
     def _on_console(self, msg):
         self.console_logs.append(f"[{msg.type}] {msg.text}")
-        if msg.type == "error":
+        if msg.type == "error" and msg.text not in self._BROWSER_NOTICES:
             self.console_errors.append(msg.text)
 
     @property
