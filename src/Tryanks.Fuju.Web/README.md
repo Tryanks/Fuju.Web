@@ -1,10 +1,13 @@
 # Tryanks.Fuju.Web
 
-A third-party implementation of Fuju's browser platform that draws with the DOM; it is not the official `Fuju.Web` package. It presents windows with DOM elements, CSS, SVG and 2D `<canvas>` bitmaps through `IPaintSink` and hosts text controls as native `<input>` and `<textarea>` elements through `IPlatformNativeTextFields`.
+A third-party implementation of Fuju's browser platform that draws with the DOM; it is not the official `Fuju.Web`
+package. It presents windows with DOM elements, CSS, SVG and 2D `<canvas>` bitmaps through `IPaintSink` and hosts text
+controls as native `<input>` and `<textarea>` elements through `IPlatformNativeTextFields`.
 
 ## Usage
 
-Import `Fuju.Sdk` around `<RuntimeIdentifier>browser-wasm</RuntimeIdentifier>` and select this package via `FujuPlatformPackage`:
+Import `Fuju.Sdk` around `<RuntimeIdentifier>browser-wasm</RuntimeIdentifier>` and select this package with
+`FujuPlatformPackage` for the browser only:
 
 ```xml
 <Project>
@@ -14,17 +17,21 @@ Import `Fuju.Sdk` around `<RuntimeIdentifier>browser-wasm</RuntimeIdentifier>` a
 
   <Import Project="Sdk.props" Sdk="Fuju.Sdk" />
 
-  <PropertyGroup>
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' == 'browser-wasm'">
     <FujuPlatformPackage>Tryanks.Fuju.Web</FujuPlatformPackage>
-    <FujuPlatformPackageVersion>1.0.0</FujuPlatformPackageVersion>
+    <FujuPlatformPackageVersion>0.1.0-preview.1</FujuPlatformPackageVersion>
   </PropertyGroup>
 
   <Import Project="Sdk.targets" Sdk="Fuju.Sdk" />
 </Project>
 ```
 
-## Highlights and limitations
+## What it does
 
-- Sets `FujuSceneRendering=false` automatically via `buildTransitive/Tryanks.Fuju.Web.props` so unused scene/atlas/path-tessellation types are trimmed on Release WASM publishes without bundling WebGPU or WebGL shaders.
-- Keeps Fuju `LayoutPass` as the single layout source of truth; DOM/CSS/SVG elements and native text fields are positioned synchronously at frame end.
-- `IPaintSink.SupportsEffect` returns `false` (custom shader passes fall back to core behavior; layer opacity, rounded clipping, content blur, and backdrop blur are supported).
+- Sets `FujuSceneRendering=false` for browser builds (`buildTransitive/Tryanks.Fuju.Web.props`), so a Release publish
+  trims Fuju's GPU scene rendering away and carries no WebGPU code or WGSL.
+- Keeps Fuju's `LayoutPass` as the only layout; DOM, CSS and SVG elements and the native text fields are placed at the
+  end of each frame.
+- `IPaintSink.SupportsEffect` returns `false`: custom shader effects use the core's fallback; layer opacity, rounded
+  clips, content blur and backdrop blur are drawn directly.
+- `Fuju.Web`'s registry of external images (`globalThis.__fujuExternalImages`) is not supported.

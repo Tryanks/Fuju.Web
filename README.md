@@ -1,10 +1,15 @@
 # Tryanks.Fuju.Web
 
-A third-party implementation of Fuju's browser platform that draws with the DOM; it is not the official `Fuju.Web` package, which draws with WebGPU or WebGL. It presents windows with DOM elements, CSS, SVG and 2D `<canvas>` bitmaps through `IPaintSink`, and hosts text inputs as real `<input>` and `<textarea>` elements through `IPlatformNativeTextFields`.
+A third-party implementation of Fuju's browser platform that draws with the DOM; it is not the official `Fuju.Web`
+package, which draws with WebGPU or WebGL. It presents windows with DOM elements, CSS, SVG and 2D `<canvas>` bitmaps
+through `IPaintSink`, and hosts text inputs as real `<input>` and `<textarea>` elements through
+`IPlatformNativeTextFields`.
 
 ## Usage in an application
 
-Because `<RuntimeIdentifier>browser-wasm</RuntimeIdentifier>` selects the WebAssembly SDK during MSBuild evaluation, import `Fuju.Sdk` explicitly around it and select `Tryanks.Fuju.Web` with `FujuPlatformPackage`:
+Because `<RuntimeIdentifier>browser-wasm</RuntimeIdentifier>` selects the WebAssembly SDK during MSBuild evaluation,
+import `Fuju.Sdk` explicitly around it, and select `Tryanks.Fuju.Web` with `FujuPlatformPackage` for the browser only,
+so that the application's other targets keep Fuju's own platforms:
 
 ```xml
 <Project>
@@ -14,59 +19,79 @@ Because `<RuntimeIdentifier>browser-wasm</RuntimeIdentifier>` selects the WebAss
 
   <Import Project="Sdk.props" Sdk="Fuju.Sdk" />
 
-  <PropertyGroup>
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' == 'browser-wasm'">
     <FujuPlatformPackage>Tryanks.Fuju.Web</FujuPlatformPackage>
-    <FujuPlatformPackageVersion>1.0.0</FujuPlatformPackageVersion>
+    <FujuPlatformPackageVersion>0.1.0-preview.1</FujuPlatformPackageVersion>
   </PropertyGroup>
 
   <Import Project="Sdk.targets" Sdk="Fuju.Sdk" />
 </Project>
 ```
 
-Keep `[Main]` on your `App` subclass as usual; `Fuju.Sdk` reads `PlatformEntryAttribute` from the referenced platform package and generates the async browser entry point automatically.
+Keep `[Main]` on your `App` subclass as usual; `Fuju.Sdk` reads `PlatformEntryAttribute` from the platform package and
+generates the browser entry point. `dotnet publish -c Release` writes the site to `bin/Release/net11.0/browser-wasm/publish/wwwroot`
+(`artifacts/publish/<project>/release/wwwroot` with `UseArtifactsOutput`).
 
-## Building
+The application's settings are stored in the page's `localStorage` under its id: `FujuApplicationId`, else
+`FujuBundleIdentifier`, else the assembly name.
 
-> **Note on the Fuju dependency:** the Fuju version pinned in `global.json` must carry the `PlatformEntry`, `IPaintSink`, and `IPlatformNativeTextFields` seams.
+## How it draws
 
-Once published Fuju packages containing those seams are available, update this single line in `global.json`:
+- **Frames.** `DomPaintSink` writes each frame as one binary buffer of operations, and `js/fuju_domweb.lib.js` applies
+  it to the page. Nodes Fuju retains from the previous frame are kept as they are; content whose resources did not
+  change (paths, images, rasterized glyph runs) is not sent again. When the page cannot apply a frame, it logs the
+  error once, refuses further frames, and the window repaints everything in the next frame.
+- **Scene rendering is trimmed.** For a browser build the package sets `FujuSceneRendering=false`, so a Release publish
+  carries none of Fuju's GPU scene types (`GlyphAtlas`, `ImageAtlas`, `ColorGlyphAtlas`, `AtlasAllocator`,
+  `DamageTracker`, `TrackingRenderer`, `PathTriangulator`, `PathStroker`, `BoundsTree`) and no WebGPU code or WGSL.
+- **Text.** Fuju shapes and lays text out with HarfRust; each shaped run becomes positioned `<span>` elements in the
+  same font, registered with the page as a `FontFace`, at the baseline HarfRust gave it. The browser shapes the span's
+  text itself, so its glyphs and the gaps between them are the browser's; a span is split where HarfRust's positions
+  diverge (a tab, a change of font or baseline), and its width is corrected to HarfRust's advance with letter-spacing,
+  or with a horizontal scale (between 0.5 and 2) where letter-spacing would break ligatures or joined letters apart.
+  Runs drawn without text (glyph runs from a canvas) are rasterized once into a 2D `<canvas>`.
+- **Vector graphics and images.** Paths and icons are inline `<svg>` elements; raster images and mutable bitmaps are 2D
+  `<canvas>` elements, uploaded again only when the bitmap changes.
+- **Native text input.** `TextField`, `PasswordBox` and `TextArea` are browser `<input>` and `<textarea>` elements,
+  with the browser's IME, selection, clipboard, password reveal and accessibility; a multiline field
+  scrolls itself. Focus moves between them and the window's hidden input without the window losing it.
+- **Host conventions.** Fuju's `LayoutPass` stays the only layout; pointer and wheel input go through Fuju's dispatch;
+  controls that are not native fields are exposed through a hidden accessibility mirror; `#fuju`,
+  `data-fuju-window-id`, `data-fuju-popup-id`, `fuju:first-frame` and `fuju:error` are the DOM conventions
+  `Fuju.WebView` and host templates expect.
 
-```json
-  "msbuild-sdks": {
-    "Fuju.Sdk": "<published-fuju-version>",
-    "MSTest.Sdk": "4.5.3"
-  }
-```
+## Measured text fidelity
 
-Then restore, build, test, and publish `Showcase`:
-
-```sh
-dotnet build Tryanks.Fuju.Web.slnx
-dotnet test --project tests/Tryanks.Fuju.Web.Tests/Tryanks.Fuju.Web.Tests.csproj
-dotnet publish tests/Tryanks.Fuju.Web.Tests/Tryanks.Fuju.Web.Tests.csproj -c Release -r linux-x64
-dotnet publish samples/Showcase/Showcase.csproj -c Release -p:FujuPackage=true
-```
-
-To run the headless Chromium verification suite against the published `Showcase` output:
-
-```sh
-uv run --with playwright python3 tools/verify/verify_all.py artifacts/publish/Showcase/release/wwwroot
-```
-
-## Differences from `Fuju.Web`
-
-- **Rendering path:** Implements `IPaintSink` (`DomPaintSink`) and sets `FujuSceneRendering=false`, sending compact node-retained binary frames once per frame to JS instead of WebGPU/WGSL/WebGL `Scene` primitives. Trimming removes GPU/tessellation scene types (`GlyphAtlas`, `ImageAtlas`, `ColorGlyphAtlas`, `AtlasAllocator`, `DamageTracker`, `TrackingRenderer`, `PathTriangulator`, `PathStroker`, `BoundsTree`) from published `Fuju.dll`.
-- **Real DOM text & vector graphics:** Shaped glyph runs are emitted as positioned `<span>` text elements with registered `FontFace` data and cached baseline metrics (falling back to 2D canvas only for textless canvas glyph calls); vector icons and paths render as inline `<svg>` elements; raster images and mutable bitmaps use 2D `<canvas>`.
-- **Native text input:** Implements `IPlatformNativeTextFields` so `TextField`, `PasswordBox`, and `TextArea` use browser `<input>` / `<textarea>` elements for native IME, selection, clipboard, password reveal (`type="password"` / `type="text"`), and accessibility exposure without duplicate ARIA mirror inputs.
-- **Unchanged host conventions:** Keeps Fuju's `LayoutPass` as the single layout engine, Fuju pointer/wheel input dispatch, hidden ARIA mirror for non-native controls, and `#fuju`, `data-fuju-window-id`, `data-fuju-popup-id`, `fuju:first-frame`, and `fuju:error` DOM conventions expected by `Fuju.WebView` and host templates.
+`tools/verify/verify_text.py` compares every span of the Showcase's typography page (60 spans, 38 of them in the
+bundled font without synthetic bold) with HarfRust's layout. For those 38, the width each browser gives a span before
+correction differs from HarfRust's advance by at most 0.02 px in Chromium, 0.29 px in WebKit and 0.11 px in Firefox;
+after correction every span is within 0.11 px, and every baseline within 0.01 px. Synthetic bold (a weight the font
+does not have) is drawn narrower by the browsers than by HarfRust, which widens each glyph: such a span is letter-spaced
+to HarfRust's width, or, where it has ligatures, scaled (by 8.8% in Chromium and WebKit and 1.9% in Firefox for the
+Showcase's ligated sample), so its glyphs are slightly wider than HarfRust's.
 
 ## Known limitations
 
-- **Custom shaders:** `IPaintSink.SupportsEffect` returns `false`; custom shader effects use core fallback rendering. Opacity, rounded clips, CSS `filter: blur(...)`, and `backdrop-filter: blur(...)` are supported directly.
-- **Pixel differences:** Browser text rasterization, antialiasing, and SVG strokes differ slightly from GPU renderers. Per-run positioning and automatic span splitting when advance gaps diverge keep text within tolerance without cumulative drift.
-- **Scope exclusions:** No CSS layout takeover, native scroll containers, or browser-side paragraph measurement; layout and scroll offsets stay owned by Fuju.
-- **Test coverage:** Automated browser verification covers headless Chromium on Linux x64; Safari, Firefox, desktop Windows/macOS builds, and mobile virtual keyboards are not covered in this suite.
+- **Custom shaders.** `IPaintSink.SupportsEffect` returns `false`; custom shader effects use the core's fallback.
+  Opacity, rounded clips, `filter: blur(...)` and `backdrop-filter: blur(...)` are drawn directly.
+- **Text in the browser's own fonts.** Characters the bundled fonts lack (CJK, Arabic) are drawn in the browser's
+  fallback fonts, which HarfRust cannot read; their width comes from the browser's own measurement. Firefox measures
+  such text without its language, so its width can differ by several pixels from what the span draws (7.4 px on the
+  Showcase's CJK sample).
+- **Rendering differences.** The browser rasterizes and antialiases text, SVG strokes and shadows itself, so pixels
+  differ slightly from Fuju's GPU renderers.
+- **External images.** `Fuju.Web`'s registry of external images (`globalThis.__fujuExternalImages`) is not supported.
+- **Email and number fields** are `<input type="text">` with `inputmode="email"` or `inputmode="decimal"`, since
+  browsers give `type="email"` and `type="number"` no selection API.
+- **Scope.** No CSS layout, native scroll containers or browser-side paragraph measurement: layout and scroll offsets
+  are Fuju's. Mobile virtual keyboards are not covered by the automated checks.
+
+## Building and testing
+
+[CONTRIBUTING.md](CONTRIBUTING.md) gives the steps: building, the unit tests under the JIT and as a Native AOT
+executable, the browser checks in Chromium, Firefox and WebKit (`tools/verify`), the check that consumes the package
+from a feed as an application does, and releasing.
 
 ## License
 
-Apache License 2.0. See [LICENSE](LICENSE), [NOTICE](NOTICE), and [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES).
+Apache License 2.0. See [LICENSE](LICENSE), [NOTICE](NOTICE) and [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES).
