@@ -9,16 +9,28 @@ from checks import check_text_spans, click_center, get_box, verify_text_fields_t
 from harness import argument_parser, open_app
 
 
-def wait_settled(page, selector):
-    page.wait_for_function(
-        f"""() => {{
-            const el = document.querySelector({selector!r});
-            if (!el) return false;
-            const t = getComputedStyle(el).transform;
-            return t === 'none' || t === 'matrix(1, 0, 0, 1, 0, 0)';
-        }}""",
+def text_center_when_still(page, container, text):
+    """The centre of the text span ``text`` in the first ``container`` once it lies inside the container and has not
+    moved for 300 ms. A popup or a dialog opens with an animation Fuju draws (a menu's items slide in from above the
+    popup), which can start late when the browser is busy: a click at a position read before it ends misses."""
+    handle = page.wait_for_function(
+        """([container, text]) => {
+            const c = document.querySelector(container);
+            const span = c && Array.from(c.querySelectorAll('span.fuju-text')).find(s => s.textContent.trim() === text);
+            if (!span) return null;
+            const r = span.getBoundingClientRect(), b = c.getBoundingClientRect();
+            const key = container + '|' + text + '|' + r.left + ',' + r.top + ',' + r.width;
+            const now = performance.now(), last = window.__fujuStill;
+            if (r.left < b.left || r.top < b.top || r.right > b.right || r.bottom > b.bottom || !last || last.key !== key) {
+                window.__fujuStill = { key, since: now };
+                return null;
+            }
+            return now - last.since >= 300 ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
+        }""",
+        arg=[container, text],
         timeout=5000,
     )
+    return handle.json_value()
 
 
 def save_shot(page, shots_dir, name):
@@ -182,16 +194,7 @@ def main():
 
         click_center(page, '[data-fuju-testid="menu-btn"]')
         page.locator('.fuju-popup').first.wait_for(state="attached", timeout=5000)
-        page.wait_for_timeout(300)
-        wait_settled(page, '.fuju-popup')
-        action_a = page.evaluate("""() => {
-            const p = document.querySelector('.fuju-popup');
-            const span = Array.from(p.querySelectorAll('span.fuju-text')).find(s => s.textContent.trim() === 'Action A');
-            if (!span) return null;
-            const r = span.getBoundingClientRect();
-            return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-        }""")
-        assert action_a, "MenuFlyout Action A item missing"
+        action_a = text_center_when_still(page, '.fuju-popup', 'Action A')
         page.mouse.click(action_a["x"], action_a["y"])
         page.wait_for_function("() => document.querySelector('[data-fuju-testid=\"overlay-status\"]')?.textContent.includes('Menu=Action A')", timeout=5000)
 
@@ -202,15 +205,7 @@ def main():
 
         # Dialog
         click_center(page, '[data-fuju-testid="dialog-btn"]')
-        page.wait_for_function("() => Array.from(document.querySelectorAll('span.fuju-text')).some(s => s.textContent.trim() === 'Confirm')", timeout=5000)
-        page.wait_for_timeout(320)
-        confirm_box = page.evaluate("""() => {
-            const span = Array.from(document.querySelectorAll('span.fuju-text')).find(s => s.textContent.trim() === 'Confirm');
-            if (!span) return null;
-            const r = span.getBoundingClientRect();
-            return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-        }""")
-        assert confirm_box, "Dialog Confirm button missing"
+        confirm_box = text_center_when_still(page, 'body', 'Confirm')
         page.mouse.click(confirm_box["x"], confirm_box["y"])
         page.wait_for_function("() => document.querySelector('[data-fuju-testid=\"overlay-status\"]')?.textContent.includes('Dialog=Confirmed')", timeout=5000)
 
