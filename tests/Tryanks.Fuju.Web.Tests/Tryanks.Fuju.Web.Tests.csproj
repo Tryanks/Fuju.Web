@@ -12,4 +12,21 @@
     <PackageReference Include="Fuju.Icons.Fluent" Version="$(FujuVersion)" />
   </ItemGroup>
 
+  <!-- The path of the Fuju assembly this project compiles against, for the test that reads its native imports. -->
+  <Target Name="WriteFujuAssemblyPath" AfterTargets="ResolveAssemblyReferences" BeforeTargets="CoreCompile">
+    <ItemGroup>
+      <_FujuAssembly Include="@(ReferencePath)" Condition="'%(Filename)%(Extension)' == 'Fuju.dll'" />
+    </ItemGroup>
+    <Error Condition="'@(_FujuAssembly)' == ''" Text="The Fuju assembly is not among the references." />
+    <PropertyGroup>
+      <_FujuAssemblySource>$(IntermediateOutputPath)FujuAssembly.g.cs</_FujuAssemblySource>
+      <_FujuAssemblyLine>internal static class FujuAssembly { public const string Path = @"%(_FujuAssembly.FullPath)"%3B }</_FujuAssemblyLine>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(_FujuAssemblySource)" Lines="$(_FujuAssemblyLine)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <Compile Include="$(_FujuAssemblySource)" />
+      <FileWrites Include="$(_FujuAssemblySource)" />
+    </ItemGroup>
+  </Target>
+
 </Project>

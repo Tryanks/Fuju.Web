@@ -1,11 +1,13 @@
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 using System.Text.RegularExpressions;
 
 namespace Tryanks.Fuju.Web.Tests.Build;
 
 /// <summary>
-/// Ensures every desktop-only <c>fuju_native</c> symbol (AccessKit tree builder and native image decoders) has a weak
-/// trap stub in <c>native/fuju_domweb_stubs.c</c> and that the targets compile and link those stubs with
-/// <c>ScanForPInvokes="false"</c>.
+/// Ensures every desktop-only <c>fuju_native</c> symbol (AccessKit tree builder and native image decoders) that the
+/// referenced Fuju assembly imports has a weak trap stub in <c>native/fuju_domweb_stubs.c</c>, and that the targets
+/// compile and link those stubs with <c>ScanForPInvokes="false"</c>.
 /// </summary>
 [TestClass]
 public sealed partial class NativeStubCompletenessTests
@@ -32,31 +34,13 @@ public sealed partial class NativeStubCompletenessTests
         Assert.IsTrue(definedStubs.Contains("fuju_gif_decoder_new"));
         Assert.IsTrue(definedStubs.Any(s => s.StartsWith("accesskit_", StringComparison.Ordinal)));
 
-        string? siblingFujuRoot = RepositoryPaths.TryFindSiblingFujuRoot(root);
-        if (siblingFujuRoot is null)
-            return;
+        // Every P/Invoke into fuju_native that the two desktop-only types declare, read from the Fuju assembly this
+        // test project references (its path is compiled in, see the project file).
+        List<string> requiredSymbols = NativeImports(
+            FujuAssembly.Path,
+            "fuju_native",
+            ["Fuju.Imaging.NativeDecoders", "Fuju.Accessibility.AccessKit.AccessKitNative"]);
 
-        string[] fujuSources =
-        [
-            Path.Combine(siblingFujuRoot, "src/Fuju/Imaging/NativeImageDecoder.cs"),
-            Path.Combine(siblingFujuRoot, "src/Fuju/Accessibility/AccessKit/AccessKitNative.cs"),
-        ];
-
-        List<string> requiredSymbols = [];
-        foreach (string sourcePath in fujuSources)
-        {
-            if (!File.Exists(sourcePath))
-                continue;
-            string source = File.ReadAllText(sourcePath);
-            foreach (Match m in LibraryImportPattern().Matches(source))
-            {
-                string explicitName = m.Groups["entry"].Value;
-                string methodName = m.Groups["method"].Value;
-                requiredSymbols.Add(string.IsNullOrEmpty(explicitName) ? methodName : explicitName);
-            }
-        }
-
-        Assert.IsGreaterThan(80, requiredSymbols.Count, "Expected AccessKit and native decoder imports in sibling Fuju repo.");
         foreach (string symbol in requiredSymbols)
         {
             bool defined = Regex.IsMatch(stubs, $@"STUB_(?:VOID|RET)\s*\([^)]*\b{Regex.Escape(symbol)}\b");
@@ -64,11 +48,41 @@ public sealed partial class NativeStubCompletenessTests
         }
     }
 
+    private static List<string> NativeImports(string assemblyPath, string module, string[] typeNames)
+    {
+        using var stream = File.OpenRead(assemblyPath);
+        using var pe = new PEReader(stream);
+        MetadataReader reader = pe.GetMetadataReader();
+        var symbols = new List<string>();
+        var found = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (TypeDefinitionHandle typeHandle in reader.TypeDefinitions)
+        {
+            TypeDefinition type = reader.GetTypeDefinition(typeHandle);
+            string name = reader.GetString(type.Namespace) + "." + reader.GetString(type.Name);
+            if (Array.IndexOf(typeNames, name) < 0)
+                continue;
+            int before = symbols.Count;
+            foreach (MethodDefinitionHandle methodHandle in type.GetMethods())
+            {
+                MethodImport import = reader.GetMethodDefinition(methodHandle).GetImport();
+                if (import.Module.IsNil)
+                    continue;
+                if (reader.GetString(reader.GetModuleReference(import.Module).Name) == module)
+                    symbols.Add(reader.GetString(import.Name));
+            }
+            found[name] = symbols.Count - before;
+        }
+
+        foreach (string typeName in typeNames)
+        {
+            Assert.IsTrue(found.TryGetValue(typeName, out int count), $"{typeName} is not in {assemblyPath}.");
+            Assert.IsGreaterThan(0, count, $"{typeName} in {assemblyPath} imports nothing from {module}.");
+        }
+        return symbols;
+    }
+
     [GeneratedRegex(@"^STUB_(?:VOID|RET)\s*\(\s*(?:[^,)]+\s*,\s*)?(?<name>\w+)\s*,", RegexOptions.CultureInvariant | RegexOptions.Multiline)]
     private static partial Regex StubDefinitionPattern();
-
-    [GeneratedRegex(@"\[LibraryImport\(Library(?:\s*,\s*EntryPoint\s*=\s*""(?<entry>[^""]+)"")?\)\]\s*(?:public|internal|private)\s+static\s+partial\s+\S+\s+(?<method>\w+)\s*\(", RegexOptions.CultureInvariant)]
-    private static partial Regex LibraryImportPattern();
 }
 
 internal static class RepositoryPaths
@@ -84,14 +98,5 @@ internal static class RepositoryPaths
         }
 
         throw new InvalidOperationException("Could not find Tryanks.Fuju.Web.slnx from test base directory.");
-    }
-
-    public static string? TryFindSiblingFujuRoot(string repoRoot)
-    {
-        string? parent = Directory.GetParent(repoRoot)?.FullName;
-        if (parent is null)
-            return null;
-        string candidate = Path.Combine(parent, "Fuju");
-        return File.Exists(Path.Combine(candidate, "Fuju.slnx")) ? candidate : null;
     }
 }
