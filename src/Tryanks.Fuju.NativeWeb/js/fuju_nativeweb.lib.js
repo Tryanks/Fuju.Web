@@ -11,6 +11,10 @@ addToLibrary({
     flushScheduled: false,
     windows: new Map(),
     popups: new Map(),
+    fields: new Map(),
+    fieldStyleEl: null,
+    fieldStyleRules: new Map(),
+    applyingFrame: false,
     channel: null,
     pendingRead: -1,
     pendingCopy: null,
@@ -353,7 +357,11 @@ addToLibrary({
       const active = document.activeElement;
       if (!active) return false;
       if (active === w.input || active === w.password) return true;
-      return !!(w.element && w.element.contains(active) && FujuNativeWeb.isNativeFieldTarget(active));
+      if (FujuNativeWeb.isNativeFieldTarget(active)) {
+        if (active.__fujuRootWindowId === w.id) return true;
+        return !!(w.element && w.element.contains(active));
+      }
+      return false;
     },
 
     CURSORS: ['default', 'pointer', 'text', 'vertical-text', 'crosshair', 'grab', 'grabbing', 'not-allowed', 'copy',
@@ -453,9 +461,9 @@ addToLibrary({
         const nativeField = FujuNativeWeb.isNativeFieldTarget(e.target);
         if (!nativeField) e.preventDefault();
         if (FujuNativeWeb.followsTouch()) return;
-        if (!w.isPopup && !nativeField) FujuNativeWeb.focusInput(w);
         const b = FujuNativeWeb.button(e.button);
         if (b > 0) FujuNativeWeb.pointer(w, e, FujuNativeWeb.DOWN, b, e.detail);
+        if (!w.isPopup && !nativeField && !FujuNativeWeb.isNativeFieldTarget(document.activeElement)) FujuNativeWeb.focusInput(w);
       });
       on('mouseup', (e) => {
         if (FujuNativeWeb.followsTouch()) return;
@@ -473,9 +481,9 @@ addToLibrary({
         if (e.pointerType === 'mouse') return;
         if (!nativeField) e.preventDefault();
         FujuNativeWeb.touchAt = performance.now();
-        if (!w.isPopup && !nativeField) FujuNativeWeb.focusInput(w);
         const b = FujuNativeWeb.button(e.button);
         if (b > 0) FujuNativeWeb.pointer(w, e, FujuNativeWeb.DOWN, b, 0);
+        if (!w.isPopup && !nativeField && !FujuNativeWeb.isNativeFieldTarget(document.activeElement)) FujuNativeWeb.focusInput(w);
       });
       on('pointerup', (e) => {
         if (e.pointerType === 'mouse') return;
@@ -920,6 +928,178 @@ addToLibrary({
       return 'rgba(' + r + ',' + g + ',' + b + ',' + (a / 255).toFixed(4) + ')';
     },
 
+    rgbaUintCss(c) {
+      const u = c >>> 0;
+      return FujuNativeWeb.rgbaCss((u >>> 24) & 255, (u >>> 16) & 255, (u >>> 8) & 255, u & 255);
+    },
+
+    updateFieldSelectionStyle(id, cssColor) {
+      if (cssColor === null) FujuNativeWeb.fieldStyleRules.delete(id);
+      else FujuNativeWeb.fieldStyleRules.set(id, cssColor);
+      let el = FujuNativeWeb.fieldStyleEl;
+      if (!el && document.head) {
+        el = document.createElement('style');
+        el.id = 'fuju-field-styles';
+        document.head.appendChild(el);
+        FujuNativeWeb.fieldStyleEl = el;
+      }
+      if (!el) return;
+      let text = '';
+      for (const [fid, color] of FujuNativeWeb.fieldStyleRules) {
+        text += '[data-fuju-field="' + fid + '"]::selection{background-color:' + color + ';}\n';
+      }
+      if (el.textContent !== text) el.textContent = text;
+    },
+
+    getFieldSelection(el) {
+      let s = 0, e = 0;
+      try {
+        if (typeof el.selectionStart === 'number') s = el.selectionStart;
+        if (typeof el.selectionEnd === 'number') e = el.selectionEnd;
+      } catch (_) {
+        const len = (el.value || '').length;
+        return [len, len];
+      }
+      if (el.selectionDirection === 'backward') return [e, s];
+      return [s, e];
+    },
+
+    applyFieldA11yToElement(f, el) {
+      const a = f.a11y;
+      if (!a) return;
+      const setAttr = (name, val) => {
+        if (val) {
+          if (el.getAttribute(name) !== val) el.setAttribute(name, val);
+        } else if (el.hasAttribute(name)) {
+          el.removeAttribute(name);
+        }
+      };
+      setAttr('data-testid', a.testId);
+      setAttr('aria-label', a.name);
+      setAttr('aria-description', a.desc);
+      setAttr('aria-placeholder', a.placeholder);
+      setAttr('aria-roledescription', a.roleDesc);
+      if (a.required) el.setAttribute('aria-required', 'true');
+      else el.removeAttribute('aria-required');
+      if (a.invalid) el.setAttribute('aria-invalid', 'true');
+      else el.removeAttribute('aria-invalid');
+    },
+
+    createFieldElement(f, multiline) {
+      const el = document.createElement(multiline ? 'textarea' : 'input');
+      el.setAttribute('data-fuju-field', String(f.id));
+      el.__fujuKind = 'field';
+      el.__fujuFieldId = f.id;
+      el.__fujuRootWindowId = f.rootWindowId;
+      el.setAttribute('autocomplete', 'off');
+      el.setAttribute('autocorrect', 'off');
+      el.setAttribute('autocapitalize', 'off');
+      el.setAttribute('spellcheck', 'false');
+      el.style.cssText = 'position:absolute;box-sizing:border-box;background:transparent;border:0;padding:0;margin:0;' +
+        'outline:none;resize:none;pointer-events:auto;user-select:text;-webkit-user-select:text;' +
+        (multiline ? 'overflow:auto;' : 'overflow:hidden;white-space:pre;');
+      el.value = f.value;
+
+      const on = (type, fn) => el.addEventListener(type, fn);
+      on('keydown', (e) => {
+        if (e.isComposing || e.keyCode === 229) return;
+        const owner = FujuNativeWeb.windows.get(f.rootWindowId);
+        if (owner && !owner.closed) FujuNativeWeb.key(owner, e, 0);
+      });
+      on('keyup', (e) => {
+        if (!e.isComposing) {
+          const owner = FujuNativeWeb.windows.get(f.rootWindowId);
+          if (owner && !owner.closed) FujuNativeWeb.key(owner, e, 1);
+        }
+        FujuNativeWeb.reportFieldSelection(f);
+      });
+      on('compositionstart', () => { f.composing = true; });
+      on('input', (e) => {
+        if (f.composing || e.isComposing) return;
+        FujuNativeWeb.reportFieldDiff(f);
+      });
+      on('compositionend', () => {
+        f.composing = false;
+        FujuNativeWeb.reportFieldDiff(f);
+      });
+      on('select', () => FujuNativeWeb.reportFieldSelection(f));
+      on('mouseup', () => FujuNativeWeb.reportFieldSelection(f));
+      on('focus', () => {
+        if (FujuNativeWeb.applyingFrame || f.disposed) return;
+        const owner = FujuNativeWeb.windows.get(f.rootWindowId);
+        if (owner && !owner.closed) FujuNativeWeb.setFocus(owner, document.hasFocus());
+        if (!f.suppressFocus) {
+          f.focused = true;
+          FujuNativeWeb.deliver(() => FujuNativeWeb.call(FujuNativeWeb.TEXT_FIELD, f.id, 2, 1, 0, 0));
+        }
+      });
+      on('blur', () => {
+        if (FujuNativeWeb.applyingFrame || f.disposed) return;
+        if (!f.suppressFocus) {
+          f.focused = false;
+          FujuNativeWeb.deliver(() => FujuNativeWeb.call(FujuNativeWeb.TEXT_FIELD, f.id, 2, 0, 0, 0));
+        }
+        queueMicrotask(() => {
+          const owner = FujuNativeWeb.windows.get(f.rootWindowId);
+          if (owner && !owner.closed && !FujuNativeWeb.windowOwnsFocus(owner)) FujuNativeWeb.setFocus(owner, false);
+        });
+      });
+      return el;
+    },
+
+    reportFieldDiff(f) {
+      if (f.disposed || f.suppressSelection) return;
+      const el = f.el;
+      const oldVal = f.value;
+      const newVal = el.value;
+      if (oldVal !== newVal) {
+        let prefix = 0;
+        const minLen = Math.min(oldVal.length, newVal.length);
+        while (prefix < minLen && oldVal.charCodeAt(prefix) === newVal.charCodeAt(prefix)) prefix++;
+        let suffix = 0;
+        const maxSuffix = minLen - prefix;
+        while (suffix < maxSuffix && oldVal.charCodeAt(oldVal.length - 1 - suffix) === newVal.charCodeAt(newVal.length - 1 - suffix)) suffix++;
+        const removedLen = oldVal.length - prefix - suffix;
+        const inserted = newVal.slice(prefix, newVal.length - suffix);
+        f.value = newVal;
+        const [anchor, caret] = FujuNativeWeb.getFieldSelection(el);
+        f.selStart = anchor;
+        f.selEnd = caret;
+        if (FujuNativeWeb.writeStrings(inserted)) {
+          FujuNativeWeb.deliver(() => FujuNativeWeb.call(FujuNativeWeb.TEXT_FIELD, f.id, 0, prefix, removedLen, inserted.length));
+        }
+        const expectedCaret = prefix + inserted.length;
+        if (anchor !== expectedCaret || caret !== expectedCaret) {
+          FujuNativeWeb.deliver(() => FujuNativeWeb.call(FujuNativeWeb.TEXT_FIELD, f.id, 1, anchor, caret, 0));
+        }
+      } else {
+        FujuNativeWeb.reportFieldSelection(f);
+      }
+    },
+
+    reportFieldSelection(f) {
+      if (f.disposed || f.suppressSelection || f.composing || FujuNativeWeb.applyingFrame || !f.el || !f.el.isConnected) return;
+      const [anchor, caret] = FujuNativeWeb.getFieldSelection(f.el);
+      if (anchor === f.selStart && caret === f.selEnd) return;
+      f.selStart = anchor;
+      f.selEnd = caret;
+      FujuNativeWeb.deliver(() => FujuNativeWeb.call(FujuNativeWeb.TEXT_FIELD, f.id, 1, anchor, caret, 0));
+    },
+
+    setFieldSelectionDom(el, anchor, caret) {
+      const len = (el.value || '').length;
+      const a = Math.max(0, Math.min(len, anchor));
+      const c = Math.max(0, Math.min(len, caret));
+      const start = Math.min(a, c);
+      const end = Math.max(a, c);
+      const dir = c < a ? 'backward' : 'forward';
+      try {
+        if (typeof el.setSelectionRange === 'function' && (el.selectionStart !== start || el.selectionEnd !== end)) {
+          el.setSelectionRange(start, end, dir);
+        }
+      } catch (_) { }
+    },
+
     radiiCss(tl, tr, br, bl) {
       if (tl === 0 && tr === 0 && br === 0 && bl === 0) return '0px';
       return tl + 'px ' + tr + 'px ' + br + 'px ' + bl + 'px';
@@ -1029,25 +1209,28 @@ addToLibrary({
 
       const prevActive = document.activeElement;
       const restoreNativeField = FujuNativeWeb.isNativeFieldTarget(prevActive) && w.element && w.element.contains(prevActive);
+      const prevField = restoreNativeField ? FujuNativeWeb.fields.get(prevActive.__fujuFieldId) : null;
       const prevSelStart = restoreNativeField && typeof prevActive.selectionStart === 'number' ? prevActive.selectionStart : null;
       const prevSelEnd = restoreNativeField && typeof prevActive.selectionEnd === 'number' ? prevActive.selectionEnd : null;
 
-      const dv = new DataView(HEAPU8.buffer);
-      const u16Base = stringsPtr >> 1;
-      const readString = (offset, length) => {
-        if (length <= 0 || stringsPtr === 0 || offset < 0 || offset + length > stringChars) return '';
-        return UTF16ToString(stringsPtr + (offset << 1), length * 2);
-      };
-      void u16Base;
+      FujuNativeWeb.applyingFrame = true;
+      try {
+        const dv = new DataView(HEAPU8.buffer);
+        const u16Base = stringsPtr >> 1;
+        const readString = (offset, length) => {
+          if (length <= 0 || stringsPtr === 0 || offset < 0 || offset + length > stringChars) return '';
+          return UTF16ToString(stringsPtr + (offset << 1), length * 2);
+        };
+        void u16Base;
 
-      const stack = [{ el: w.surface, cursor: 0, ox: 0, oy: 0 }];
-      const end = opsPtr + opsLength;
-      let p = opsPtr;
+        const stack = [{ el: w.surface, cursor: 0, ox: 0, oy: 0 }];
+        const end = opsPtr + opsLength;
+        let p = opsPtr;
 
-      while (p < end) {
-        const op = HEAPU8[p++];
-        const top = stack[stack.length - 1];
-        switch (op) {
+        while (p < end) {
+          const op = HEAPU8[p++];
+          const top = stack[stack.length - 1];
+          switch (op) {
           case FujuNativeWeb.OP_RESET: {
             w.surface.replaceChildren();
             w.nodes.clear();
@@ -1633,6 +1816,37 @@ addToLibrary({
             if (w.bitmaps) w.bitmaps.delete(bitmapId);
             break;
           }
+          case FujuNativeWeb.OP_PLACE_TEXT_FIELD: {
+            const fieldId = dv.getInt32(p, true); p += 4;
+            const x = dv.getFloat32(p, true); p += 4;
+            const y = dv.getFloat32(p, true); p += 4;
+            const width = dv.getFloat32(p, true); p += 4;
+            const height = dv.getFloat32(p, true); p += 4;
+            const f = FujuNativeWeb.fields.get(fieldId);
+            if (f && !f.disposed && f.el) {
+              const parent = top.el;
+              const existing = parent.children[top.cursor];
+              if (existing !== f.el) {
+                if (existing) parent.insertBefore(f.el, existing);
+                else parent.appendChild(f.el);
+              }
+              top.cursor++;
+              FujuNativeWeb.setStyle(f.el, 'left', (x - top.ox) + 'px');
+              FujuNativeWeb.setStyle(f.el, 'top', (y - top.oy) + 'px');
+              FujuNativeWeb.setStyle(f.el, 'width', Math.max(1, width) + 'px');
+              FujuNativeWeb.setStyle(f.el, 'height', Math.max(1, height) + 'px');
+              if (f.pendingFocus && f.el.isConnected && document.activeElement !== f.el) {
+                f.pendingFocus = false;
+                f.suppressFocus = true;
+                f.suppressSelection = true;
+                f.el.focus({ preventScroll: true });
+                FujuNativeWeb.setFieldSelectionDom(f.el, f.selStart, f.selEnd);
+                f.suppressSelection = false;
+                f.suppressFocus = false;
+              }
+            }
+            break;
+          }
           default: {
             p = end;
             break;
@@ -1641,12 +1855,19 @@ addToLibrary({
       }
 
       FujuNativeWeb.pruneChildren(w, w.surface, stack[0].cursor);
+      } finally {
+        FujuNativeWeb.applyingFrame = false;
+      }
 
       if (restoreNativeField && prevActive.isConnected && document.activeElement !== prevActive) {
+        if (prevField) prevField.suppressFocus = true;
+        if (prevField) prevField.suppressSelection = true;
         prevActive.focus({ preventScroll: true });
         if (prevSelStart !== null && prevSelEnd !== null && typeof prevActive.setSelectionRange === 'function') {
           try { prevActive.setSelectionRange(prevSelStart, prevSelEnd); } catch (_) { }
         }
+        if (prevField) prevField.suppressSelection = false;
+        if (prevField) prevField.suppressFocus = false;
       }
     },
   },
@@ -1664,6 +1885,12 @@ addToLibrary({
     FujuNativeWeb.channel.port1.onmessage = () => FujuNativeWeb.deliver(() => FujuNativeWeb.call(FujuNativeWeb.POSTED));
     document.addEventListener('copy', (e) => FujuNativeWeb.onCopy(e));
     document.addEventListener('cut', (e) => FujuNativeWeb.onCopy(e));
+    document.addEventListener('selectionchange', () => {
+      const active = document.activeElement;
+      if (!active || !FujuNativeWeb.isNativeFieldTarget(active)) return;
+      const f = FujuNativeWeb.fields.get(active.__fujuFieldId);
+      if (f) FujuNativeWeb.reportFieldSelection(f);
+    });
     let resizePending = false;
     window.addEventListener('resize', () => {
       if (resizePending) return;
@@ -1912,6 +2139,201 @@ addToLibrary({
       }
     }
     ctx.putImageData(new ImageData(out, width, height), 0, 0);
+  }),
+
+  fuju_nativeweb_textfield_create__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_textfield_create: (id, surfaceId, rootWindowId) => FujuNativeWeb.guard(() => {
+    const f = {
+      id,
+      surfaceId,
+      rootWindowId,
+      isMultiline: false,
+      el: null,
+      value: '',
+      selStart: 0,
+      selEnd: 0,
+      composing: false,
+      suppressFocus: false,
+      suppressSelection: false,
+      pendingFocus: false,
+      focused: false,
+      disposed: false,
+      a11y: null,
+    };
+    f.el = FujuNativeWeb.createFieldElement(f, false);
+    FujuNativeWeb.fields.set(id, f);
+  }),
+
+  fuju_nativeweb_textfield_update__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_textfield_update: (id, valuesPtr, fontSize, lineHeight, familyPtr, familyLen, langPtr, langLen) => FujuNativeWeb.guard(() => {
+    const f = FujuNativeWeb.fields.get(id);
+    if (!f || f.disposed) return;
+    const vi = valuesPtr >> 2;
+    const purpose = HEAP32[vi];
+    const flags = HEAP32[vi + 1];
+    const lengthLimit = HEAP32[vi + 2];
+    const weight = HEAP32[vi + 3];
+    const fgRgba = HEAPU32[vi + 4];
+    const selRgba = HEAPU32[vi + 5];
+    const caretRgba = HEAPU32[vi + 6];
+    const alignment = HEAP32[vi + 7];
+    const isMultiline = (flags & 1) !== 0;
+    const wrapsLines = (flags & 2) !== 0;
+    const isReadOnly = (flags & 4) !== 0;
+    const isEnabled = (flags & 8) !== 0;
+    const isRtl = (flags & 16) !== 0;
+    const italic = (flags & 32) !== 0;
+    const synBold = (flags & 64) !== 0;
+    const synItalic = (flags & 128) !== 0;
+
+    if (isMultiline !== f.isMultiline) {
+      const oldEl = f.el;
+      const wasFocused = document.activeElement === oldEl;
+      const [a, c] = oldEl ? FujuNativeWeb.getFieldSelection(oldEl) : [f.selStart, f.selEnd];
+      f.isMultiline = isMultiline;
+      const newEl = FujuNativeWeb.createFieldElement(f, isMultiline);
+      FujuNativeWeb.applyFieldA11yToElement(f, newEl);
+      f.el = newEl;
+      if (oldEl && oldEl.parentNode) oldEl.parentNode.replaceChild(newEl, oldEl);
+      if (wasFocused) {
+        f.suppressFocus = true;
+        f.suppressSelection = true;
+        newEl.focus({ preventScroll: true });
+        FujuNativeWeb.setFieldSelectionDom(newEl, a, c);
+        f.suppressSelection = false;
+        f.suppressFocus = false;
+      }
+    }
+
+    const el = f.el;
+    if (!isMultiline) {
+      const targetType = purpose === 2 ? 'password'
+        : purpose === 4 ? 'tel'
+        : purpose === 5 ? 'email'
+        : purpose === 6 ? 'url'
+        : purpose === 7 ? 'search'
+        : 'text';
+      if (el.type !== targetType) el.type = targetType;
+    } else {
+      el.wrap = wrapsLines ? 'soft' : 'off';
+      FujuNativeWeb.setStyle(el, 'whiteSpace', wrapsLines ? 'pre-wrap' : 'pre');
+    }
+    el.setAttribute('inputmode', FujuNativeWeb.INPUT_MODES[purpose] || 'text');
+    el.readOnly = isReadOnly;
+    el.disabled = !isEnabled;
+    if (lengthLimit > 0) el.maxLength = lengthLimit;
+    else if (el.hasAttribute('maxlength')) el.removeAttribute('maxlength');
+    el.dir = isRtl ? 'rtl' : 'ltr';
+
+    const cssFamily = familyLen > 0 ? FujuNativeWeb.text(familyPtr, familyLen) : 'sans-serif';
+    const lang = langLen > 0 ? FujuNativeWeb.text(langPtr, langLen) : '';
+    if (lang) {
+      if (el.lang !== lang) el.lang = lang;
+    } else if (el.hasAttribute('lang')) {
+      el.removeAttribute('lang');
+    }
+
+    FujuNativeWeb.setStyle(el, 'fontFamily', cssFamily);
+    FujuNativeWeb.setStyle(el, 'fontSize', fontSize + 'px');
+    FujuNativeWeb.setStyle(el, 'lineHeight', (lineHeight > 0 ? lineHeight : fontSize * 1.33) + 'px');
+    FujuNativeWeb.setStyle(el, 'fontWeight', String(weight));
+    FujuNativeWeb.setStyle(el, 'fontStyle', italic ? 'italic' : 'normal');
+    const syn = (synBold && synItalic) ? 'weight style' : synBold ? 'weight' : synItalic ? 'style' : 'none';
+    FujuNativeWeb.setStyle(el, 'fontSynthesis', syn);
+    FujuNativeWeb.setStyle(el, 'letterSpacing', synBold ? (fontSize / 24) + 'px' : 'normal');
+    FujuNativeWeb.setStyle(el, 'color', FujuNativeWeb.rgbaUintCss(fgRgba));
+    FujuNativeWeb.setStyle(el, 'caretColor', FujuNativeWeb.rgbaUintCss(caretRgba));
+    FujuNativeWeb.setStyle(el, 'textAlign', alignment === 1 ? 'center' : alignment === 2 ? 'right' : alignment === 3 ? 'justify' : 'start');
+    FujuNativeWeb.updateFieldSelectionStyle(id, FujuNativeWeb.rgbaUintCss(selRgba));
+  }),
+
+  fuju_nativeweb_textfield_set_text__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_textfield_set_text: (id, textPtr, length) => FujuNativeWeb.guard(() => {
+    const f = FujuNativeWeb.fields.get(id);
+    if (!f || f.disposed || !f.el) return;
+    const text = FujuNativeWeb.text(textPtr, length);
+    f.value = text;
+    if (f.el.value !== text) {
+      f.suppressSelection = true;
+      f.el.value = text;
+      f.suppressSelection = false;
+    }
+  }),
+
+  fuju_nativeweb_textfield_set_selection__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_textfield_set_selection: (id, anchor, caret) => FujuNativeWeb.guard(() => {
+    const f = FujuNativeWeb.fields.get(id);
+    if (!f || f.disposed || !f.el) return;
+    f.selStart = anchor;
+    f.selEnd = caret;
+    if (f.el.isConnected) {
+      f.suppressSelection = true;
+      FujuNativeWeb.setFieldSelectionDom(f.el, anchor, caret);
+      f.suppressSelection = false;
+    }
+  }),
+
+  fuju_nativeweb_textfield_set_focused__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_textfield_set_focused: (id, focused) => FujuNativeWeb.guard(() => {
+    const f = FujuNativeWeb.fields.get(id);
+    if (!f || f.disposed || !f.el) return;
+    f.focused = focused !== 0;
+    if (focused) {
+      if (!f.el.isConnected) {
+        f.pendingFocus = true;
+        return;
+      }
+      f.pendingFocus = false;
+      if (document.activeElement !== f.el) {
+        f.suppressFocus = true;
+        f.suppressSelection = true;
+        f.el.focus({ preventScroll: true });
+        FujuNativeWeb.setFieldSelectionDom(f.el, f.selStart, f.selEnd);
+        f.suppressSelection = false;
+        f.suppressFocus = false;
+      }
+    } else {
+      f.pendingFocus = false;
+      if (document.activeElement === f.el) {
+        f.suppressFocus = true;
+        f.el.blur();
+        f.suppressFocus = false;
+        const owner = FujuNativeWeb.windows.get(f.rootWindowId);
+        queueMicrotask(() => {
+          if (owner && !owner.closed && !FujuNativeWeb.windowOwnsFocus(owner) && document.hasFocus()) {
+            FujuNativeWeb.focusInput(owner);
+          }
+        });
+      }
+    }
+  }),
+
+  fuju_nativeweb_textfield_set_a11y__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_textfield_set_a11y: (id, testIdPtr, testIdLen, namePtr, nameLen, descPtr, descLen, phPtr, phLen, flags, rolePtr, roleLen) => FujuNativeWeb.guard(() => {
+    const f = FujuNativeWeb.fields.get(id);
+    if (!f || f.disposed || !f.el) return;
+    f.a11y = {
+      testId: FujuNativeWeb.text(testIdPtr, testIdLen),
+      name: FujuNativeWeb.text(namePtr, nameLen),
+      desc: FujuNativeWeb.text(descPtr, descLen),
+      placeholder: FujuNativeWeb.text(phPtr, phLen),
+      roleDesc: FujuNativeWeb.text(rolePtr, roleLen),
+      required: (flags & 1) !== 0,
+      invalid: (flags & 2) !== 0,
+    };
+    FujuNativeWeb.applyFieldA11yToElement(f, f.el);
+  }),
+
+  fuju_nativeweb_textfield_destroy__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_textfield_destroy: (id) => FujuNativeWeb.guard(() => {
+    const f = FujuNativeWeb.fields.get(id);
+    if (!f) return;
+    f.disposed = true;
+    f.pendingFocus = false;
+    FujuNativeWeb.fields.delete(id);
+    FujuNativeWeb.updateFieldSelectionStyle(id, null);
+    if (f.el && f.el.parentNode) f.el.remove();
+    f.el = null;
   }),
 
   fuju_nativeweb_storage_get__deps: ['$FujuNativeWeb'],

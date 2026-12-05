@@ -24,11 +24,16 @@ public sealed partial class N5ShowcaseView : Component
     [State] public partial string DialogAnswer { get; set; } = "None";
     [State] public partial bool SecondaryOpen { get; set; }
     [State] public partial int SecondaryCount { get; set; }
+    [State] public partial string PrimaryText { get; set; } = "";
+    [State] public partial string SecondText { get; set; } = "";
+    [State] public partial string PasswordText { get; set; } = "";
+    [State] public partial string MultilineText { get; set; } = "";
+    [State] public partial int UserEditCount { get; set; }
 
     protected override Node Build() =>
         Column(
-            Text(() => $"Clicked {Count} times").FontSize(24).TestId("count"),
             Row(
+                Text(() => $"Clicked {Count} times").FontSize(24).TestId("count"),
                 Button("Decrement", () =>
                 {
                     Count--;
@@ -39,7 +44,7 @@ public sealed partial class N5ShowcaseView : Component
                     Count++;
                     Console.WriteLine($"N2_CLICKED count={Count}");
                 }).TestId("increment")
-            ).Gap(8),
+            ).Gap(10).AlignItems(Align.Center),
             Column(
                 Text("Typography Showcase").FontSize(18).FontWeight(700),
                 Text("Regular 14px body text with kerning AW To AV and punctuation.").FontSize(14),
@@ -57,8 +62,8 @@ public sealed partial class N5ShowcaseView : Component
                 Text("שלום עולם").FontSize(16).TextDirection(TextDirection.RightToLeft).TestId("rtl-text"),
                 Text("Fallback CJK: 你好世界 こんにちは 한국어").FontSize(15).TestId("cjk-text")
             )
-            .Padding(16)
-            .Gap(6)
+            .Padding(12)
+            .Gap(4)
             .Background(Color.White)
             .Border(1, new Color(0.82f, 0.82f, 0.82f, 1f))
             .CornerRadius(8)
@@ -69,21 +74,19 @@ public sealed partial class N5ShowcaseView : Component
                     Column().Width(140).Height(60).Background(new Color(0f, 0.47f, 0.84f, 1f))
                 )
                 .Width(80)
-                .Height(36)
+                .Height(32)
                 .Clip()
                 .CornerRadius(6)
                 .Border(1, new Color(0.16f, 0.35f, 0.63f, 1f))
                 .TestId("clip-box"),
-                Column().Width(60).Height(36).Background(new Color(0.06f, 0.54f, 0.24f, 1f)).CornerRadius(6).Opacity(0.5f).TestId("opacity-box"),
-                Column().Width(48).Height(30).Background(new Color(0.77f, 0.06f, 0.12f, 1f)).CornerRadius(4).Scale(1.1f).TestId("scale-box")
-            ).Gap(16),
-            Row(
+                Column().Width(60).Height(32).Background(new Color(0.06f, 0.54f, 0.24f, 1f)).CornerRadius(6).Opacity(0.5f).TestId("opacity-box"),
+                Column().Width(48).Height(28).Background(new Color(0.77f, 0.06f, 0.12f, 1f)).CornerRadius(4).Scale(1.1f).TestId("scale-box"),
                 Icon(FluentIcons.CheckmarkCircle20Filled).Color(new Color(0.06f, 0.54f, 0.24f, 1f)).Width(24).Height(24).TestId("fluent-icon"),
                 ProgressRing(() => 65.0).Width(32).Height(32).TestId("progress-ring"),
                 Canvas(c => c.StrokePolyline([new Point(4, 24), new Point(16, 6), new Point(28, 24)], new Color(0.8f, 0.2f, 0.2f, 1f), 3)).Width(32).Height(28).TestId("stroke-canvas"),
                 Image(s_svgSample).Width(32).Height(32).TestId("svg-image"),
-                Image(s_rasterSample).Width(40).Height(40).CornerRadius(6).TestId("raster-image")
-            ).Gap(16).AlignItems(Align.Center),
+                Image(s_rasterSample).Width(36).Height(36).CornerRadius(6).TestId("raster-image")
+            ).Gap(14).AlignItems(Align.Center),
             Row(
                 Button("Open Menu", () => { })
                     .TestId("menu-btn")
@@ -97,7 +100,26 @@ public sealed partial class N5ShowcaseView : Component
                 Button("Open Dialog", OpenDialogAsync).TestId("dialog-btn"),
                 ToggleSwitch("Secondary Window", () => SecondaryOpen, v => SecondaryOpen = v).TestId("secondary-switch"),
                 Text(() => $"Menu={MenuChoice}; Dialog={DialogAnswer}; Sec={SecondaryCount}").TestId("n6-status")
-            ).Gap(12).AlignItems(Align.Center),
+            ).Gap(10).AlignItems(Align.Center),
+            Row(
+                TextField(() => PrimaryText, v =>
+                {
+                    PrimaryText = v;
+                    UserEditCount++;
+                }).Header("Primary Input").AccessibleName("Primary Input").Placeholder("Type here").Width(200).TestId("tf-primary"),
+                TextField(() => SecondText, v => SecondText = v)
+                    .Header("Second Input").AccessibleName("Second Input").Placeholder("Tab target").Width(160).TestId("tf-second"),
+                PasswordBox(() => PasswordText, v => PasswordText = v)
+                    .Header("Password").AccessibleName("Password").Placeholder("Enter secret").Width(180).TestId("tf-password"),
+                TextArea(() => MultilineText, v => MultilineText = v)
+                    .Header("Multiline").AccessibleName("Multiline").Placeholder("Notes").Width(220).Height(72).TestId("tf-multiline")
+            ).Gap(12).AlignItems(Align.Start),
+            Row(
+                Button("Set Programmatic", () => PrimaryText = "Programmatic 42").TestId("tf-set-btn"),
+                Button("Clear Text", () => PrimaryText = "").TestId("tf-clear-btn"),
+                Text(() => $"Mirror=[{PrimaryText}]; Edits={UserEditCount}; Second=[{SecondText}]; Multi=[{MultilineText.Replace("\n", "\\n")}]")
+                    .TestId("tf-mirror")
+            ).Gap(10).AlignItems(Align.Center),
             ShowWindow(() => SecondaryOpen,
                 new Window("Secondary Window", new Size(340, 180), () =>
                     Column(
@@ -108,7 +130,7 @@ public sealed partial class N5ShowcaseView : Component
                         ).Gap(8)
                     ).Padding(20).Gap(12)),
                 closed: () => SecondaryOpen = false)
-        ).Padding(24).Gap(12);
+        ).Padding(16).Gap(10);
 
     private async Task OpenDialogAsync()
     {

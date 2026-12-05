@@ -2,6 +2,7 @@ using Fuju.Graphics;
 using Fuju.Platform;
 using Fuju.Typography;
 using Tryanks.Fuju.NativeWeb.Interop;
+using Tryanks.Fuju.NativeWeb.TextFields;
 using Tryanks.Fuju.NativeWeb.Typography;
 
 namespace Tryanks.Fuju.NativeWeb.Presentation;
@@ -135,9 +136,11 @@ internal sealed unsafe class DomPaintSink : IPaintSink
 
         NodeRecord parent = _stack[_stackDepth - 1];
         record.Parent = parent;
+        record.Origin = origin;
         record.VisitedEpoch = _frameEpoch;
         record.NextChildren.Clear();
         record.NextBitmaps?.Clear();
+        record.PlacedFields?.Clear();
         parent.NextChildren.Add(record);
         PushRecord(record);
 
@@ -168,6 +171,7 @@ internal sealed unsafe class DomPaintSink : IPaintSink
 
         NodeRecord parent = _stack[_stackDepth - 1];
         record.Parent = parent;
+        record.Origin = origin;
         record.VisitedEpoch = _frameEpoch;
         parent.NextChildren.Add(record);
 
@@ -680,7 +684,42 @@ internal sealed unsafe class DomPaintSink : IPaintSink
 
     public void PlaceTextField(IPlatformNativeTextField field, Rect bounds)
     {
-        // Added in N7.
+        if (field is not NativeWebTextField nativeField || _stackDepth <= 0)
+            return;
+
+        NodeRecord current = _stack[_stackDepth - 1];
+        current.PlacedFields ??= new List<PlacedTextField>(1);
+        current.PlacedFields.Add(new PlacedTextField(nativeField, bounds));
+
+        _writer.WriteOp(FrameOp.PlaceTextField);
+        _writer.WriteInt32(nativeField.Id);
+        _writer.WriteRect(bounds);
+    }
+
+    internal void CollectPlacedTextFields(List<(NativeWebTextField Field, Rect WindowBounds)> destination, Point surfaceOrigin)
+    {
+        CollectPlacedRecursive(_rootRecord, surfaceOrigin, destination);
+    }
+
+    private static void CollectPlacedRecursive(NodeRecord record, Point parentOrigin, List<(NativeWebTextField Field, Rect WindowBounds)> destination)
+    {
+        var origin = new Point(parentOrigin.X + record.Origin.X, parentOrigin.Y + record.Origin.Y);
+        if (record.PlacedFields is { Count: > 0 } placed)
+        {
+            for (int i = 0; i < placed.Count; i++)
+            {
+                PlacedTextField item = placed[i];
+                var rect = new Rect(
+                    origin.X + item.LocalBounds.X,
+                    origin.Y + item.LocalBounds.Y,
+                    item.LocalBounds.Width,
+                    item.LocalBounds.Height);
+                destination.Add((item.Field, rect));
+            }
+        }
+
+        for (int i = 0; i < record.Children.Count; i++)
+            CollectPlacedRecursive(record.Children[i], origin, destination);
     }
 
     private static byte ResolveSourceKind(EffectSource source, int passIndex, ReadOnlySpan<byte> passSources)
@@ -760,6 +799,8 @@ internal sealed unsafe class DomPaintSink : IPaintSink
 
         children.Clear();
         record.NextChildren.Clear();
+        record.PlacedFields?.Clear();
+        record.Origin = default;
         record.Node = null;
         record.Parent = null;
         record.Id = 0;
@@ -776,6 +817,8 @@ internal sealed unsafe class DomPaintSink : IPaintSink
             rec.NextChildren.Clear();
             rec.PrevBitmaps?.Clear();
             rec.NextBitmaps?.Clear();
+            rec.PlacedFields?.Clear();
+            rec.Origin = default;
             rec.Node = null;
             rec.Parent = null;
             rec.Id = 0;
@@ -799,9 +842,16 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         public int RefCount;
     }
 
+    private readonly struct PlacedTextField(NativeWebTextField field, Rect localBounds)
+    {
+        public NativeWebTextField Field { get; } = field;
+        public Rect LocalBounds { get; } = localBounds;
+    }
+
     private sealed class NodeRecord
     {
         public int Id;
+        public Point Origin;
         public Node? Node;
         public NodeRecord? Parent;
         public int VisitedEpoch;
@@ -809,6 +859,7 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         public List<NodeRecord> NextChildren = [];
         public List<BitmapSlot>? PrevBitmaps;
         public List<BitmapSlot>? NextBitmaps;
+        public List<PlacedTextField>? PlacedFields;
 
         public bool ContainsNextBitmap(BitmapSlot slot)
         {

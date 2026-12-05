@@ -59,6 +59,47 @@ internal static unsafe class Browser
     public static extern void fuju_nativeweb_bitmap_upload(int surfaceId, int bitmapId, int width, int height, byte* pixels, int byteLength);
 
     [DllImport(Libraries.Browser)]
+    public static extern void fuju_nativeweb_textfield_create(int id, int surfaceId, int rootWindowId);
+
+    [DllImport(Libraries.Browser)]
+    public static extern void fuju_nativeweb_textfield_update(
+        int id,
+        int* values,
+        double fontSize,
+        double lineHeight,
+        char* family,
+        int familyLength,
+        char* lang,
+        int langLength);
+
+    [DllImport(Libraries.Browser)]
+    public static extern void fuju_nativeweb_textfield_set_text(int id, char* text, int length);
+
+    [DllImport(Libraries.Browser)]
+    public static extern void fuju_nativeweb_textfield_set_selection(int id, int anchor, int caret);
+
+    [DllImport(Libraries.Browser)]
+    public static extern void fuju_nativeweb_textfield_set_focused(int id, int focused);
+
+    [DllImport(Libraries.Browser)]
+    public static extern void fuju_nativeweb_textfield_set_a11y(
+        int id,
+        char* testId,
+        int testIdLength,
+        char* name,
+        int nameLength,
+        char* description,
+        int descriptionLength,
+        char* placeholder,
+        int placeholderLength,
+        int flags,
+        char* roleDescription,
+        int roleDescriptionLength);
+
+    [DllImport(Libraries.Browser)]
+    public static extern void fuju_nativeweb_textfield_destroy(int id);
+
+    [DllImport(Libraries.Browser)]
     public static extern void fuju_nativeweb_text_measure(char* text, int length, char* family, int familyLength, char* language, int languageLength,
         int weight, int italic, int rightToLeft, double size, double* metrics);
 

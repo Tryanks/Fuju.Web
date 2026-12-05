@@ -5,6 +5,7 @@ using System.Text.Json;
 using Fuju.Accessibility;
 using Fuju.Platform;
 using Tryanks.Fuju.NativeWeb.Interop;
+using Tryanks.Fuju.NativeWeb.TextFields;
 
 namespace Tryanks.Fuju.NativeWeb;
 
@@ -16,6 +17,8 @@ internal sealed unsafe class NativeWebAccessibility : IPlatformAccessibility
 {
     private readonly NativeWebWindow _window;
     private readonly AccessibilityTree _tree;
+    private readonly List<(NativeWebTextField Field, Rect Bounds)> _placedFields = [];
+    private readonly List<bool> _matchedFlags = [];
     private string _lastJson = "";
     private bool _disposed;
 
@@ -36,12 +39,41 @@ internal sealed unsafe class NativeWebAccessibility : IPlatformAccessibility
         if (root is null)
             return;
 
-        string json = SerializeTree(root, _tree.FocusedElementId);
+        _placedFields.Clear();
+        _window.Sink.CollectPlacedTextFields(_placedFields, default);
+        CollectPopupFields(_window.ChildPopups, _placedFields);
+
+        _matchedFlags.Clear();
+        for (int i = 0; i < _placedFields.Count; i++)
+            _matchedFlags.Add(false);
+        var matchContext = new NativeFieldMatcher(_placedFields, _matchedFlags);
+        string json = SerializeTree(root, _tree.FocusedElementId, matchContext);
+        for (int i = 0; i < _placedFields.Count; i++)
+        {
+            if (!_matchedFlags[i])
+                _placedFields[i].Field.ClearAccessibility();
+        }
+
         if (string.Equals(json, _lastJson, StringComparison.Ordinal))
             return;
         _lastJson = json;
         fixed (char* ptr = json)
             Browser.fuju_nativeweb_a11y_sync(_window.Id, ptr, json.Length);
+    }
+
+    private static void CollectPopupFields(
+        IReadOnlyList<NativeWebPopup> popups,
+        List<(NativeWebTextField Field, Rect Bounds)> destination)
+    {
+        for (int i = 0; i < popups.Count; i++)
+        {
+            NativeWebPopup popup = popups[i];
+            if (popup.IsClosed)
+                continue;
+            popup.Sink.CollectPlacedTextFields(destination, popup.OriginInRootWindow);
+            if (popup.ChildPopups.Count > 0)
+                CollectPopupFields(popup.ChildPopups, destination);
+        }
     }
 
     internal void PerformAction(ulong elementId, int actionKind, ReadOnlySpan<char> payload)
@@ -146,17 +178,20 @@ internal sealed unsafe class NativeWebAccessibility : IPlatformAccessibility
 
     /// <summary>Serializes a semantic tree snapshot into compact JSON for DOM mirror reconciliation.</summary>
     internal static string SerializeTree(AccessibleElement root, ulong focusedElementId)
+        => SerializeTree(root, focusedElementId, null);
+
+    private static string SerializeTree(AccessibleElement root, ulong focusedElementId, NativeFieldMatcher? context)
     {
         var buffer = new ArrayBufferWriter<byte>(1024);
         using var writer = new Utf8JsonWriter(buffer);
-        WriteElement(writer, root, focusedElementId, default);
+        WriteElement(writer, root, focusedElementId, default, context);
         writer.Flush();
         return Encoding.UTF8.GetString(buffer.WrittenSpan);
     }
 
     // The mirror nests each element inside its parent's, positioned absolutely: its bounds are relative to the parent's
     // (the nearest element written), as the window's are to the content.
-    private static void WriteElement(Utf8JsonWriter writer, AccessibleElement element, ulong focusedElementId, Point origin)
+    private static void WriteElement(Utf8JsonWriter writer, AccessibleElement element, ulong focusedElementId, Point origin, NativeFieldMatcher? context)
     {
         writer.WriteStartObject();
         writer.WriteNumber("lo", (uint)element.Id);
@@ -234,13 +269,18 @@ internal sealed unsafe class NativeWebAccessibility : IPlatformAccessibility
         if (element.Children.Count > 0)
         {
             writer.WriteStartArray("children");
-            WriteChildren(writer, element.Children, focusedElementId, new Point(bounds.X, bounds.Y));
+            WriteChildren(writer, element.Children, focusedElementId, new Point(bounds.X, bounds.Y), context);
             writer.WriteEndArray();
         }
         writer.WriteEndObject();
     }
 
-    private static void WriteChildren(Utf8JsonWriter writer, IReadOnlyList<AccessibleElement> children, ulong focusedElementId, Point origin)
+    private static void WriteChildren(
+        Utf8JsonWriter writer,
+        IReadOnlyList<AccessibleElement> children,
+        ulong focusedElementId,
+        Point origin,
+        NativeFieldMatcher? context)
     {
         for (int i = 0; i < children.Count; i++)
         {
@@ -252,10 +292,77 @@ internal sealed unsafe class NativeWebAccessibility : IPlatformAccessibility
             if (child.Role == SemanticRole.None && string.IsNullOrEmpty(child.Name) && child.Actions == SemanticActions.None && child.Id != focusedElementId)
             {
                 if (child.Children.Count > 0)
-                    WriteChildren(writer, child.Children, focusedElementId, origin);
+                    WriteChildren(writer, child.Children, focusedElementId, origin, context);
                 continue;
             }
-            WriteElement(writer, child, focusedElementId, origin);
+            if (context is not null && IsTextFieldRole(child.Role) && context.TryMatch(child.Bounds, out NativeWebTextField? nativeField))
+            {
+                nativeField.SetAccessibility(
+                    child.TestId,
+                    child.Name,
+                    child.Description,
+                    child.Placeholder,
+                    child.IsRequired,
+                    child.IsInvalid,
+                    child.RoleDescription);
+                if (child.Children.Count > 0)
+                    WriteChildren(writer, child.Children, focusedElementId, origin, context);
+                continue;
+            }
+            WriteElement(writer, child, focusedElementId, origin, context);
+        }
+    }
+
+    private static bool IsTextFieldRole(SemanticRole role) => role is
+        SemanticRole.TextInput or
+        SemanticRole.MultilineTextInput or
+        SemanticRole.PasswordInput or
+        SemanticRole.SearchInput or
+        SemanticRole.EditableComboBox;
+
+    private sealed class NativeFieldMatcher(
+        List<(NativeWebTextField Field, Rect Bounds)> fields,
+        List<bool> matched)
+    {
+        public bool TryMatch(Rect bounds, out NativeWebTextField field)
+        {
+            field = null!;
+            if (fields.Count == 0 || bounds.Width <= 0f || bounds.Height <= 0f)
+                return false;
+
+            int bestIndex = -1;
+            float bestArea = 0f;
+            for (int i = 0; i < fields.Count; i++)
+            {
+                if (matched[i])
+                    continue;
+                Rect fb = fields[i].Bounds;
+                float cx = fb.X + fb.Width * 0.5f;
+                float cy = fb.Y + fb.Height * 0.5f;
+                if (cx >= bounds.X - 1f && cx <= bounds.Right + 1f && cy >= bounds.Y - 1f && cy <= bounds.Bottom + 1f)
+                {
+                    bestIndex = i;
+                    break;
+                }
+
+                float ox = MathF.Min(bounds.Right, fb.Right) - MathF.Max(bounds.X, fb.X);
+                float oy = MathF.Min(bounds.Bottom, fb.Bottom) - MathF.Max(bounds.Y, fb.Y);
+                if (ox > 0f && oy > 0f)
+                {
+                    float area = ox * oy;
+                    if (area > bestArea)
+                    {
+                        bestArea = area;
+                        bestIndex = i;
+                    }
+                }
+            }
+
+            if (bestIndex < 0)
+                return false;
+            matched[bestIndex] = true;
+            field = fields[bestIndex].Field;
+            return true;
         }
     }
 }

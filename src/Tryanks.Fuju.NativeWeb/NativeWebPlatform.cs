@@ -8,6 +8,7 @@ using Fuju.Theming;
 using Fuju.Typography;
 using Tryanks.Fuju.NativeWeb.Imaging;
 using Tryanks.Fuju.NativeWeb.Interop;
+using Tryanks.Fuju.NativeWeb.TextFields;
 using Tryanks.Fuju.NativeWeb.Typography;
 
 [assembly: PlatformEntry("browser", typeof(Tryanks.Fuju.NativeWeb.NativeWebPlatform), PlatformEntryKind.Async)]
@@ -30,6 +31,7 @@ public sealed class NativeWebPlatform : IPlatform, IPlatformUriLauncher, IPlatfo
     private NativeWebTextSystem? _ownedTextSystem;
     private readonly Dictionary<int, NativeWebWindow> _windows = [];
     private readonly Dictionary<int, INativeWebSurface> _surfaces = [];
+    private readonly Dictionary<int, NativeWebTextField> _textFields = [];
     private string? _settingsPrefix;
     private readonly Dictionary<int, TaskCompletionSource<(int Status, byte[]? Bytes)>> _pendingFetches = [];
     private readonly Dictionary<int, TaskCompletionSource<int>> _pendingFonts = [];
@@ -51,6 +53,7 @@ public sealed class NativeWebPlatform : IPlatform, IPlatformUriLauncher, IPlatfo
     private int _nextFetchId;
     private int _nextFontId;
     private int _nextImageId;
+    private int _nextTextFieldId;
     private Action? _appearanceChanged;
     private ExceptionDispatchInfo? _error;
 
@@ -839,14 +842,43 @@ public sealed class NativeWebPlatform : IPlatform, IPlatformUriLauncher, IPlatfo
         }
     }
 
+    internal NativeWebTextField? CreateTextField(int surfaceId, int rootWindowId, INativeTextFieldClient client)
+    {
+        if (_disposed || _stopped)
+            return null;
+        int id = ++_nextTextFieldId;
+        var field = new NativeWebTextField(this, id, surfaceId, rootWindowId, client);
+        _textFields.Add(id, field);
+        return field;
+    }
+
+    internal void UnregisterTextField(int id) => _textFields.Remove(id);
+
     [UnmanagedCallersOnly]
     private static void OnTextField(int fieldId, int kind, int arg0, int arg1, int length)
     {
-        _ = fieldId;
-        _ = kind;
-        _ = arg0;
-        _ = arg1;
-        _ = length;
+        try
+        {
+            NativeWebPlatform? platform = s_current;
+            if (platform is null || platform._stopped || !platform._textFields.TryGetValue(fieldId, out NativeWebTextField? field))
+                return;
+            switch (kind)
+            {
+                case 0:
+                    field.DeliverTextReplaced(arg0, arg1, length > 0 ? platform.Scratch(0, length) : default);
+                    break;
+                case 1:
+                    field.DeliverSelectionChanged(arg0, arg1);
+                    break;
+                case 2:
+                    field.DeliverFocusChanged(arg0 != 0);
+                    break;
+            }
+        }
+        catch (Exception e)
+        {
+            ReportCallbackError(e);
+        }
     }
 
     [UnmanagedCallersOnly]

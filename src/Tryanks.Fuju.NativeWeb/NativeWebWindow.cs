@@ -10,7 +10,7 @@ namespace Tryanks.Fuju.NativeWeb;
 /// <summary>
 /// A window of <see cref="NativeWebPlatform"/> backed by a browser DOM presentation surface.
 /// </summary>
-internal sealed unsafe partial class NativeWebWindow : IPlatformWindow, INativeWebSurface, INativeWebPopupOwner
+internal sealed unsafe partial class NativeWebWindow : IPlatformWindow, IPlatformNativeTextFields, INativeWebSurface, INativeWebPopupOwner
 {
     private readonly NativeWebPlatform _platform;
     private readonly IWindowEvents _events;
@@ -63,6 +63,8 @@ internal sealed unsafe partial class NativeWebWindow : IPlatformWindow, INativeW
     public bool IsClosed => _closed;
 
     internal DomPaintSink Sink => _paintSink;
+
+    internal IReadOnlyList<NativeWebPopup> ChildPopups => _popups;
 
     DomPaintSink INativeWebPopupOwner.Sink => _paintSink;
 
@@ -141,6 +143,13 @@ internal sealed unsafe partial class NativeWebWindow : IPlatformWindow, INativeW
             return null;
         _accessibility = new NativeWebAccessibility(this, tree);
         return _accessibility;
+    }
+
+    /// <inheritdoc />
+    public IPlatformNativeTextField? CreateTextField(INativeTextFieldClient client)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        return _closed ? null : _platform.CreateTextField(Id, Id, client);
     }
 
     /// <inheritdoc />

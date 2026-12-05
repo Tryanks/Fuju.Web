@@ -10,7 +10,7 @@ namespace Tryanks.Fuju.NativeWeb;
 /// <summary>
 /// A popup surface (<see cref="IPlatformPopup"/>) hosted in a fixed-position overlay element above its owner.
 /// </summary>
-internal sealed unsafe class NativeWebPopup : IPlatformPopup, INativeWebSurface, INativeWebPopupOwner
+internal sealed unsafe class NativeWebPopup : IPlatformPopup, IPlatformNativeTextFields, INativeWebSurface, INativeWebPopupOwner
 {
     private readonly NativeWebPlatform _platform;
     private readonly INativeWebPopupOwner _owner;
@@ -58,13 +58,17 @@ internal sealed unsafe class NativeWebPopup : IPlatformPopup, INativeWebSurface,
 
     internal DomPaintSink Sink => _paintSink;
 
+    internal IReadOnlyList<NativeWebPopup> ChildPopups => _popups;
+
+    internal Point OriginInRootWindow =>
+        new(_owner.SurfaceOriginInRootWindow.X + _surfaceOriginInOwner.X,
+            _owner.SurfaceOriginInRootWindow.Y + _surfaceOriginInOwner.Y);
+
     DomPaintSink INativeWebPopupOwner.Sink => _paintSink;
 
     IReadOnlyList<NativeWebPopup> INativeWebPopupOwner.ChildPopups => _popups;
 
-    Point INativeWebPopupOwner.SurfaceOriginInRootWindow =>
-        new(_owner.SurfaceOriginInRootWindow.X + _surfaceOriginInOwner.X,
-            _owner.SurfaceOriginInRootWindow.Y + _surfaceOriginInOwner.Y);
+    Point INativeWebPopupOwner.SurfaceOriginInRootWindow => OriginInRootWindow;
 
     public PopupPlacement Placement => _placement;
 
@@ -115,6 +119,12 @@ internal sealed unsafe class NativeWebPopup : IPlatformPopup, INativeWebSurface,
         if (_closed || _platform.IsStopped)
             return null;
         return _platform.CreatePopup(this, request, events);
+    }
+
+    public IPlatformNativeTextField? CreateTextField(INativeTextFieldClient client)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        return _closed ? null : _platform.CreateTextField(Id, RootWindowId, client);
     }
 
     public void Place(in PopupRequest request)
