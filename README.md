@@ -7,6 +7,19 @@ through `IPaintSink`, and hosts text inputs as real `<input>` and `<textarea>` e
 
 ## Usage in an application
 
+The package links native code into the WebAssembly runtime, which needs the .NET WebAssembly workload:
+`dotnet workload install wasm-tools`. Start from Fuju's browser template, whose project file already has the shape
+below and whose `global.json` gives the version of `Fuju.Sdk` (`msbuild-sdks`); this version of the package depends on
+Fuju `0.1.0-preview.11`:
+
+```sh
+dotnet new install Fuju.Templates
+dotnet new fuju-web -n MyApp
+```
+
+Then add the project's `PropertyGroup` below that names `Tryanks.Fuju.Web` to `MyApp/MyApp/MyApp.csproj`, before its
+`Sdk.targets` import, and publish in `MyApp/MyApp`.
+
 Because `<RuntimeIdentifier>browser-wasm</RuntimeIdentifier>` selects the WebAssembly SDK during MSBuild evaluation,
 import `Fuju.Sdk` explicitly around it, and select `Tryanks.Fuju.Web` with `FujuPlatformPackage`, confined to the
 browser by `FujuPlatformPackagePlatform`, so that the application's other targets keep Fuju's own platforms:
