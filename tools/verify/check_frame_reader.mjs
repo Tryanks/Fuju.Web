@@ -1,7 +1,8 @@
 // Applies the frames DomPaintSinkTests.FramesForThePageReaderAreWrittenOut wrote (artifacts/frame-fixtures) with the
 // page's own frame reader, loaded from src/Tryanks.Fuju.Web/js/fuju_domweb.lib.js into a minimal DOM: every frame must
-// be read to its end without an error, and the last (full) frame must leave one element per drawing operation the C#
-// side counted. Run after the unit tests:
+// be read to its end without an error; a frame cut short must be refused, logged once, and followed by refusals until a
+// frame that starts with a reset; and the last (full) frame must leave one element per drawing operation the C# side
+// counted. Run after the unit tests:
 //
 //   node tools/verify/check_frame_reader.mjs
 //
@@ -156,25 +157,63 @@ context.FujuDomWeb = FujuDomWeb;
 const surface = new FakeElement('div');
 surface.className = 'fuju-surface';
 document.body.appendChild(surface);
-const w = { id: 1, surface, nodes: new Map([[0, surface]]), bitmaps: new Map(), glyphImages: new Map() };
 
 // ---- The frames ----
 
+const errors = [];
+context.console = { ...console, error: (...args) => errors.push(args.join(' ')) };
+const w = { id: 1, closed: false, surface, nodes: new Map([[0, surface]]), bitmaps: new Map(), glyphImages: new Map() };
+FujuDomWeb.windows.set(w.id, w);
+
 const opsAt = 64;
-for (let i = 0; i < expect.frames; i++) {
-  const name = String(i).padStart(3, '0');
-  const ops = fs.readFileSync(path.join(fixtures, name + '.ops'));
-  const strings = fs.readFileSync(path.join(fixtures, name + '.strings'));
-  const stringsAt = (opsAt + ops.length + 7) & ~7;
-  if (stringsAt + strings.length > memory.byteLength) fail('frame ' + name + ' does not fit');
-  context.HEAPU8.set(ops, opsAt);
-  context.HEAPU8.set(strings, stringsAt);
+function load(name) {
+  return {
+    name,
+    ops: fs.readFileSync(path.join(fixtures, name + '.ops')),
+    strings: fs.readFileSync(path.join(fixtures, name + '.strings')),
+  };
+}
+function place(frame, opsLength) {
+  const stringsAt = (opsAt + frame.ops.length + 7) & ~7;
+  if (stringsAt + frame.strings.length > memory.byteLength) fail('frame ' + frame.name + ' does not fit');
+  context.HEAPU8.fill(0, opsAt, stringsAt);
+  context.HEAPU8.set(frame.ops.subarray(0, opsLength), opsAt);
+  context.HEAPU8.set(frame.strings, stringsAt);
+  return [opsAt, opsLength, stringsAt, frame.strings.length / 2];
+}
+function apply(frame, opsLength = frame.ops.length) {
+  return FujuDomWeb.applyFrame(w.id, ...place(frame, opsLength));
+}
+
+const frames = [];
+for (let i = 0; i < expect.frames; i++) frames.push(load(String(i).padStart(3, '0')));
+if (frames.length < 3 || frames[0].ops[0] !== FujuDomWeb.OP_RESET || frames[1].ops[0] === FujuDomWeb.OP_RESET) {
+  fail('expected a full frame, then one that is not');
+}
+
+// Every frame reads to its end.
+for (const frame of frames) {
   try {
-    FujuDomWeb.readFrame(w, opsAt, ops.length, stringsAt, strings.length / 2);
+    FujuDomWeb.readFrame(w, ...place(frame, frame.ops.length));
   } catch (e) {
-    fail('frame ' + name + ': ' + (e && e.stack ? e.stack : e));
+    fail('frame ' + frame.name + ': ' + (e && e.stack ? e.stack : e));
   }
 }
+
+// A frame cut short fails once, is logged once, and leaves every frame refused until one that starts with a reset.
+if (apply(frames[0]) !== true) fail('the full frame was refused');
+const truncated = Math.max(1, frames[1].ops.length - 3);
+if (apply(frames[1], truncated) !== false) fail('a truncated frame was accepted');
+if (!w.needsReset) fail('a failed frame did not mark the window for a reset');
+if (apply(frames[1]) !== false) fail('a frame without a reset was accepted after a failure');
+if (apply(frames[1], truncated) !== false) fail('a truncated frame was accepted');
+if (errors.length !== 1) fail('expected one logged error, got ' + errors.length + ': ' + errors.join(' | '));
+for (let i = 2; i < frames.length; i++) {
+  if (frames[i].ops[0] === FujuDomWeb.OP_RESET && apply(frames[i]) !== true) fail('frame ' + frames[i].name + ' (a reset) was refused');
+}
+if (w.needsReset) fail('the window still waits for a reset');
+const last = frames[frames.length - 1];
+if (last.ops[0] !== FujuDomWeb.OP_RESET) fail('the last frame is not a full frame');
 
 const count = (selector) => surface.querySelectorAll(selector).length;
 const found = {
@@ -191,4 +230,4 @@ const found = {
 for (const [key, value] of Object.entries(found)) {
   if (value !== expect[key]) fail(key + ': the page has ' + value + ' elements, the sink drew ' + expect[key]);
 }
-console.log('FRAME_READER_PASS frames=' + expect.frames + ' ' + JSON.stringify(found));
+console.log('FRAME_READER_PASS frames=' + expect.frames + ' failure-recovery=ok ' + JSON.stringify(found));
