@@ -16,8 +16,11 @@ def click_center(page, selector, x_ratio=0.5, y_ratio=0.5):
 
 
 # Every span's width against the advance HarfRust gave it, and its baseline (found with a zero-size inline-block
-# placed on it) against the baseline Fuju laid it out on. A span without either value fails: the check never counts
-# missing data as a match.
+# placed on it) against the baseline Fuju laid it out on. The page corrects a span's width to HarfRust's, so the width
+# the browser gave it before that correction (__fujuNatural) is checked too, within the same tolerance, for every span
+# in a bundled font but synthetic bold, which the browsers draw narrower or wider than HarfRust does. Text in the
+# browser's own fonts was measured by the browser in the first place; its difference is printed, not checked. A span
+# without these values fails: the check never counts missing data as a match.
 TEXT_SPANS_SCRIPT = """() => {
     const surfaces = Array.from(document.querySelectorAll('.fuju-surface'));
     const spans = surfaces.flatMap(s => Array.from(s.querySelectorAll('span.fuju-text')));
@@ -38,14 +41,20 @@ TEXT_SPANS_SCRIPT = """() => {
         probe.remove();
         const widthTol = Math.max(0.5, (Number.isFinite(adv) ? adv : 0) * 0.01);
         const widthErr = Number.isFinite(adv) ? Math.abs(rect.width - adv) : NaN;
+        const natural = s.__fujuNatural;
+        const syntheticBold = !!(s.__fujuText && s.__fujuText.syntheticBold);
+        const browserFont = !!(s.__fujuText && s.__fujuText.browserFont);
+        const naturalErr = Number.isFinite(adv) && Number.isFinite(natural) ? Math.abs(natural - adv) : NaN;
         const baselineErr = Number.isFinite(expBaseline) ? Math.abs(actualBaseline - expBaseline) : NaN;
         const info = { text, family: s.style.fontFamily, size: s.style.fontSize, weight: s.style.fontWeight,
-            letterSpacing: s.style.letterSpacing, transform: s.style.transform,
+            letterSpacing: s.style.letterSpacing, transform: s.style.transform, natural, naturalErr, syntheticBold, browserFont,
             adv, rectW: rect.width, widthErr, widthTol, expBaseline, actualBaseline, baselineErr };
         items.push(info);
         const problems = [];
         if (!Number.isFinite(adv) || adv <= 0) problems.push('no advance');
         else if (!(widthErr <= widthTol)) problems.push('width');
+        if (!Number.isFinite(natural)) problems.push('no natural width');
+        else if (!syntheticBold && !browserFont && !(naturalErr <= widthTol)) problems.push('natural width');
         if (!Number.isFinite(expBaseline)) problems.push('no baseline');
         else if (!(baselineErr <= 0.5)) problems.push('baseline');
         if (problems.length > 0) failures.push(Object.assign({ problems }, info));
@@ -59,10 +68,16 @@ def check_text_spans(page, minimum=10, verbose=False):
     if verbose:
         for it in res["items"]:
             print(f"  span={it['text']!r} fam={it['family']} size={it['size']} w={it['weight']} adv={it['adv']} "
-                  f"rectW={it['rectW']:.2f} wErr={it['widthErr']} bErr={it['baselineErr']} ls={it['letterSpacing']} tr={it['transform']}")
+                  f"rectW={it['rectW']:.2f} natural={it['natural']} wErr={it['widthErr']} bErr={it['baselineErr']} "
+                  f"synBold={it['syntheticBold']} ls={it['letterSpacing']} tr={it['transform']}")
     worst_w = max((it["widthErr"] for it in res["items"]), default=0)
+    bundled = [it for it in res["items"] if not it["syntheticBold"] and not it["browserFont"]]
+    worst_n = max((it["naturalErr"] for it in bundled), default=0)
+    worst_f = max((it["naturalErr"] for it in res["items"] if it["browserFont"]), default=0)
     worst_b = max((it["baselineErr"] for it in res["items"]), default=0)
-    print(f"TEXT_SPANS checked={res['count']} failures={len(res['failures'])} worstWidthErr={worst_w:.3f} worstBaselineErr={worst_b:.3f}")
+    print(f"TEXT_SPANS checked={res['count']} failures={len(res['failures'])} worstWidthErr={worst_w:.3f} "
+          f"worstUncorrectedWidthErr={worst_n:.3f} (bundled fonts, {len(bundled)} spans) "
+          f"worstBrowserFontUncorrectedErr={worst_f:.3f} worstBaselineErr={worst_b:.3f}")
     assert res["count"] >= minimum, f"Too few DOM text spans checked: {res['count']}"
     assert not res["failures"], f"Text span failures: {res['failures'][:8]}"
     return res
@@ -234,3 +249,4 @@ def verify_text_fields_tab(app):
     assert all(c == 1 for c in ax_counts.values()), f"Duplicate or missing accessible text boxes: {ax_counts}"
     unnamed = unnamed_textboxes(app)
     assert unnamed == 0, f"{unnamed} unnamed text boxes are exposed"
+

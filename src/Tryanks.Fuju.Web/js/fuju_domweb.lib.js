@@ -1279,6 +1279,8 @@ addToLibrary({
       }
     },
 
+    // Each span keeps the width the browser gave it before any correction (__fujuNatural), which the verification
+    // scripts compare with HarfRust's.
     measureSpans() {
       const queue = FujuDomWeb.measureQueue;
       if (queue.length === 0) return;
@@ -1291,7 +1293,8 @@ addToLibrary({
         const key = FujuDomWeb.fontEpoch + '|' + el.__fujuKey;
         const known = FujuDomWeb.widthCorrections.get(key);
         if (known !== undefined) {
-          FujuDomWeb.applyCorrection(el, known);
+          el.__fujuNatural = known.natural;
+          FujuDomWeb.applyCorrection(el, known.correction);
           continue;
         }
         FujuDomWeb.applyCorrection(el, null);
@@ -1316,7 +1319,8 @@ addToLibrary({
             : { sx: Math.min(2, Math.max(0.5, info.expected / natural)) };
         }
         if (FujuDomWeb.widthCorrections.size >= 4096) FujuDomWeb.widthCorrections.clear();
-        FujuDomWeb.widthCorrections.set(pending[i + 1], correction);
+        FujuDomWeb.widthCorrections.set(pending[i + 1], { natural, correction });
+        el.__fujuNatural = natural;
         FujuDomWeb.applyCorrection(el, correction);
       }
     },
@@ -1771,7 +1775,7 @@ addToLibrary({
             FujuDomWeb.setStyle(el, 'unicodeBidi', rtl ? 'bidi-override' : 'normal');
             FujuDomWeb.setAttr(el, 'lang', lang || null);
             if (el.textContent !== text) el.textContent = text;
-            el.__fujuText = { expected: expectedAdvance, safe: (flags & 16) !== 0, chars: text.length };
+            el.__fujuText = { expected: expectedAdvance, safe: (flags & 16) !== 0, chars: text.length, syntheticBold: synBold, browserFont: (flags & 32) !== 0 };
             FujuDomWeb.queueMeasure(el);
           }
           el.__fujuScale = top.scale;

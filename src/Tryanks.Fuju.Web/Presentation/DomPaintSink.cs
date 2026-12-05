@@ -27,6 +27,7 @@ internal sealed unsafe class DomPaintSink : IPaintSink
     private const byte SpanSyntheticBold = 4;
     private const byte SpanSyntheticItalic = 8;
     private const byte SpanLetterSpacingSafe = 16;
+    private const byte SpanBrowserFont = 32;
 
     private static readonly DomFontDescriptor s_defaultFont = new("sans-serif", 400, false, false, false, false, null);
 
@@ -333,6 +334,8 @@ internal sealed unsafe class DomPaintSink : IPaintSink
                 flags |= SpanSyntheticItalic;
             if (segment.LetterSpacingSafe)
                 flags |= SpanLetterSpacingSafe;
+            if (desc.IsFallback)
+                flags |= SpanBrowserFont;
 
             ref readonly ShapedGlyph first = ref glyphs[segment.GlyphStart];
             _writer.WriteOp(FrameOp.DrawGlyphSpan);
