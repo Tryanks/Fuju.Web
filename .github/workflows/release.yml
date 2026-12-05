@@ -1,0 +1,165 @@
+# Packs Tryanks.Fuju.Web, checks the package, and publishes it to nuget.org.
+#
+# Started by hand (Actions > Release > Run workflow) or by pushing a version tag. The version is FujuVersionPrefix
+# (src/Directory.Build.props) with a suffix: by hand, the suffix given ("preview.1"), none with "release", or "dev" with
+# neither; from a tag, v<prefix> is the release and v<prefix>-<suffix> a preview, and the tag must match the prefix. By
+# hand, nothing is published unless "publish" is ticked: the run stops after the package is made and checked, and it is
+# kept as the run's "packages" artifact. Publishing uses nuget.org's trusted publishing: the job exchanges GitHub's OIDC
+# token for a short-lived key of the nuget.org account named by the "nuget-user" input or, without it, the repository
+# variable NUGET_USER, whose trusted publishing policy names this repository and release.yml. There is no API key.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      suffix:
+        description: Version suffix for a preview, such as preview.1 (empty for a release or a dev build)
+        type: string
+        default: ''
+      release:
+        description: A release, without a suffix (FujuRelease=true)
+        type: boolean
+        default: false
+      publish:
+        description: Publish to nuget.org (otherwise only pack and check)
+        type: boolean
+        default: false
+      nuget-user:
+        description: The nuget.org account to publish as (empty for the repository variable NUGET_USER)
+        type: string
+        default: ''
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: 1
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  DOTNET_CLI_UI_LANGUAGE: en
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-24.04
+    outputs:
+      properties: ${{ steps.version.outputs.properties }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Work out the version
+        id: version
+        env:
+          SUFFIX: ${{ inputs.suffix }}
+          RELEASE: ${{ inputs.release }}
+        run: |
+          prefix=$(sed -n 's:.*<FujuVersionPrefix>\(.*\)</FujuVersionPrefix>.*:\1:p' src/Directory.Build.props)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            tag=${GITHUB_REF_NAME#v}
+            case "$tag" in
+              "$prefix") SUFFIX="" RELEASE=true ;;
+              "$prefix"-*) SUFFIX=${tag#"$prefix"-} RELEASE=false ;;
+              *) echo "::error::Tag $GITHUB_REF_NAME does not match FujuVersionPrefix $prefix"; exit 1 ;;
+            esac
+          fi
+          if [ -n "$SUFFIX" ] && [ "$RELEASE" = true ]; then echo "::error::Give a suffix or release, not both"; exit 1; fi
+          if [ -n "$SUFFIX" ]; then properties="-p:VersionSuffix=$SUFFIX" version=$prefix-$SUFFIX
+          elif [ "$RELEASE" = true ]; then properties="-p:FujuRelease=true" version=$prefix
+          else properties="" version=$prefix-dev
+          fi
+          echo "properties=$properties" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Version $version" >> "$GITHUB_STEP_SUMMARY"
+
+  pack:
+    name: Pack and check
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Install the .NET WebAssembly workload
+        run: dotnet workload install wasm-tools
+
+      - name: Pack
+        run: dotnet pack src/Tryanks.Fuju.Web -c Release ${{ needs.version.outputs.properties }}
+
+      # The package at the version worked out above, packed from this commit, with the licence and notices of this
+      # commit, and its symbols with source link to it and no build machine's paths.
+      - name: Check the package, the version, the commit, the licence and the symbols
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          cd artifacts/package/release
+          ls -l
+          [ "$(ls *.nupkg)" = "Tryanks.Fuju.Web.$VERSION.nupkg" ] || { echo "::error::Expected Tryanks.Fuju.Web.$VERSION.nupkg only"; exit 1; }
+          [ -f "Tryanks.Fuju.Web.$VERSION.snupkg" ] || { echo "::error::No symbol package"; exit 1; }
+          package=Tryanks.Fuju.Web.$VERSION.nupkg
+          nuspec=$(unzip -p "$package" '*.nuspec')
+          echo "$nuspec" | grep -q "<version>$VERSION</version>" || { echo "::error::$package: not version $VERSION"; exit 1; }
+          echo "$nuspec" | grep -q "commit=\"$GITHUB_SHA\"" || { echo "::error::$package: not from commit $GITHUB_SHA"; exit 1; }
+          echo "$nuspec" | grep -q '<license type="expression">Apache-2.0</license>' || { echo "::error::$package: not Apache-2.0"; exit 1; }
+          for file in LICENSE NOTICE THIRD-PARTY-NOTICES; do
+            unzip -p "$package" "$file" | cmp -s - "$GITHUB_WORKSPACE/$file" || { echo "::error::$package: $file differs from the commit's"; exit 1; }
+          done
+          mkdir pdb
+          unzip -q "Tryanks.Fuju.Web.$VERSION.snupkg" '*.pdb' -d pdb
+          for pdb in $(find pdb -name '*.pdb'); do
+            grep -aq "raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/\*" "$pdb" || { echo "::error::$pdb has no source link to the commit"; exit 1; }
+            ! grep -aqE '/(home|Users)/runner/|[A-Z]:\\a\\' "$pdb" || { echo "::error::$pdb holds a build machine's path"; exit 1; }
+          done
+          rm -r pdb
+          { echo "| Package | Bytes |"; echo "|---|---:|"; for f in *; do echo "| $f | $(stat -c %s "$f") |"; done; } >> "$GITHUB_STEP_SUMMARY"
+
+      # An application restores the package from a feed, publishes, trims Fuju's scene rendering away and starts.
+      - name: Install Playwright and Chromium
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install playwright==1.65.3
+          "$RUNNER_TEMP/venv/bin/python" -m playwright install --with-deps chromium
+
+      - name: The package as an application consumes it
+        run: '"$RUNNER_TEMP/venv/bin/python" tools/verify/check_package.py --browser chromium'
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages
+          path: artifacts/package/release/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish to nuget.org
+    needs: [version, pack]
+    if: github.ref_type == 'tag' || inputs.publish
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: packages
+
+      - name: Check the nuget.org account is named
+        env:
+          NUGET_USER: ${{ inputs.nuget-user || vars.NUGET_USER }}
+        run: '[ -n "$NUGET_USER" ] || { echo "::error::Give the nuget-user input or set the repository variable NUGET_USER (the nuget.org profile name)"; exit 1; }'
+
+      - name: Log in to nuget.org
+        id: login
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        with:
+          user: ${{ inputs.nuget-user || vars.NUGET_USER }}
+
+      # dotnet nuget push sends the package's .snupkg beside it to the symbol server.
+      - name: Push
+        env:
+          NUGET_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: dotnet nuget push "packages/*.nupkg" --api-key "$NUGET_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate

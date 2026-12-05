@@ -1,0 +1,78 @@
+# Builds the package and the Showcase, runs the unit tests under the JIT and as a Native AOT executable, checks the
+# page's frame reader against frames the sink wrote, runs the browser checks (tools/verify) on the published Showcase in
+# Chromium, Firefox and WebKit, and consumes the package from a feed as an application does (check_package.py). Each
+# step is what a contributor runs; tools/verify/README.md describes the checks.
+name: Build and test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: 1
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  DOTNET_CLI_UI_LANGUAGE: en
+  PLAYWRIGHT_VERSION: 1.65.3
+
+jobs:
+  build:
+    name: Build, test and verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Install the .NET WebAssembly workload and the Native AOT toolchain
+        run: |
+          dotnet workload install wasm-tools
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends clang zlib1g-dev
+
+      - name: Build
+        run: dotnet build Tryanks.Fuju.Web.slnx
+
+      - name: Unit tests (JIT)
+        run: dotnet test --project tests/Tryanks.Fuju.Web.Tests/Tryanks.Fuju.Web.Tests.csproj
+
+      - name: The page's frame reader against the frames the tests wrote
+        run: node tools/verify/check_frame_reader.mjs
+
+      - name: Unit tests (Native AOT)
+        run: |
+          dotnet publish tests/Tryanks.Fuju.Web.Tests/Tryanks.Fuju.Web.Tests.csproj -c Release -r linux-x64
+          artifacts/publish/Tryanks.Fuju.Web.Tests/release_linux-x64/Tryanks.Fuju.Web.Tests
+
+      - name: Publish the Showcase
+        run: dotnet publish samples/Showcase/Showcase.csproj -c Release
+
+      - name: Install Playwright and its browsers
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/venv/bin/pip" install "playwright==$PLAYWRIGHT_VERSION"
+          "$RUNNER_TEMP/venv/bin/python" -m playwright install --with-deps chromium firefox webkit
+
+      - name: Browser checks
+        run: |
+          site=artifacts/publish/Showcase/release/wwwroot
+          for browser in chromium firefox webkit; do
+            for check in verify_all verify_text verify_textfields; do
+              echo "::group::$check in $browser"
+              python tools/verify/$check.py "$site" --browser "$browser"
+              echo "::endgroup::"
+            done
+          done
+
+      - name: The package as an application consumes it
+        run: python tools/verify/check_package.py --browser chromium
