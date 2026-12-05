@@ -288,9 +288,6 @@ def verify_focused_field_removal(app, other_tab_testid):
 PRIMARY = 'input[data-fuju-field][data-testid="tf-primary"]'
 SECOND = 'input[data-fuju-field][data-testid="tf-second"]'
 MIRROR = "() => document.querySelector('[data-fuju-testid=\"tf-mirror\"]').textContent"
-# The disabled second field has lost the page's focus to something else in the window (where the core moved its focus).
-SECOND_LOST_FOCUS = ("() => { const a = document.activeElement; return !!a && !!a.closest('.fuju-main-window') && "
-                     "a !== document.querySelector('input[data-fuju-field][data-testid=\"tf-second\"]'); }")
 WINDOW_HAS_FOCUS = "() => { const a = document.activeElement; return !!a && !!a.closest('.fuju-main-window') && !a.hasAttribute('data-fuju-field'); }"
 FOCUS_REPORTS = "() => document.querySelector('.fuju-main-window').__fujuFocusReports || 0"
 
@@ -438,8 +435,8 @@ def verify_composition(app):
     page.keyboard.type("x")
     wait_mirror(page, PRIMARY, "Programmatic 42x", "Mirror=[Programmatic 42x]")
 
-    # A field disabled while it composes: the core takes the focus and ends the composition; the field and the bound
-    # value agree, and stay so.
+    # A field disabled while it composes: the core takes the focus, which ends the composition and commits what was
+    # composed; the field and the bound value agree, and stay so.
     focus_field(page, SECOND)
     page.keyboard.press("End")
     second_before = field_value(page, SECOND)
@@ -447,7 +444,8 @@ def verify_composition(app):
     page.wait_for_function(f"() => document.querySelector({SECOND!r}).value.endsWith('かな')", timeout=5000)
     page.evaluate("() => document.querySelector('.fuju-a11y [data-testid=\"tf-toggle-second\"]').click()")
     page.wait_for_function(f"() => document.querySelector({SECOND!r}).disabled", timeout=5000)
-    page.wait_for_function(SECOND_LOST_FOCUS, timeout=5000)
+    # The core gives the focus back to the node focused before (the primary field).
+    page.wait_for_function(f"() => document.activeElement === document.querySelector({PRIMARY!r})", timeout=5000)
     page.evaluate(f"() => {{ document.querySelector({SECOND!r}).__testComposition = null; }}")
     page.wait_for_timeout(300)
     second_after = field_value(page, SECOND)
@@ -458,9 +456,9 @@ def verify_composition(app):
     page.keyboard.press("End")
     page.keyboard.type("y")
     wait_mirror(page, SECOND, second_after + "y", f"Second=[{second_after}y]")
-    disabled_outcome = "committed" if second_after == second_before + "かな" else "dropped" if second_after == second_before else repr(second_after)
+    assert second_after == second_before + "かな", f"What was composed was not committed: {second_before!r} -> {second_after!r}"
 
-    print(f"COMPOSITION_PASS disabled-while-composing={disabled_outcome} source={'CDP IME' if app.is_chromium else 'page events'} after-blur={after_blur!r}")
+    print(f"COMPOSITION_PASS source={'CDP IME' if app.is_chromium else 'page events'} after-blur={after_blur!r}")
 
 
 def read_selection(page):
@@ -502,16 +500,17 @@ def verify_purpose_selection(app):
 
 
 def verify_disabled_focused_field(app):
-    """A focused field that is disabled (through the accessibility mirror's button, which moves no DOM focus) gives up
-    the page's focus to what the core focuses next in the window, which reports no loss of focus; enabled again, it
-    takes the focus on a click."""
+    """A focused field that is disabled (through the accessibility mirror's button, which moves no DOM focus) gives the
+    focus back to what had it before, here the Read Selection button, so the window's hidden input has the page's
+    focus, and the window reports no loss of focus; enabled again, the field takes the focus on a click. Runs after
+    verify_purpose_selection, which clicks that button last."""
     page = app.page
     focus_field(page, SECOND)
     text = field_value(page, SECOND)
     reports_before = page.evaluate(FOCUS_REPORTS)
     page.evaluate("() => document.querySelector('.fuju-a11y [data-testid=\"tf-toggle-second\"]').click()")
     page.wait_for_function(f"() => document.querySelector({SECOND!r}).disabled", timeout=5000)
-    page.wait_for_function(SECOND_LOST_FOCUS, timeout=5000)
+    page.wait_for_function(WINDOW_HAS_FOCUS, timeout=5000)
     assert page.evaluate(FOCUS_REPORTS) == reports_before, "The window reported a focus change when its focused field was disabled"
     page.keyboard.type("x")
     page.wait_for_timeout(100)
@@ -563,12 +562,15 @@ def verify_window_blur_order(app):
 def verify_scrolled_text_area_keys(app):
     """The keys that move the caret in a text area inside a scrolled view are left to the text area, and the view stays
     where it is: arrows move the caret; Home, End, PageUp and PageDown move it too except on macOS, whose text areas
-    scroll themselves on those keys instead. The wheel then scrolls the view, so the check can see it move."""
+    scroll themselves on those keys instead (the text area has more lines than it shows, and its own scroll offset must
+    change). The wheel then scrolls the view, so the check can see it move."""
     page = app.page
     area = 'textarea[data-fuju-field][data-testid="tf-scrolled-area"]'
     focus_field(page, area)
-    page.keyboard.type("one\ntwo\nthree\nfour\nfive")
-    page.wait_for_function(f"() => document.querySelector({area!r}).value.endsWith('five')", timeout=5000)
+    page.keyboard.type("one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\ntwelve")
+    page.wait_for_function(f"() => document.querySelector({area!r}).value.endsWith('twelve')", timeout=5000)
+    assert page.evaluate(f"() => {{ const el = document.querySelector({area!r}); return el.scrollHeight > el.clientHeight + 40; }}"), \
+        "The text area does not overflow"
     page.wait_for_timeout(200)
     page.evaluate("""() => {
         window.__keyDefaults = [];
@@ -576,17 +578,20 @@ def verify_scrolled_text_area_keys(app):
     }""")
     top = lambda: page.evaluate(f"() => document.querySelector({area!r}).getBoundingClientRect().top")
     caret = lambda: page.evaluate(f"() => document.querySelector({area!r}).selectionStart")
+    own_scroll = lambda: page.evaluate(f"() => document.querySelector({area!r}).scrollTop")
     top_before = top()
     mac = sys.platform == "darwin"
     moves = []
     for key in ("ArrowUp", "ArrowLeft", "ArrowRight", "ArrowDown", "Home", "End", "PageUp", "PageDown"):
-        before = caret()
+        before, scrolled_before = caret(), own_scroll()
         page.keyboard.press(key)
         page.wait_for_timeout(120)
-        after = caret()
-        moves.append(f"{key}:{before}->{after}")
+        after, scrolled_after = caret(), own_scroll()
+        moves.append(f"{key}:{before}->{after}" + (f"(scrollTop {scrolled_before:.0f}->{scrolled_after:.0f})" if scrolled_after != scrolled_before else ""))
         if key.startswith("Arrow") or not mac:
             assert after != before, f"{key} did not move the caret ({before})"
+        else:
+            assert scrolled_after != scrolled_before, f"{key} did not scroll the text area ({scrolled_before})"
         assert abs(top() - top_before) < 0.5, f"{key} scrolled the view: {top_before} -> {top()}"
     prevented = [k for k, p in page.evaluate("() => window.__keyDefaults") if p]
     assert not prevented, f"Keys the text area did not get: {prevented}"
