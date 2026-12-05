@@ -937,6 +937,9 @@ public sealed class WebPlatform : IPlatform, IPlatformUriLauncher, IPlatformSett
                 case 2:
                     field.DeliverFocusChanged(arg0 != 0);
                     break;
+                case 3:
+                    field.DeliverCompositionChanged(arg0 != 0);
+                    break;
             }
         }
         catch (Exception e)

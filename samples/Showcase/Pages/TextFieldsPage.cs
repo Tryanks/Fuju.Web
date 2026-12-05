@@ -6,11 +6,20 @@ namespace Showcase;
 
 public sealed partial class TextFieldsPage : Component
 {
+    // Kept in the page's storage under the application's id; the browser checks read it back after a reload.
+    private static readonly Setting<string> SavedNote = AppSettings.String("note", "");
+
+    private TextEditorNode? _primary;
+    private TextEditorNode? _second;
+
     [State] public partial string PrimaryText { get; set; } = "";
     [State] public partial string SecondText { get; set; } = "";
     [State] public partial string PasswordText { get; set; } = "";
     [State] public partial string MultilineText { get; set; } = "";
+    [State] public partial string ScrolledText { get; set; } = "";
     [State] public partial int UserEditCount { get; set; }
+    [State] public partial string PrimarySelection { get; set; } = "";
+    [State] public partial int SelectionReads { get; set; }
 
     protected override Node Build() =>
         Column(
@@ -18,12 +27,12 @@ public sealed partial class TextFieldsPage : Component
                 "Native Browser Text Inputs",
                 Column(
                     Row(
-                        TextField(() => PrimaryText, v =>
+                        _primary = TextField(() => PrimaryText, v =>
                         {
                             PrimaryText = v;
                             UserEditCount++;
                         }).Header("Primary Input").AccessibleName("Primary Input").Placeholder("Type here").Width(220).TestId("tf-primary"),
-                        TextField(() => SecondText, v => SecondText = v)
+                        _second = TextField(() => SecondText, v => SecondText = v)
                             .Header("Second Input").AccessibleName("Second Input").Placeholder("Tab target").Width(180).TestId("tf-second"),
                         PasswordBox(() => PasswordText, v => PasswordText = v)
                             .Header("Password").AccessibleName("Password").Placeholder("Enter secret").Width(200).TestId("tf-password"),
@@ -33,11 +42,44 @@ public sealed partial class TextFieldsPage : Component
                     Row(
                         Button("Set Programmatic", () => PrimaryText = "Programmatic 42").TestId("tf-set-btn"),
                         Button("Clear Text", () => PrimaryText = "").TestId("tf-clear-btn"),
-                        Text(() => $"Mirror=[{PrimaryText}]; Edits={UserEditCount}; Second=[{SecondText}]; Multi=[{MultilineText.Replace("\n", "\\n")}]")
-                            .TextStyle(FluentTextStyles.Body)
-                            .TestId("tf-mirror")
-                    ).Gap(12).AlignItems(Align.Center)
+                        Button("Toggle Second", ToggleSecond).TestId("tf-toggle-second"),
+                        Button("Read Selection", ReadSelection).TestId("tf-read-selection"),
+                        Button("Save Note", () => SavedNote.Value = PrimaryText).TestId("tf-save-note"),
+                        Text(() => $"Selection={PrimarySelection}; Reads={SelectionReads}; Saved=[{SavedNote.Value}]")
+                            .TextStyle(FluentTextStyles.Caption)
+                            .TestId("tf-state")
+                    ).Gap(12).AlignItems(Align.Center),
+                    Text(() => $"Mirror=[{PrimaryText}]; Edits={UserEditCount}; Second=[{SecondText}]; Multi=[{MultilineText.Replace("\n", "\\n")}]")
+                        .TextStyle(FluentTextStyles.Body)
+                        .TestId("tf-mirror")
                 ).Gap(14),
-                "textfields-card")
-        ).AlignItems(Align.Stretch);
+                "textfields-card"),
+            ShowcaseShell.Card(
+                "A Text Area in a Scrolled Page",
+                ScrollView(
+                    Column(
+                        Text("The page scrolls; the keys that move the caret stay in the text area.").Height(80),
+                        TextArea(() => ScrolledText, v => ScrolledText = v)
+                            .AccessibleName("Scrolled Notes").Width(300).Height(80).TestId("tf-scrolled-area"),
+                        Stack().Height(320)
+                    ).Gap(8))
+                    .Height(150)
+                    .TestId("tf-scroller"),
+                "textfields-scroll-card")
+        ).Gap(14).AlignItems(Align.Stretch);
+
+    private void ToggleSecond()
+    {
+        if (_second is { } second)
+            second.IsEnabled = !second.IsEnabled;
+    }
+
+    private void ReadSelection()
+    {
+        if (_primary is { } primary)
+        {
+            PrimarySelection = $"{primary.Selection.Anchor},{primary.Selection.Caret}";
+            SelectionReads++;
+        }
+    }
 }

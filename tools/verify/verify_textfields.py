@@ -1,18 +1,29 @@
-"""The Text Fields tab's native fields: editing, focus, password reveal and accessibility (see README.md)."""
+"""The Text Fields tab's native fields: editing, focus, composition, selection, keys, settings and accessibility (see
+README.md)."""
 
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from checks import click_center, verify_focused_field_removal, verify_text_fields_tab
+from checks import (click_center, verify_composition, verify_disabled_focused_field, verify_focused_field_removal,
+                    verify_purpose_selection, verify_scrolled_text_area_keys, verify_settings, verify_text_fields_tab,
+                    verify_window_blur_order)
 from harness import argument_parser, open_app
+
+SETTINGS_PREFIX = "dev.tryanks.fuju.web.showcase"  # The Showcase's FujuBundleIdentifier.
 
 
 def main():
     args = argument_parser().parse_args()
-    with open_app(args.site_dir, args.browser) as app:
+    with open_app(args.site_dir, args.browser, debug={"exposeApi": True}) as app:
         click_center(app.page, '[data-fuju-testid="tab-textfields"]')
         verify_text_fields_tab(app)
+        verify_composition(app)
+        verify_purpose_selection(app)
+        verify_disabled_focused_field(app)
+        verify_window_blur_order(app)
+        verify_scrolled_text_area_keys(app)
+        verify_settings(app, SETTINGS_PREFIX)
         verify_focused_field_removal(app, "tab-typography")
         app.assert_clean()
         print(f"TEXT_FIELDS_PASS browser={args.browser}")

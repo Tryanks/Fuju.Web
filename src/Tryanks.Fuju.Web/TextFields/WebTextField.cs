@@ -112,6 +112,10 @@ internal sealed unsafe class WebTextField : IPlatformNativeTextField
         Browser.fuju_domweb_textfield_set_selection(Id, anchor, caret);
     }
 
+    /// <summary>
+    /// Gives the element the page's focus, or hands it to the window. Focusing a field that has the focus does nothing
+    /// (the core asks again when its window is activated).
+    /// </summary>
     public void SetFocused(bool focused)
     {
         if (_disposed || _platform.IsDisconnected)
@@ -185,6 +189,12 @@ internal sealed unsafe class WebTextField : IPlatformNativeTextField
     {
         if (!_disposed)
             _client.OnFocusChanged(focused);
+    }
+
+    internal void DeliverCompositionChanged(bool composing)
+    {
+        if (!_disposed)
+            _client.OnCompositionChanged(composing);
     }
 
     public void Dispose()

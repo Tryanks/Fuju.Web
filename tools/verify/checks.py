@@ -1,5 +1,7 @@
 """Checks shared by the verification scripts."""
 
+import sys
+
 
 def get_box(page, selector):
     loc = page.locator(selector).first
@@ -281,3 +283,276 @@ def verify_focused_field_removal(app, other_tab_testid):
     )
     reports_after = page.evaluate(reports)
     assert reports_after == reports_before, f"The window reported {reports_after - reports_before} focus changes when a focused field went away"
+
+
+PRIMARY = 'input[data-fuju-field][data-testid="tf-primary"]'
+SECOND = 'input[data-fuju-field][data-testid="tf-second"]'
+MIRROR = "() => document.querySelector('[data-fuju-testid=\"tf-mirror\"]').textContent"
+WINDOW_HAS_FOCUS = "() => { const a = document.activeElement; return !!a && !!a.closest('.fuju-main-window') && !a.hasAttribute('data-fuju-field'); }"
+FOCUS_REPORTS = "() => document.querySelector('.fuju-main-window').__fujuFocusReports || 0"
+
+
+def field_value(page, selector):
+    return page.evaluate(f"() => document.querySelector({selector!r}).value")
+
+
+def mirror(page):
+    return page.evaluate(MIRROR)
+
+
+def focus_field(page, selector):
+    click_center(page, selector)
+    page.wait_for_function(f"() => document.activeElement === document.querySelector({selector!r})", timeout=5000)
+
+
+def clear_primary(page):
+    click_center(page, '[data-fuju-testid="tf-clear-btn"]')
+    wait_mirror(page, PRIMARY, "", "Mirror=[]")
+
+
+def compose(app, steps, commit):
+    """A composition of ``steps`` (the composed text as it grows) committed as ``commit``, or left open when ``commit``
+    is None: in Chromium the browser's own IME path through the DevTools Protocol, elsewhere the events a browser sends
+    for one, dispatched by the page."""
+    page = app.page
+    if app.is_chromium:
+        cdp = app.cdp()
+        for text in steps:
+            cdp.send("Input.imeSetComposition", {"text": text, "selectionStart": len(text), "selectionEnd": len(text)})
+        if commit is not None:
+            cdp.send("Input.insertText", {"text": commit})
+        return
+    page.evaluate("""([steps, commit]) => {
+        const el = document.activeElement;
+        if (!el.__testComposition) {
+            el.__testComposition = { start: el.selectionStart, composed: '' };
+            el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }));
+        }
+        const c = el.__testComposition;
+        const put = (text) => {
+            el.setRangeText(text, c.start, c.start + c.composed.length, 'end');
+            c.composed = text;
+            el.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true, inputType: 'insertCompositionText', data: text }));
+        };
+        for (const text of steps) {
+            el.dispatchEvent(new CompositionEvent('compositionupdate', { bubbles: true, data: text }));
+            put(text);
+        }
+        if (commit !== null) {
+            put(commit);
+            el.__testComposition = null;
+            el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: commit }));
+        }
+    }""", [steps, commit])
+
+
+def verify_composition(app):
+    """Text composed with an input method stays out of the bound value until it is committed, each commit is one edit
+    and one undo step (Chromium, whose IME path the DevTools Protocol drives), Tab and Escape act as usual after it, and
+    a composition cut short by the field's loss of focus ends: the bound value is the field's text and the next key
+    edits it at once."""
+    page = app.page
+    clear_primary(page)
+    focus_field(page, PRIMARY)
+    page.keyboard.type("ab")
+    wait_mirror(page, PRIMARY, "ab", "Mirror=[ab]")
+    edits = lambda: int(mirror(page).split("Edits=")[1].split(";")[0])
+    edits_before = edits()
+
+    compose(app, ["に", "にほ"], None)
+    page.wait_for_function(f"() => document.querySelector({PRIMARY!r}).value === 'abにほ'", timeout=5000)
+    page.wait_for_timeout(150)
+    assert "Mirror=[ab];" in mirror(page), f"The composed text reached the bound value: {mirror(page)}"
+    compose(app, [], "日本")
+    wait_mirror(page, PRIMARY, "ab日本", "Mirror=[ab日本]")
+    compose(app, ["ご"], "語")
+    wait_mirror(page, PRIMARY, "ab日本語", "Mirror=[ab日本語]")
+    page.wait_for_timeout(100)
+    assert edits() == edits_before + 2, f"Two commits made {edits() - edits_before} edits"
+    if app.is_chromium:
+        page.keyboard.press("ControlOrMeta+z")
+        wait_mirror(page, PRIMARY, "ab日本", "Mirror=[ab日本]")
+        page.keyboard.press("ControlOrMeta+z")
+        wait_mirror(page, PRIMARY, "ab", "Mirror=[ab]")
+        page.keyboard.press("ControlOrMeta+Shift+z")
+        wait_mirror(page, PRIMARY, "ab日本", "Mirror=[ab日本]")
+        page.keyboard.press("End")
+
+    # Escape leaves the text and the focus as they are; Tab moves on to the next field.
+    text = field_value(page, PRIMARY)
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(150)
+    assert page.evaluate(f"() => document.activeElement === document.querySelector({PRIMARY!r})"), "Escape after a composition moved the focus"
+    assert field_value(page, PRIMARY) == text and f"Mirror=[{text}]" in mirror(page), f"Escape changed the text: {mirror(page)}"
+    page.keyboard.press("Tab")
+    page.wait_for_function(f"() => document.activeElement === document.querySelector({SECOND!r})", timeout=5000)
+
+    # A composition the loss of focus cuts short.
+    focus_field(page, PRIMARY)
+    page.keyboard.press("End")
+    compose(app, ["か", "かな"], None)
+    page.wait_for_function(f"() => document.querySelector({PRIMARY!r}).value.endsWith('かな')", timeout=5000)
+    click_center(page, '[data-fuju-testid="tf-read-selection"]')
+    page.wait_for_function(WINDOW_HAS_FOCUS, timeout=5000)
+    # Elsewhere no compositionend follows (the page's events have no browser behind them): the field's blur ends it.
+    if not app.is_chromium:
+        page.evaluate(f"() => {{ document.querySelector({PRIMARY!r}).__testComposition = null; }}")
+    after_blur = field_value(page, PRIMARY)
+    wait_mirror(page, PRIMARY, after_blur, f"Mirror=[{after_blur}]")
+    focus_field(page, PRIMARY)
+    page.keyboard.press("End")
+    page.keyboard.type("z")
+    wait_mirror(page, PRIMARY, after_blur + "z", f"Mirror=[{after_blur}z]")
+    print(f"COMPOSITION_PASS source={'CDP IME' if app.is_chromium else 'page events'} after-blur={after_blur!r}")
+
+
+def read_selection(page):
+    """Fuju's selection of the primary field, as the Showcase reads it: "anchor,caret"."""
+    state = "() => document.querySelector('[data-fuju-testid=\"tf-state\"]').textContent"
+    reads = int(page.evaluate(state).split("Reads=")[1].split(";")[0])
+    click_center(page, '[data-fuju-testid="tf-read-selection"]')
+    page.wait_for_function(f"() => ({state})().includes('Reads={reads + 1};')", timeout=5000)
+    state = page.evaluate(state)
+    return state.split("Selection=")[1].split(";")[0]
+
+
+def verify_purpose_selection(app):
+    """An email or number field (Fuju has no API to ask for one yet, so the page's library sets the purpose) stays an
+    input of type text with the keyboard of its purpose, so the browser keeps its selection API: a selection made with
+    the keyboard reaches Fuju. Needs ``exposeApi``."""
+    page = app.page
+    for purpose, mode, text, keys, expected in ((5, "email", "a@b.c", ["End", "Shift+ArrowLeft", "Shift+ArrowLeft"], "5,3"),
+                                                (3, "decimal", "12345", ["ArrowLeft"] * 3 + ["Shift+ArrowLeft"] * 2, "2,0")):
+        clear_primary(page)
+        attrs = page.evaluate(f"""(purpose) => {{
+            const el = document.querySelector({PRIMARY!r});
+            FujuDomWebDebug.api.applyFieldPurpose(el, purpose);
+            return {{ type: el.type, inputmode: el.getAttribute('inputmode') }};
+        }}""", purpose)
+        assert attrs == {"type": "text", "inputmode": mode}, f"Purpose {purpose}: {attrs}"
+        focus_field(page, PRIMARY)
+        page.keyboard.type(text)
+        wait_mirror(page, PRIMARY, text, f"Mirror=[{text}]")
+        for key in keys:
+            page.keyboard.press(key)
+        page.wait_for_timeout(100)
+        dom = page.evaluate(f"() => {{ const el = document.querySelector({PRIMARY!r}); return [el.selectionStart, el.selectionEnd, el.selectionDirection]; }}")
+        selection = read_selection(page)
+        print(f"  {mode}: the field's selection {dom}, Fuju's {selection}")
+        assert selection == expected, f"{mode}: Fuju's selection is {selection}, the field's {expected}"
+        print(f"PURPOSE_SELECTION {mode}: {selection}")
+    page.evaluate(f"() => FujuDomWebDebug.api.applyFieldPurpose(document.querySelector({PRIMARY!r}), 0)")
+
+
+def verify_disabled_focused_field(app):
+    """A focused field that is disabled (through the accessibility mirror's button, which moves no DOM focus) hands the
+    focus to the window, which reports no loss of focus; enabled again, it takes the focus on a click."""
+    page = app.page
+    focus_field(page, SECOND)
+    text = field_value(page, SECOND)
+    reports_before = page.evaluate(FOCUS_REPORTS)
+    page.evaluate("() => document.querySelector('.fuju-a11y [data-testid=\"tf-toggle-second\"]').click()")
+    page.wait_for_function(f"() => document.querySelector({SECOND!r}).disabled", timeout=5000)
+    page.wait_for_function(WINDOW_HAS_FOCUS, timeout=5000)
+    assert page.evaluate(FOCUS_REPORTS) == reports_before, "The window reported a focus change when its focused field was disabled"
+    page.keyboard.type("x")
+    page.wait_for_timeout(100)
+    assert field_value(page, SECOND) == text, "A disabled field took a key"
+    page.evaluate("() => document.querySelector('.fuju-a11y [data-testid=\"tf-toggle-second\"]').click()")
+    page.wait_for_function(f"() => !document.querySelector({SECOND!r}).disabled", timeout=5000)
+    focus_field(page, SECOND)
+    page.keyboard.press("End")
+    page.keyboard.type("y")
+    wait_mirror(page, SECOND, text + "y", f"Second=[{text}y]")
+
+
+def verify_window_blur_order(app):
+    """When the page loses focus while a field has it, the window's loss of focus reaches Fuju before the field's, and
+    the field takes keys again when the page gets the focus back. Needs ``exposeApi``; the page's focus is simulated
+    (document.hasFocus and the window's blur and focus events), since a headless browser always has it."""
+    page = app.page
+    focus_field(page, PRIMARY)
+    page.evaluate("""() => {
+        const api = FujuDomWebDebug.api;
+        window.__focusLog = [];
+        const call = window.__realCall = api.call;
+        api.call = function (fn, ...args) {
+            if (fn === api.FOCUS) window.__focusLog.push('window:' + args[1]);
+            else if (fn === api.TEXT_FIELD && args[1] === 2) window.__focusLog.push('field:' + args[2]);
+            return call.call(this, fn, ...args);
+        };
+        window.__realHasFocus = document.hasFocus;
+        document.hasFocus = () => false;
+        document.activeElement.blur();
+        window.dispatchEvent(new Event('blur'));
+    }""")
+    page.wait_for_function("() => window.__focusLog.length >= 2", timeout=5000)
+    log = page.evaluate("() => { FujuDomWebDebug.api.call = window.__realCall; return window.__focusLog; }")
+    # The browser gives the focus back to the field when the page has it again.
+    page.evaluate(f"""() => {{
+        document.hasFocus = window.__realHasFocus;
+        document.querySelector({PRIMARY!r}).focus();
+        window.dispatchEvent(new Event('focus'));
+    }}""")
+    text = field_value(page, PRIMARY)
+    page.keyboard.press("End")
+    page.keyboard.type("q")
+    wait_mirror(page, PRIMARY, text + "q", f"Mirror=[{text}q]")
+    print("WINDOW_BLUR_ORDER:", log)
+    assert log[:2] == ["window:0", "field:0"], f"The window's loss of focus did not come first: {log}"
+
+
+def verify_scrolled_text_area_keys(app):
+    """The keys that move the caret in a text area inside a scrolled view are left to the text area, and the view stays
+    where it is: arrows move the caret; Home, End, PageUp and PageDown move it too except on macOS, whose text areas
+    scroll themselves on those keys instead. The wheel then scrolls the view, so the check can see it move."""
+    page = app.page
+    area = 'textarea[data-fuju-field][data-testid="tf-scrolled-area"]'
+    focus_field(page, area)
+    page.keyboard.type("one\ntwo\nthree\nfour\nfive")
+    page.wait_for_function(f"() => document.querySelector({area!r}).value.endsWith('five')", timeout=5000)
+    page.wait_for_timeout(200)
+    page.evaluate("""() => {
+        window.__keyDefaults = [];
+        document.addEventListener('keydown', (e) => setTimeout(() => window.__keyDefaults.push([e.key, e.defaultPrevented]), 0), true);
+    }""")
+    top = lambda: page.evaluate(f"() => document.querySelector({area!r}).getBoundingClientRect().top")
+    caret = lambda: page.evaluate(f"() => document.querySelector({area!r}).selectionStart")
+    top_before = top()
+    mac = sys.platform == "darwin"
+    moves = []
+    for key in ("ArrowUp", "ArrowLeft", "ArrowRight", "ArrowDown", "Home", "End", "PageUp", "PageDown"):
+        before = caret()
+        page.keyboard.press(key)
+        page.wait_for_timeout(120)
+        after = caret()
+        moves.append(f"{key}:{before}->{after}")
+        if key.startswith("Arrow") or not mac:
+            assert after != before, f"{key} did not move the caret ({before})"
+        assert abs(top() - top_before) < 0.5, f"{key} scrolled the view: {top_before} -> {top()}"
+    prevented = [k for k, p in page.evaluate("() => window.__keyDefaults") if p]
+    assert not prevented, f"Keys the text area did not get: {prevented}"
+    box = get_box(page, '[data-fuju-testid="tf-scroller"]')
+    page.mouse.move(box["x"] + 20, box["y"] + 10)
+    page.mouse.wheel(0, 120)
+    page.wait_for_function(f"() => Math.abs(document.querySelector({area!r}).getBoundingClientRect().top - {top_before}) > 1", timeout=5000)
+    print("SCROLLED_AREA_KEYS:", " ".join(moves))
+
+
+def verify_settings(app, settings_prefix):
+    """A setting is written to the page's storage under the application's id and read back after a reload."""
+    page = app.page
+    clear_primary(page)
+    focus_field(page, PRIMARY)
+    page.keyboard.type("note-7")
+    wait_mirror(page, PRIMARY, "note-7", "Mirror=[note-7]")
+    click_center(page, '[data-fuju-testid="tf-save-note"]')
+    page.wait_for_function("() => document.querySelector('[data-fuju-testid=\"tf-state\"]').textContent.includes('Saved=[note-7]')", timeout=5000)
+    stored = page.evaluate("() => Object.fromEntries(Object.keys(localStorage).map(k => [k, localStorage.getItem(k)]))")
+    key = settings_prefix + ".settings.note"
+    assert stored.get(key) is not None and "note-7" in stored[key], f"{key} not written: {stored}"
+    page.reload(wait_until="domcontentloaded")
+    app.wait_started()
+    click_center(page, '[data-fuju-testid="tab-textfields"]')
+    page.wait_for_function("() => document.querySelector('[data-fuju-testid=\"tf-state\"]')?.textContent.includes('Saved=[note-7]')", timeout=10000)
+    print(f"SETTINGS_PASS {key}={stored[key]!r} read back after a reload")

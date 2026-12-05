@@ -581,8 +581,9 @@ addToLibrary({
     },
 
     sendText(w, kind, text, start, length) {
-      if (!FujuDomWeb.writeStrings(text)) return;
-      FujuDomWeb.deliver(() => FujuDomWeb.call(FujuDomWeb.TEXT, w.id, kind, text.length, start, length));
+      FujuDomWeb.deliver(() => {
+        if (FujuDomWeb.writeStrings(text)) FujuDomWeb.call(FujuDomWeb.TEXT, w.id, kind, text.length, start, length);
+      });
     },
 
     reportComposition(w, input) {
@@ -687,13 +688,13 @@ addToLibrary({
     },
 
     key(w, e, up) {
-      if (!FujuDomWeb.writeStrings(e.code || '', e.key || '')) return false;
       FujuDomWeb.keyDispatching = true;
       FujuDomWeb.keyKeepsDefault = false;
       let handled = 0;
       try {
-        handled = FujuDomWeb.deliver(() => FujuDomWeb.call(FujuDomWeb.KEY, w.id, up, (e.code || '').length, (e.key || '').length,
-          FujuDomWeb.modifiers(e), e.repeat ? 1 : 0)) || 0;
+        handled = FujuDomWeb.deliver(() => FujuDomWeb.writeStrings(e.code || '', e.key || '')
+          ? FujuDomWeb.call(FujuDomWeb.KEY, w.id, up, (e.code || '').length, (e.key || '').length, FujuDomWeb.modifiers(e), e.repeat ? 1 : 0)
+          : 0) || 0;
       } finally {
         FujuDomWeb.keyDispatching = false;
       }
@@ -711,8 +712,10 @@ addToLibrary({
     },
 
     clipboardResult(request, status, text) {
-      if (status === 1 && !FujuDomWeb.writeStrings(text)) status = 0;
-      FujuDomWeb.deliver(() => FujuDomWeb.call(FujuDomWeb.CLIPBOARD, request, status, status === 1 ? text.length : 0));
+      FujuDomWeb.deliver(() => {
+        const ok = status === 1 && FujuDomWeb.writeStrings(text);
+        FujuDomWeb.call(FujuDomWeb.CLIPBOARD, request, ok ? 1 : status === 1 ? 0 : status, ok ? text.length : 0);
+      });
     },
 
     copyCommand(value, html) {
@@ -856,8 +859,9 @@ addToLibrary({
       if (node.setsValue && (tag === 'input' || tag === 'textarea')) {
         el.addEventListener('input', () => {
           const val = el.value || '';
-          if (FujuDomWeb.writeStrings(val))
-            FujuDomWeb.deliver(() => FujuDomWeb.call(FujuDomWeb.ACCESSIBILITY, windowId, el.__fujuLo, el.__fujuHi, 2, val.length));
+          FujuDomWeb.deliver(() => {
+            if (FujuDomWeb.writeStrings(val)) FujuDomWeb.call(FujuDomWeb.ACCESSIBILITY, windowId, el.__fujuLo, el.__fujuHi, 2, val.length);
+          });
         });
       }
 
@@ -1049,15 +1053,16 @@ addToLibrary({
         }
         FujuDomWeb.reportFieldSelection(f);
       });
-      on('compositionstart', () => { f.composing = true; });
-      on('input', (e) => {
-        if (f.composing || e.isComposing) return;
+      // A composition is reported as it starts, as each change of the composed text, and as it ends; the core keeps
+      // it out of the bound value and the undo history until then.
+      on('compositionstart', () => {
+        if (f.disposed || f.composing) return;
         FujuDomWeb.reportFieldDiff(f);
+        f.composing = true;
+        FujuDomWeb.deliver(() => FujuDomWeb.call(FujuDomWeb.TEXT_FIELD, f.id, 3, 1, 0, 0));
       });
-      on('compositionend', () => {
-        f.composing = false;
-        FujuDomWeb.reportFieldDiff(f);
-      });
+      on('input', () => FujuDomWeb.reportFieldDiff(f));
+      on('compositionend', () => FujuDomWeb.endFieldComposition(f));
       on('select', () => FujuDomWeb.reportFieldSelection(f));
       on('mouseup', () => FujuDomWeb.reportFieldSelection(f));
       on('focus', () => {
@@ -1071,6 +1076,11 @@ addToLibrary({
       });
       on('blur', () => {
         if (FujuDomWeb.applyingFrame || f.disposed) return;
+        // A composition the blur cut short ends here if the browser did not end it first.
+        FujuDomWeb.endFieldComposition(f);
+        // The window's loss of focus comes first: the core then keeps the field focused for when the window is back.
+        const owner = FujuDomWeb.windows.get(f.rootWindowId);
+        if (owner && !owner.closed && !document.hasFocus()) FujuDomWeb.setFocus(owner, false);
         if (!f.suppressFocus) {
           f.focused = false;
           FujuDomWeb.deliver(() => FujuDomWeb.call(FujuDomWeb.TEXT_FIELD, f.id, 2, 0, 0, 0));
@@ -1081,6 +1091,14 @@ addToLibrary({
         });
       });
       return el;
+    },
+
+    // Reports what the field holds at the end of its composition, then the end itself.
+    endFieldComposition(f) {
+      if (f.disposed || !f.composing) return;
+      FujuDomWeb.reportFieldDiff(f);
+      f.composing = false;
+      FujuDomWeb.deliver(() => FujuDomWeb.call(FujuDomWeb.TEXT_FIELD, f.id, 3, 0, 0, 0));
     },
 
     reportFieldDiff(f) {
@@ -1101,11 +1119,13 @@ addToLibrary({
         const [anchor, caret] = FujuDomWeb.getFieldSelection(el);
         f.selStart = anchor;
         f.selEnd = caret;
-        if (FujuDomWeb.writeStrings(inserted)) {
-          FujuDomWeb.deliver(() => FujuDomWeb.call(FujuDomWeb.TEXT_FIELD, f.id, 0, prefix, removedLen, inserted.length));
-        }
+        // The text is written to the scratch buffer when the call is made: a call queued behind another must not find
+        // it overwritten.
+        FujuDomWeb.deliver(() => {
+          if (FujuDomWeb.writeStrings(inserted)) FujuDomWeb.call(FujuDomWeb.TEXT_FIELD, f.id, 0, prefix, removedLen, inserted.length);
+        });
         const expectedCaret = prefix + inserted.length;
-        if (anchor !== expectedCaret || caret !== expectedCaret) {
+        if (!f.composing && (anchor !== expectedCaret || caret !== expectedCaret)) {
           FujuDomWeb.deliver(() => FujuDomWeb.call(FujuDomWeb.TEXT_FIELD, f.id, 1, anchor, caret, 0));
         }
       } else {
@@ -1148,6 +1168,21 @@ addToLibrary({
           el.setSelectionRange(start, end, dir);
         }
       } catch (_) { }
+    },
+
+    // The input type and keyboard of a field's purpose (TextInputPurpose). Only types that keep the selection API
+    // (setSelectionRange, selectionStart) are used: an email or number field has none, so those stay text fields and
+    // ask for their keyboard with inputmode.
+    applyFieldPurpose(el, purpose) {
+      if (el.tagName === 'INPUT') {
+        const targetType = purpose === 2 ? 'password'
+          : purpose === 4 ? 'tel'
+          : purpose === 6 ? 'url'
+          : purpose === 7 ? 'search'
+          : 'text';
+        if (el.type !== targetType) el.type = targetType;
+      }
+      el.setAttribute('inputmode', FujuDomWeb.INPUT_MODES[purpose] || 'text');
     },
 
     radiiCss(tl, tr, br, bl) {
@@ -2218,6 +2253,7 @@ addToLibrary({
     if (debug && debug.contentHint === 'verify') flags |= 4;
     if (debug && debug.contentHint === 'ignore') flags |= 8;
     if (debug && debug.frameLog) FujuDomWeb.frameLog = debug.frameLog;
+    if (debug && debug.exposeApi) debug.api = FujuDomWeb;
     return flags;
   },
 
@@ -2508,20 +2544,11 @@ addToLibrary({
     }
 
     const el = f.el;
-    if (!isMultiline) {
-      // Types whose fields keep the selection API (setSelectionRange, selectionStart): an email or number field has
-      // none, so those stay text fields and ask for their keyboard with inputmode.
-      const targetType = purpose === 2 ? 'password'
-        : purpose === 4 ? 'tel'
-        : purpose === 6 ? 'url'
-        : purpose === 7 ? 'search'
-        : 'text';
-      if (el.type !== targetType) el.type = targetType;
-    } else {
+    FujuDomWeb.applyFieldPurpose(el, purpose);
+    if (isMultiline) {
       el.wrap = wrapsLines ? 'soft' : 'off';
       FujuDomWeb.setStyle(el, 'whiteSpace', wrapsLines ? 'pre-wrap' : 'pre');
     }
-    el.setAttribute('inputmode', FujuDomWeb.INPUT_MODES[purpose] || 'text');
     el.readOnly = isReadOnly;
     if (!isEnabled) FujuDomWeb.handFocusToWindow(f);
     el.disabled = !isEnabled;
@@ -2560,6 +2587,12 @@ addToLibrary({
       f.suppressSelection = true;
       f.el.value = text;
       f.suppressSelection = false;
+    }
+    // Text set by the core ends a composition: setting the value cancels the browser's, and the core is told it ended
+    // (after this call returns), with nothing left to commit.
+    if (f.composing) {
+      f.composing = false;
+      FujuDomWeb.deliver(() => FujuDomWeb.call(FujuDomWeb.TEXT_FIELD, f.id, 3, 0, 0, 0));
     }
   }),
 

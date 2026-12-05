@@ -8,6 +8,7 @@ run elsewhere.
 import argparse
 import functools
 import http.server
+import json
 import mimetypes
 import os
 import socketserver
@@ -71,7 +72,10 @@ class App:
 
 
 @contextmanager
-def open_app(site_dir, browser_name="chromium", viewport=(960, 680)):
+def open_app(site_dir, browser_name="chromium", viewport=(960, 680), debug=None):
+    """Opens the site and waits for its first frame. ``debug`` becomes the page's ``FujuDomWebDebug`` before the
+    application starts: ``contentHint`` ('verify' or 'ignore'), ``frameLog`` (true: an array of each frame's numbers)
+    and ``exposeApi`` (true: ``FujuDomWebDebug.api`` is the page's library)."""
     handler = functools.partial(_QuietHandler, directory=site_dir)
     with socketserver.TCPServer(("127.0.0.1", 0), handler) as httpd:
         port = httpd.server_address[1]
@@ -87,6 +91,11 @@ def open_app(site_dir, browser_name="chromium", viewport=(960, 680)):
                 try:
                     page = browser.new_page(viewport={"width": viewport[0], "height": viewport[1]})
                     app = App(page, browser_name)
+                    if debug:
+                        page.add_init_script(
+                            "window.FujuDomWebDebug = Object.assign({}, %s, { frameLog: %s ? [] : null });"
+                            % (json.dumps({k: v for k, v in debug.items() if k != "frameLog"}),
+                               "true" if debug.get("frameLog") else "false"))
                     page.add_init_script("""
                         window.__fujuFirstFrameSeen = false;
                         window.__fujuErrorSeen = null;
@@ -96,6 +105,9 @@ def open_app(site_dir, browser_name="chromium", viewport=(960, 680)):
                         window.addEventListener('fuju:exit', (e) => { window.__fujuExitSeen = e.detail; });
                     """)
                     page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="domcontentloaded", timeout=60000)
+                    app.wait_started = lambda: page.wait_for_function(
+                        "() => Boolean(window.__fujuFirstFrameSeen) && Boolean(document.querySelector('.fuju-surface span.fuju-text'))",
+                        timeout=25000)
                     try:
                         page.wait_for_function(
                             "() => Boolean(window.__fujuFirstFrameSeen) || Boolean(document.querySelector('[data-fuju-failed]')) || Boolean(document.querySelector('[data-fuju-exited]'))",
