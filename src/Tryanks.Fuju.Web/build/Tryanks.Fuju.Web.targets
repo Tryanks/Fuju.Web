@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <_FujuDomWebTargetsImported>true</_FujuDomWebTargetsImported>
-    <_FujuDomWebApplies Condition="'$(RuntimeIdentifier)' == 'browser-wasm' or '$(UsingMicrosoftNETSdkWebAssembly)' == 'true' or '$(FujuPlatform)' == 'browser'">true</_FujuDomWebApplies>
+    <_FujuDomWebApplies Condition="('$(FujuPlatformPackagePlatform)' == '' or '$(FujuPlatformPackagePlatform)' == 'browser') and ('$(RuntimeIdentifier)' == 'browser-wasm' or '$(UsingMicrosoftNETSdkWebAssembly)' == 'true' or '$(FujuPlatform)' == 'browser')">true</_FujuDomWebApplies>
     <_FujuDomWebRoot>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..'))</_FujuDomWebRoot>
     <_FujuDomWebIntermediateDir>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(BaseIntermediateOutputPath)', '$(Configuration)', 'fuju-domweb'))</_FujuDomWebIntermediateDir>
     <_FujuDomWebGeneratedHtml>$(_FujuDomWebIntermediateDir)index.html</_FujuDomWebGeneratedHtml>

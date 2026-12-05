@@ -8,8 +8,8 @@ through `IPaintSink`, and hosts text inputs as real `<input>` and `<textarea>` e
 ## Usage in an application
 
 Because `<RuntimeIdentifier>browser-wasm</RuntimeIdentifier>` selects the WebAssembly SDK during MSBuild evaluation,
-import `Fuju.Sdk` explicitly around it, and select `Tryanks.Fuju.Web` with `FujuPlatformPackage` for the browser only,
-so that the application's other targets keep Fuju's own platforms:
+import `Fuju.Sdk` explicitly around it, and select `Tryanks.Fuju.Web` with `FujuPlatformPackage`, confined to the
+browser by `FujuPlatformPackagePlatform`, so that the application's other targets keep Fuju's own platforms:
 
 ```xml
 <Project>
@@ -19,9 +19,10 @@ so that the application's other targets keep Fuju's own platforms:
 
   <Import Project="Sdk.props" Sdk="Fuju.Sdk" />
 
-  <PropertyGroup Condition="'$(RuntimeIdentifier)' == 'browser-wasm'">
+  <PropertyGroup>
     <FujuPlatformPackage>Tryanks.Fuju.Web</FujuPlatformPackage>
     <FujuPlatformPackageVersion>0.1.0-preview.1</FujuPlatformPackageVersion>
+    <FujuPlatformPackagePlatform>browser</FujuPlatformPackagePlatform>
   </PropertyGroup>
 
   <Import Project="Sdk.targets" Sdk="Fuju.Sdk" />

@@ -2,9 +2,10 @@
 
   <!--
     Windows of this platform paint into an IPaintSink, never into Fuju's Scene, so a browser build turns Scene
-    rendering off and the trimmer removes it. A build for another target keeps Fuju's default.
+    rendering off and the trimmer removes it. A build for another target keeps Fuju's default, and so does any build
+    whose FujuPlatformPackagePlatform names another platform than the browser (Fuju.Sdk then uses Fuju's own package).
   -->
-  <PropertyGroup Condition="'$(RuntimeIdentifier)' == 'browser-wasm' or '$(UsingMicrosoftNETSdkWebAssembly)' == 'true' or '$(FujuPlatform)' == 'browser'">
+  <PropertyGroup Condition="('$(FujuPlatformPackagePlatform)' == '' or '$(FujuPlatformPackagePlatform)' == 'browser') and ('$(RuntimeIdentifier)' == 'browser-wasm' or '$(UsingMicrosoftNETSdkWebAssembly)' == 'true' or '$(FujuPlatform)' == 'browser')">
     <FujuSceneRendering Condition="'$(FujuSceneRendering)' == ''">false</FujuSceneRendering>
   </PropertyGroup>
 
