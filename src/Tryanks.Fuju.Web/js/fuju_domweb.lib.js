@@ -1094,6 +1094,20 @@ addToLibrary({
       FujuDomWeb.deliver(() => FujuDomWeb.call(FujuDomWeb.TEXT_FIELD, f.id, 1, anchor, caret, 0));
     },
 
+    // Moves the focus off a field that stops taking it (Fuju focused something else, or the field is going away or was
+    // disabled) straight to its window's hidden input, so that the window never reports a loss of focus in between.
+    handFocusToWindow(f) {
+      if (!f.el || document.activeElement !== f.el) return;
+      const owner = FujuDomWeb.windows.get(f.rootWindowId);
+      f.suppressFocus = true;
+      try {
+        if (owner && !owner.closed && document.hasFocus()) FujuDomWeb.focusInput(owner);
+        if (document.activeElement === f.el) f.el.blur();
+      } finally {
+        f.suppressFocus = false;
+      }
+    },
+
     setFieldSelectionDom(el, anchor, caret) {
       const len = (el.value || '').length;
       const a = Math.max(0, Math.min(len, anchor));
@@ -2395,6 +2409,7 @@ addToLibrary({
     }
     el.setAttribute('inputmode', FujuDomWeb.INPUT_MODES[purpose] || 'text');
     el.readOnly = isReadOnly;
+    if (!isEnabled) FujuDomWeb.handFocusToWindow(f);
     el.disabled = !isEnabled;
     if (lengthLimit > 0) el.maxLength = lengthLimit;
     else if (el.hasAttribute('maxlength')) el.removeAttribute('maxlength');
@@ -2468,17 +2483,7 @@ addToLibrary({
       }
     } else {
       f.pendingFocus = false;
-      if (document.activeElement === f.el) {
-        f.suppressFocus = true;
-        f.el.blur();
-        f.suppressFocus = false;
-        const owner = FujuDomWeb.windows.get(f.rootWindowId);
-        queueMicrotask(() => {
-          if (owner && !owner.closed && !FujuDomWeb.windowOwnsFocus(owner) && document.hasFocus()) {
-            FujuDomWeb.focusInput(owner);
-          }
-        });
-      }
+      FujuDomWeb.handFocusToWindow(f);
     }
   }),
 
@@ -2502,6 +2507,7 @@ addToLibrary({
   fuju_domweb_textfield_destroy: (id) => FujuDomWeb.guard(() => {
     const f = FujuDomWeb.fields.get(id);
     if (!f) return;
+    FujuDomWeb.handFocusToWindow(f);
     f.disposed = true;
     f.pendingFocus = false;
     FujuDomWeb.fields.delete(id);

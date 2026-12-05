@@ -215,6 +215,19 @@ def verify_text_fields_tab(app):
     page.keyboard.type("Line 2")
     wait_mirror(page, multi_sel, "Line 1\nLine 2", "Multi=[Line 1\\nLine 2]")
 
+    # Tab out of the last field goes to a button: the focus moves to the window's hidden input without the window
+    # reporting a loss of focus, and the button has Fuju's focus (Space presses it).
+    reports_before = page.evaluate(reports)
+    page.keyboard.press("Tab")
+    page.wait_for_function(
+        "() => { const a = document.activeElement; return a && a.closest('.fuju-main-window') && !a.hasAttribute('data-fuju-field'); }",
+        timeout=5000,
+    )
+    page.keyboard.press("Space")
+    wait_mirror(page, primary_sel, "Programmatic 42", "Mirror=[Programmatic 42]")
+    reports_after = page.evaluate(reports)
+    assert reports_after == reports_before, f"The window reported {reports_after - reports_before} focus changes on Tab out of a field"
+
     # One accessible text box per field, and no unnamed one (such as the window's hidden input).
     ax_counts = {name: count_textboxes(app, name) for name in ("Primary Input", "Second Input", "Password", "Multiline")}
     print("FIELD_AX_COUNTS:", ax_counts, "source:", "CDP" if app.is_chromium else "Playwright roles")
