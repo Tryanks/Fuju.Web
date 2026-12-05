@@ -508,6 +508,8 @@ addToLibrary({
         if (!FujuDomWeb.isNativeFieldTarget(e.target)) e.preventDefault();
       });
       on('wheel', (e) => {
+        // A multiline field that can still scroll that way scrolls itself; the rest goes to Fuju.
+        if (FujuDomWeb.fieldScrolls(e.target, e.deltaX, e.deltaY)) return;
         e.preventDefault();
         const [x, y] = FujuDomWeb.position(w, e);
         const legacy = e.wheelDeltaY !== undefined ? e.wheelDeltaY : 0;
@@ -526,8 +528,26 @@ addToLibrary({
       }
     },
 
-    focusHiddenInput(w, input) {
+    // The hidden input is hidden from assistive technology except while it has focus, when hiding it would hide the
+    // focus (browsers warn of that). Then it is named after what has focus in the window's accessibility mirror, or
+    // after the window, so that it is never an unnamed text box.
+    exposeHiddenInput(w, input) {
+      const focused = w.a11yRoot && w.a11yRoot.querySelector('[data-fuju-focused="true"]');
+      const name = (focused && (focused.getAttribute('aria-label') || focused.textContent || '').trim()) ||
+        w.element.getAttribute('aria-label') || document.title || 'Application';
+      if (input.getAttribute('aria-label') !== name) input.setAttribute('aria-label', name);
       input.removeAttribute('aria-hidden');
+    },
+
+    fieldScrolls(target, dx, dy) {
+      if (!FujuDomWeb.isNativeFieldTarget(target) || target.tagName !== 'TEXTAREA') return false;
+      const canY = dy < 0 ? target.scrollTop > 0 : dy > 0 && target.scrollTop + target.clientHeight < target.scrollHeight - 1;
+      const canX = dx < 0 ? target.scrollLeft > 0 : dx > 0 && target.scrollLeft + target.clientWidth < target.scrollWidth - 1;
+      return canY || canX;
+    },
+
+    focusHiddenInput(w, input) {
+      FujuDomWeb.exposeHiddenInput(w, input);
       if (document.activeElement !== input) input.focus({ preventScroll: true });
     },
 
@@ -628,12 +648,15 @@ addToLibrary({
         setTimeout(() => { w.compositionJustEnded = false; if (!w.composing) input.value = ''; }, 0);
       });
       on('focus', () => {
-        input.removeAttribute('aria-hidden');
+        FujuDomWeb.exposeHiddenInput(w, input);
         w.focusedReadOnly = input.readOnly;
         FujuDomWeb.setFocus(w, document.hasFocus());
       });
       on('blur', () => queueMicrotask(() => {
-        if (document.activeElement !== input) input.setAttribute('aria-hidden', 'true');
+        if (document.activeElement !== input) {
+          input.setAttribute('aria-hidden', 'true');
+          input.removeAttribute('aria-label');
+        }
         if (!FujuDomWeb.windowOwnsFocus(w)) FujuDomWeb.setFocus(w, false);
       }));
       on('paste', (e) => {
@@ -1005,7 +1028,7 @@ addToLibrary({
       el.setAttribute('spellcheck', 'false');
       el.style.cssText = 'position:absolute;box-sizing:border-box;background:transparent;border:0;padding:0;margin:0;' +
         'outline:none;resize:none;pointer-events:auto;user-select:text;-webkit-user-select:text;' +
-        (multiline ? 'overflow:auto;' : 'overflow:hidden;white-space:pre;');
+        (multiline ? 'overflow:auto;overscroll-behavior:contain;touch-action:pan-x pan-y;' : 'overflow:hidden;white-space:pre;');
       el.value = f.value;
 
       const on = (type, fn) => el.addEventListener(type, fn);
@@ -2396,9 +2419,10 @@ addToLibrary({
 
     const el = f.el;
     if (!isMultiline) {
+      // Types whose fields keep the selection API (setSelectionRange, selectionStart): an email or number field has
+      // none, so those stay text fields and ask for their keyboard with inputmode.
       const targetType = purpose === 2 ? 'password'
         : purpose === 4 ? 'tel'
-        : purpose === 5 ? 'email'
         : purpose === 6 ? 'url'
         : purpose === 7 ? 'search'
         : 'text';
