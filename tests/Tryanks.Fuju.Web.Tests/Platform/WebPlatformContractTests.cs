@@ -44,6 +44,9 @@ public sealed partial class WebPlatformContractTests
             Assert.IsTrue(Regex.IsMatch(js, $@"\b{Regex.Escape(symbol)}\s*:"), $"Missing JS export for '{symbol}' in fuju_domweb.lib.js.");
 
         Assert.IsTrue(props.Contains("<FujuSceneRendering Condition=\"'$(FujuSceneRendering)' == ''\">false</FujuSceneRendering>", StringComparison.Ordinal));
+        const string browserBuild = "'$(RuntimeIdentifier)' == 'browser-wasm' or '$(UsingMicrosoftNETSdkWebAssembly)' == 'true' or '$(FujuPlatform)' == 'browser'";
+        Assert.Contains($"<PropertyGroup Condition=\"{browserBuild}\">", props, "Scene rendering is turned off for browser builds only.");
+        Assert.Contains($"<_FujuDomWebApplies Condition=\"{browserBuild}\">", targets, "the props and the targets agree on what a browser build is.");
         Assert.IsTrue(targets.Contains($"<DirectPInvoke Include=\"{Libraries.Browser}\" />", StringComparison.Ordinal));
         Assert.IsTrue(targets.Contains("<DirectPInvoke Include=\"fuju_native\" />", StringComparison.Ordinal));
         Assert.IsFalse(targets.Contains("webgpu", StringComparison.OrdinalIgnoreCase), "DOM backend must not reference WebGPU.");
