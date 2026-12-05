@@ -1,7 +1,7 @@
 """Consumes the package the way an application does, from a NuGet feed, outside this repository.
 
 Packs src/Tryanks.Fuju.Web into a feed in a temporary directory, under a version no cache has seen, and publishes a
-small application there that selects it as its README says (Fuju.Sdk, FujuPlatformPackage for browser-wasm). The check
+small application there that selects it as its README says (Fuju.Sdk, FujuPlatformPackage for the browser). The check
 fails when the pack, the restore or the Release publish fails or warns, when the published site lacks its page or the
 package's assembly, or when the trimmed site still carries Fuju's scene rendering (its atlases, tessellation and
 damage tracking) or any WebGPU code or WGSL shader. With --browser it also opens the site and waits for its first frame.
@@ -10,7 +10,10 @@ damage tracking) or any WebGPU code or WGSL shader. With --browser it also opens
 
 --source adds a feed for the Fuju packages, for a Fuju version global.json pins that is not on nuget.org. Exits
 non-zero on the first failure; the temporary directory is removed unless --keep is given.
-Each run leaves its check version of the package (tryanks.fuju.web/0.0.0-check.*) in the NuGet package cache.
+
+The restore and the publish extract packages into a packages directory inside the temporary directory, reading those
+already in the user's NuGet cache from there without copying them, so the check version of the package never reaches
+the user's cache; the check fails if it does.
 """
 
 import argparse
@@ -60,6 +63,17 @@ def run(args, cwd, log):
         fail(f"{' '.join(args[:2])} exited {code} with {len(warnings)} warning(s)")
 
 
+def user_packages_folder():
+    """The NuGet cache the user's builds use (NUGET_PACKAGES, else what dotnet reports)."""
+    if os.environ.get("NUGET_PACKAGES"):
+        return os.path.abspath(os.environ["NUGET_PACKAGES"])
+    out = subprocess.run(["dotnet", "nuget", "locals", "global-packages", "--list"], capture_output=True, text=True).stdout
+    match = re.search(r"global-packages:\s*(.+)", out)
+    if not match:
+        fail(f"cannot find the NuGet cache: {out!r}")
+    return os.path.abspath(match.group(1).strip())
+
+
 def fuju_version():
     with open(os.path.join(ROOT, "global.json")) as f:
         return json.load(f)["msbuild-sdks"]["Fuju.Sdk"]
@@ -72,7 +86,8 @@ def main():
     parser.add_argument("--keep", action="store_true", help="keep the temporary directory")
     args = parser.parse_args()
 
-    work = tempfile.mkdtemp(prefix="fuju-web-package-")
+    # The real path: a path through a symbolic link (/var on macOS) makes MSBuild build referenced projects twice.
+    work = os.path.realpath(tempfile.mkdtemp(prefix="fuju-web-package-"))
     try:
         feed = os.path.join(work, "feed")
         app = os.path.join(work, "app")
@@ -82,12 +97,19 @@ def main():
 
         sources = [("check", feed)] + [(f"extra{i}", s) for i, s in enumerate(args.source)]
         sources.append(("nuget.org", "https://api.nuget.org/v3/index.json"))
+        user_cache = user_packages_folder()
+        packages = os.path.join(work, "packages")
         config = os.path.join(work, "nuget.config")
         with open(config, "w") as f:
-            f.write('<?xml version="1.0" encoding="utf-8"?>\n<configuration>\n  <packageSources>\n    <clear />\n')
+            f.write('<?xml version="1.0" encoding="utf-8"?>\n<configuration>\n')
+            f.write(f'  <config>\n    <add key="globalPackagesFolder" value="{escape(packages)}" />\n  </config>\n')
+            f.write(f'  <fallbackPackageFolders>\n    <clear />\n    <add key="user" value="{escape(user_cache)}" />\n  </fallbackPackageFolders>\n')
+            f.write('  <packageSources>\n    <clear />\n')
             for key, value in sources:
                 f.write(f'    <add key="{key}" value="{escape(value)}" />\n')
             f.write("  </packageSources>\n</configuration>\n")
+        # NUGET_PACKAGES would override the configuration's packages directory.
+        os.environ.pop("NUGET_PACKAGES", None)
         shutil.copy(config, os.path.join(app, "nuget.config"))
 
         run(["dotnet", "pack", os.path.join(ROOT, "src", PACKAGE, PACKAGE + ".csproj"), "-c", "Release",
@@ -109,9 +131,10 @@ def main():
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
 
-  <PropertyGroup Condition="'$(RuntimeIdentifier)' == 'browser-wasm'">
+  <PropertyGroup>
     <FujuPlatformPackage>{PACKAGE}</FujuPlatformPackage>
     <FujuPlatformPackageVersion>{version}</FujuPlatformPackageVersion>
+    <FujuPlatformPackagePlatform>browser</FujuPlatformPackagePlatform>
   </PropertyGroup>
 
   <Import Project="Sdk.targets" Sdk="Fuju.Sdk" />
@@ -155,6 +178,10 @@ def main():
                     "() => Array.from(document.querySelectorAll('span.fuju-text')).some(s => s.textContent.includes('Hello'))",
                     timeout=10000)
                 page.assert_clean()
+
+        leaked = glob.glob(os.path.join(user_cache, PACKAGE.lower(), "0.0.0-check.*"))
+        if leaked:
+            fail(f"check versions reached the user's NuGet cache: {leaked}")
 
         print(f"PACKAGE_CHECK_PASS version={version} assemblies={os.path.basename(fuju[0])},{os.path.basename(ours[0])} "
               f"scene-types=0 gpu-code=0" + (f" browser={args.browser}" if args.browser else ""))
