@@ -1,0 +1,9 @@
+Tryanks.Fuju.NativeWeb
+Copyright 2026 Tryanks
+
+This product includes software and browser host code derived from Fuju
+(https://github.com/eimsound/Fuju), licensed under the Apache License, Version 2.0:
+  - src/Tryanks.Fuju.NativeWeb/ (browser host lifecycle, input mapping, clipboard, file pickers, accessibility mirror, typography catalog/shaping glue)
+  - src/Tryanks.Fuju.NativeWeb/Shared/ (copied typography and tap-counting helpers)
+  - src/Tryanks.Fuju.NativeWeb/host/ and js/ (initial host harness and JS runtime integration)
+  - src/Tryanks.Fuju.NativeWeb/fonts/default.ttf (Roboto default interface font)

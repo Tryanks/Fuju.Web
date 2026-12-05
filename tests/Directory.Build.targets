@@ -1,0 +1,12 @@
+<Project>
+
+  <PropertyGroup>
+    <_FujuNativeRid>$(RuntimeIdentifier)</_FujuNativeRid>
+    <_FujuNativeRid Condition="'$(_FujuNativeRid)' == ''">$(NETCoreSdkRuntimeIdentifier)</_FujuNativeRid>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Fuju.Native.$(_FujuNativeRid)" Version="$(FujuVersion)" />
+  </ItemGroup>
+
+</Project>

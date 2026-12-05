@@ -1,0 +1,34 @@
+<Project>
+
+  <PropertyGroup>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">browser-wasm</RuntimeIdentifier>
+    <FujuReferencePackages>false</FujuReferencePackages>
+  </PropertyGroup>
+
+  <Import Project="../../src/Tryanks.Fuju.NativeWeb/build/Tryanks.Fuju.NativeWeb.props" />
+  <Import Project="Sdk.props" Sdk="Fuju.Sdk" />
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <InvariantGlobalization>true</InvariantGlobalization>
+
+    <Version>1.0.0</Version>
+    <FujuAppName>Showcase</FujuAppName>
+    <FujuBundleIdentifier>dev.tryanks.fuju.nativeweb.showcase</FujuBundleIdentifier>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Fuju" Version="$(FujuVersion)" />
+    <PackageReference Include="Fuju.Fluent" Version="$(FujuVersion)" />
+    <PackageReference Include="Fuju.Icons.Fluent" Version="$(FujuVersion)" />
+    <PackageReference Include="Fuju.Native.browser-wasm" Version="$(FujuVersion)" />
+    <ProjectReference Include="../../src/Tryanks.Fuju.NativeWeb/Tryanks.Fuju.NativeWeb.csproj" />
+  </ItemGroup>
+
+  <Import Project="Sdk.targets" Sdk="Fuju.Sdk" />
+  <Import Project="../../src/Tryanks.Fuju.NativeWeb/build/Tryanks.Fuju.NativeWeb.targets" />
+
+</Project>

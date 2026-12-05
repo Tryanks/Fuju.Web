@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>Tryanks.Fuju.NativeWeb</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Description>DOM/CSS/SVG browser platform implementation for Fuju applications running on WebAssembly.</Description>
+    <PackageTags>fuju;ui;gui;browser;wasm;webassembly;dom;svg</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Tryanks.Fuju.NativeWeb.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Remove="build/**" />
+    <None Include="build/**" Pack="true" PackagePath="buildTransitive/%(RecursiveDir)" Visible="false" />
+    <None Include="host/**" Pack="true" PackagePath="host/%(RecursiveDir)" Visible="false" />
+    <None Include="js/**" Pack="true" PackagePath="js/%(RecursiveDir)" Visible="false" />
+    <None Include="fonts/**" Pack="true" PackagePath="fonts/%(RecursiveDir)" Visible="false" />
+    <None Include="native/**" Pack="true" PackagePath="native/%(RecursiveDir)" Visible="false" />
+  </ItemGroup>
+
+</Project>
