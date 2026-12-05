@@ -17,6 +17,9 @@ public sealed partial class GraphicsPage : Component
     private readonly Bitmap _mutableBitmap = CreateMutableBitmap(0);
 
     [State] public partial int BitmapPhase { get; set; }
+    [State] public partial bool Spinning { get; set; }
+
+    private int _shownPhase;
 
     protected override Node Build() =>
         Row(
@@ -34,7 +37,11 @@ public sealed partial class GraphicsPage : Component
                         c.StrokePath(s_starPath, c.Resolve(FluentColors.AccentTextFillColorPrimary), 2.5f, StrokeJoin.Round, StrokeCap.Round);
                         c.StrokePolyline([new Point(6, 56), new Point(22, 46), new Point(38, 56), new Point(58, 44)], new Color(0.85f, 0.2f, 0.25f, 1f), 2.5f);
                     }).Width(64).Height(64).TestId("stroke-canvas"),
-                    Image(s_svgSample).Width(48).Height(48).TestId("svg-image")
+                    Image(s_svgSample).Width(48).Height(48).TestId("svg-image"),
+                    Column(
+                        Button("Spin", () => Spinning = !Spinning).TestId("spin-toggle"),
+                        Dynamic(() => Spinning ? ProgressRing().Width(28).Height(28).TestId("busy-ring") : Stack().Width(28).Height(28))
+                    ).Gap(6).AlignItems(Align.Center)
                 ).Gap(14).AlignItems(Align.Center),
                 "graphics-vector-card").Grow(),
             ShowcaseShell.Card(
@@ -55,15 +62,24 @@ public sealed partial class GraphicsPage : Component
                     ).Gap(14).AlignItems(Align.Center),
                     Row(
                         Button("Cycle Bitmap Pixels", CycleBitmap).TestId("bmp-update"),
+                        Button("Pixels Only", UpdatePixelsOnly).TestId("bmp-update-only"),
                         Text(() => $"BitmapPhase={BitmapPhase}").TextStyle(FluentTextStyles.Caption).Color(FluentColors.TextFillColorSecondary).TestId("bmp-phase")
                     ).Gap(10).AlignItems(Align.Center)
                 ).Gap(12),
                 "graphics-bitmap-card").Grow()
         ).Gap(16).AlignItems(Align.Start);
 
+    // New pixels and nothing else: no node paints again, and the page shows them all the same.
+    private void UpdatePixelsOnly()
+    {
+        _shownPhase = (_shownPhase + 1) % 3;
+        _mutableBitmap.Update(BuildBitmapPixels(_shownPhase));
+    }
+
     private void CycleBitmap()
     {
         int next = (BitmapPhase + 1) % 3;
+        _shownPhase = next;
         _mutableBitmap.Update(BuildBitmapPixels(next));
         BitmapPhase = next;
     }
