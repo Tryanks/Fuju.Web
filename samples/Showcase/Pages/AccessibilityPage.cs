@@ -6,7 +6,7 @@ namespace Showcase;
 
 // What the accessibility check (tools/verify/verify_accessibility.py) reads back from the browser's accessibility
 // tree: a field, a toggle button, a check box, list boxes of one and of several options, an announcement, a menu whose
-// headers name its groups, a calendar grid and a date picker that names its open popup.
+// headers name its groups, a calendar grid, a date picker that names its open popup and a named number box.
 public sealed partial class AccessibilityPage : Component
 {
     private static readonly string[] Fruits = ["Apple", "Banana", "Cherry"];
@@ -50,7 +50,8 @@ public sealed partial class AccessibilityPage : Component
                 "Dates",
                 Column(
                     CalendarView(new DateOnly(2025, 3, 15)).TestId("a11y-calendar"),
-                    CalendarDatePicker(new DateOnly(2025, 3, 15)).AccessibleName("Date").TestId("a11y-date")
+                    CalendarDatePicker(new DateOnly(2025, 3, 15)).AccessibleName("Date").TestId("a11y-date"),
+                    NumberBox(3, minimum: 0, maximum: 99).AccessibleName("Quantity").Width(160).TestId("a11y-quantity")
                 ).Gap(10).AlignItems(Align.Start),
                 "a11y-dates-card")
         ).Gap(16).AlignItems(Align.Start);

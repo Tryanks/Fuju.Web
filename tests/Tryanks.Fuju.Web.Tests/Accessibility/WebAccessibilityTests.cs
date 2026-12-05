@@ -280,6 +280,33 @@ public sealed class WebAccessibilityTests
     }
 
     [TestMethod]
+    public void NamesANumberBoxsFieldWithTheNumberBoxsNameWhenItHasNoneOfItsOwn()
+    {
+        // A name given to a number box goes on its node, which the semantic tree exposes as a group around its field (the
+        // spin button the user types in): the field, which the browser focuses, takes it, as it takes a label the number
+        // box is labelled by. A name of the field's own wins, and a field takes no name from a group it is merely in.
+        Node label = UI.Text("Price");
+        JsonElement root = Serialize(() => UI.Column(
+            FluentUI.NumberBox(() => 4, _ => { }).AccessibleName("Quantity").TestId("quantity"),
+            label,
+            FluentUI.NumberBox(() => 2, _ => { }).LabelledBy(label).TestId("price"),
+            CountBox().AccessibleName("Counter"),
+            UI.Column(UI.TextField("x").TestId("inner")).AccessibleName("Settings")),
+            places: root =>
+            {
+                AccessibleElement[] spins = [.. root.DescendantsAndSelf().Where(e => e.Role == SemanticRole.SpinButton)];
+                return [Place(root, spins[0], 1, "input", "text"), Place(root, spins[1], 2, "input", "text"),
+                    Place(root, spins[2], 3, "input", "text"), Place(root, "inner", 4, "input", "text")];
+            });
+
+        Assert.AreEqual("Quantity", FieldAttr(Field(root, 1), "aria-label"));
+        Assert.AreEqual("Price", FieldAttr(Field(root, 2), "aria-label"));
+        Assert.AreEqual("Count", FieldAttr(Field(root, 3), "aria-label"), "the field's own name wins");
+        Assert.IsNull(FieldAttr(Field(root, 4), "aria-label"), "a field takes no name from a group it is in");
+        Assert.AreEqual("Quantity", Attr(ByTestId(root, "quantity"), "aria-label"), "the number box keeps its name");
+    }
+
+    [TestMethod]
     public void WritesMultipleSelectionRowAndColumnPlacesAndColumnHeaders()
     {
         // A list box or grid that takes several items says so; a grid's rows and cells say where they are among all the
@@ -509,6 +536,9 @@ public sealed class WebAccessibilityTests
 
     private static JsonElement ByTestId(JsonElement root, string id) =>
         Collect(root).Single(e => Attr(e, "data-testid") == id);
+
+    private static JsonElement Field(JsonElement root, int id) =>
+        Collect(root).Single(e => e.TryGetProperty("field", out JsonElement f) && f.GetInt32() == id);
 
     private static JsonElement ByFieldTestId(JsonElement root, string id) =>
         Collect(root).Single(e => FieldAttr(e, "data-testid") == id);

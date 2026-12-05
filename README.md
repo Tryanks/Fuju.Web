@@ -108,7 +108,9 @@ elements for instance). So each node is exposed once:
 - **Text fields are the native fields.** A `TextField`, `PasswordBox`, `TextArea` or number box is its own `<input>` or
   `<textarea>`: named, described and given its role (a number box's is a spin button) on that element, never
   `aria-hidden`, and owned (`aria-owns`) by an empty element at its place in the mirror, so it is read where it is.
-  No mirror element repeats it.
+  No mirror element repeats it. A field that is part of a control and has no name of its own takes the control's: a
+  number box named with `.AccessibleName` or `.LabelledBy` (a group around its field in Fuju's semantics) names its
+  field, the spin button that has the focus.
 - **Focus.** The focus assistive technology sees is Fuju's: a focused field has the page's focus itself, any other
   focused element's mirror element has it (`tabindex="-1"`, so the page's Tab order stays Fuju's). Keys reach Fuju from
   wherever the focus is in the window; on a mirror element other than a field, the browser's own action for Enter,
@@ -126,7 +128,6 @@ Known limits:
   only; in Firefox and WebKit the checks see that each field is owned, not how the browser orders it.
 - Only the rows of a virtualized list or table that are shown are elements; `aria-rowindex` and `aria-rowcount` say
   where they are among all of them.
-- A number box's name is its field's (`NumberBoxNode.Field`), as Fuju's semantics put it there.
 
 ## Measured text fidelity
 

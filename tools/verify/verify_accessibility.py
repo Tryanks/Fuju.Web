@@ -369,8 +369,21 @@ def main():
         checks.run("a menu's headers name its groups", menu_headers_name_groups)
         checks.run("a calendar is a grid with row and column places and column headers", calendar_grid)
         checks.run("an open date picker names its popup with aria-controls", picker_controls_its_popup)
+        def number_box_field_is_named():
+            # A name given to a number box is its field's when the field has none of its own: the field (a spin button)
+            # is what has the focus.
+            field = "document.getElementById(" + mirror("a11y-quantity") + "?.querySelector('[aria-owns]')?.getAttribute('aria-owns'))"
+            dom = page.evaluate("() => { const f = " + field + "; return f && [f.tagName, f.getAttribute('role'), f.getAttribute('aria-label')]; }")
+            assert dom == ["INPUT", "spinbutton", "Quantity"], f"the number box's field: {dom}"
+            press("a11y-quantity", 0.2)
+            wait(lambda: page.evaluate("() => document.activeElement === " + field), "the number box's field to have the focus")
+            node = check_focus("number box")
+            if tree.cdp:
+                assert text(node, "role") == "spinbutton" and text(node, "name") == "Quantity", f"the focused number box's field: {node}"
+
         checks.run("no node is exposed twice", exposed_once)
         checks.run("no text field is unlabelled", no_unlabelled_field)
+        checks.run("a number box's field has the number box's name", number_box_field_is_named)
         page.keyboard.press("Escape")
         checks.run("focus follows Fuju's on every Tab, never inside aria-hidden", focus_follows_tab)
         checks.run("typing keeps the field, the focus and every mirror element", typing_keeps_elements)

@@ -42,7 +42,8 @@ uv run --with playwright python3 tools/verify/verify_all.py artifacts/publish/Sh
   headers name its groups, with nothing but generic elements between; a calendar is a grid with row and column indexes
   and its days as column headers; an open date picker names its popup with `aria-controls`, which resolves in the
   mirror and goes when it closes; no node is exposed twice (no painted element outside `aria-hidden`, no mirror element
-  repeating a native field, each field owned by its place) and no text field is unlabelled; on every Tab the page's
+  repeating a native field, each field owned by its place) and no text field is unlabelled; a named number box's field
+  is a spin button with the number box's name, focused or not; on every Tab the page's
   focus is on Fuju's focused element (a mirror element or the native field), never inside `aria-hidden`, and in
   Chromium it is the accessibility tree's focused node; typing and an IME composition keep the field focused and every
   mirror element in place, and the composition commits. `--keep-going` runs every check and lists each failure.

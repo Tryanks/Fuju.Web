@@ -291,6 +291,9 @@ internal sealed unsafe class WebAccessibility : IPlatformAccessibility
 
         /// <summary>Whether it is a text field written as a plain element (no native field took its place).</summary>
         public bool PlainField;
+
+        /// <summary>The name it is written with: the element's, or for a text field the control's it is part of.</summary>
+        public string? Name;
     }
 
     /// <summary>Serializes a semantic tree snapshot into compact JSON for DOM mirror reconciliation.</summary>
@@ -317,10 +320,14 @@ internal sealed unsafe class WebAccessibility : IPlatformAccessibility
     // window's announcement is written apart: a live region the page keeps (a new one is not announced).
     private static Mirror Collect(AccessibleElement element, ulong focusedElementId, NativeFieldMatcher matcher, ref AccessibleElement? announcement)
     {
-        var mirror = new Mirror(element);
+        var mirror = new Mirror(element) { Name = NullIfEmpty(element.Name) };
         (mirror.Tag, mirror.Role, mirror.InputType) = MapRole(element.Role, element.Level);
         if (IsFieldRole(element.Role))
         {
+            // A field that is part of a control (a number box's, whose behaviour is the number box's) and has no name of
+            // its own takes the control's: the field is what has the focus, and the control's name is the one given.
+            if (mirror.Name is null && element.Node?.SemanticBehaviour is Node owner && element.Parent is { } parent && parent.Node == owner)
+                mirror.Name = NullIfEmpty(parent.Name);
             if (matcher.TryMatch(element) is { } field)
             {
                 mirror.Field = field;
@@ -694,7 +701,7 @@ internal sealed unsafe class WebAccessibility : IPlatformAccessibility
         // or cannot be named (generic text, a paragraph), and a live region's (whose changes are announced from its
         // content); otherwise aria-label. A select-only combo box shows its value as its content, and a text box written
         // as a plain element its text (a password's never).
-        string? name = NullIfEmpty(element.Name);
+        string? name = mirror.Name;
         string? value = NullIfEmpty(element.Value);
         bool live = element.Live != LiveRegion.Off || role is "status" or "alert";
         if (mirror.PlainField && HoldsText(role))
