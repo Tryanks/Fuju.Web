@@ -3,6 +3,7 @@ using Fuju.Graphics;
 using Fuju.Platform;
 using Fuju.Typography;
 using Tryanks.Fuju.Web.Interop;
+using Tryanks.Fuju.Web.Presentation;
 using Tryanks.Fuju.Web.Typography;
 
 namespace Tryanks.Fuju.Web.TextFields;
@@ -46,7 +47,7 @@ internal sealed unsafe class WebTextField : IPlatformNativeTextField
         bool synBold = false;
         bool synItalic = false;
         string? language = null;
-        if (_platform.TextSystem is WebTextSystem textSystem &&
+        if (_platform.TextSystem is IDomGlyphSource textSystem &&
             textSystem.TryDescribeForDom(state.Font, out DomFontDescriptor desc))
         {
             cssFamily = desc.CssFamily;

@@ -1,7 +1,6 @@
 // The browser side of Tryanks.Fuju.Web: an Emscripten JavaScript library linked into dotnet.native.js.
 
 addToLibrary({
-  $FujuDomWeb__deps: ['$UTF16ToString'],
   $FujuDomWeb: {
     callbacks: null,
     scratch: 0,
@@ -66,12 +65,13 @@ addToLibrary({
     OP_PUSH_TRANSFORM: 14,
     OP_POP_TRANSFORM: 15,
     OP_DRAW_GLYPH_SPAN: 16,
-    OP_DRAW_GLYPH_CANVAS: 17,
-    OP_DEFINE_PATH: 18,
+    OP_DRAW_GLYPH_IMAGE: 17,
+    OP_DEFINE_GLYPH_IMAGE: 18,
     OP_DRAW_PATH: 19,
     OP_DRAW_IMAGE: 20,
     OP_RELEASE_BITMAP: 21,
     OP_PLACE_TEXT_FIELD: 22,
+    OP_RELEASE_GLYPH_IMAGE: 23,
 
     call(slot, ...args) {
       return FujuDomWeb.callbacks[slot](...args);
@@ -298,7 +298,7 @@ addToLibrary({
     },
 
     text(pointer, length) {
-      return length > 0 ? UTF16ToString(pointer, length * 2) : '';
+      return FujuDomWeb.utf16(pointer, length);
     },
 
     hostElement() {
@@ -374,13 +374,12 @@ addToLibrary({
       const surface = document.createElement('div');
       surface.className = 'fuju-surface';
       // Important: never set aria-hidden on the surface root itself so focusable native fields inside it remain valid.
-      surface.style.cssText = 'position:absolute;inset:0;overflow:hidden;' +
+      surface.style.cssText = 'position:absolute;inset:0;overflow:hidden;overflow:clip;' +
         'touch-action:none;user-select:none;-webkit-user-select:none;outline:none;cursor:' + FujuDomWeb.CURSORS[w.cursor];
       w.element.insertBefore(surface, w.element.firstChild);
       w.surface = surface;
       w.nodes = new Map();
       w.nodes.set(0, surface);
-      w.paths = new Map();
       w.bitmaps = new Map();
       FujuDomWeb.attachSurface(w);
       return surface;
@@ -527,14 +526,14 @@ addToLibrary({
       }
     },
 
-    focusHiddenInput(input) {
+    focusHiddenInput(w, input) {
       input.removeAttribute('aria-hidden');
       if (document.activeElement !== input) input.focus({ preventScroll: true });
     },
 
     focusInput(w) {
       const input = w.textInput.active && w.textInput.purpose === 2 ? w.password : w.input;
-      FujuDomWeb.focusHiddenInput(input);
+      FujuDomWeb.focusHiddenInput(w, input);
     },
 
     createInput(w, tag) {
@@ -1114,8 +1113,43 @@ addToLibrary({
       return tl + 'px ' + tr + 'px ' + br + 'px ' + bl + 'px';
     },
 
+    // Styles and attributes the reconciler writes are remembered on the element and compared there: reading a style
+    // back from the element would make the browser serialise it, and it seldom reads back as written.
     setStyle(el, prop, value) {
-      if (el.style[prop] !== value) el.style[prop] = value;
+      const cache = el.__fujuStyles || (el.__fujuStyles = Object.create(null));
+      if (cache[prop] === value) return;
+      cache[prop] = value;
+      el.style[prop] = value;
+    },
+
+    setAttr(el, name, value) {
+      const cache = el.__fujuAttrs || (el.__fujuAttrs = Object.create(null));
+      if (cache[name] === value) return;
+      cache[name] = value;
+      if (value === null) el.removeAttribute(name);
+      else el.setAttribute(name, value);
+    },
+
+    // 'clip' where the browser has it: unlike 'hidden' it makes no scroll container, so focusing a field inside cannot
+    // scroll the content.
+    overflowClip: null,
+    clipValue() {
+      if (FujuDomWeb.overflowClip === null) {
+        FujuDomWeb.overflowClip = (typeof CSS !== 'undefined' && CSS.supports && CSS.supports('overflow', 'clip')) ? 'clip' : 'hidden';
+      }
+      return FujuDomWeb.overflowClip;
+    },
+
+    // Decodes UTF-16 by length: a NUL character is part of the text, not its end.
+    utf16(pointer, length) {
+      if (length <= 0) return '';
+      const base = pointer >> 1;
+      if (length <= 1024) return String.fromCharCode.apply(null, HEAPU16.subarray(base, base + length));
+      let s = '';
+      for (let i = 0; i < length; i += 1024) {
+        s += String.fromCharCode.apply(null, HEAPU16.subarray(base + i, base + Math.min(length, i + 1024)));
+      }
+      return s;
     },
 
     dropNodeElement(w, el) {
@@ -1136,32 +1170,138 @@ addToLibrary({
       }
     },
 
-    baselineCtx: null,
+    // The base style of a text span. Kerning, ligatures and contextual alternates are on, as HarfRust shapes with
+    // them; the browser neither picks an optical size nor resizes text on its own; tabs never reach a span.
+    TEXT_CSS: 'position:absolute;white-space:pre;line-height:0;width:max-content;pointer-events:none;' +
+      'user-select:none;-webkit-user-select:none;font-kerning:normal;font-variant-ligatures:normal;' +
+      'font-feature-settings:normal;font-optical-sizing:none;-webkit-text-size-adjust:100%;text-size-adjust:100%;',
+
+    // The distance from the top of a text span to its baseline, measured once per font and size with an empty
+    // inline-block, which sits on the baseline.
+    baselineProbe: null,
     baselineOffsetCache: new Map(),
     getBaselineOffset(cssFamily, weight, italic, fontSize, lang) {
-      const key = (italic ? '1|' : '0|') + weight + '|' + fontSize + '|' + (lang || '') + '|' + cssFamily;
+      const key = (italic ? '1|' : '0|') + weight + '|' + fontSize + '|' + lang + '|' + cssFamily;
       let offset = FujuDomWeb.baselineOffsetCache.get(key);
       if (offset !== undefined) return offset;
-      if (!FujuDomWeb.baselineCtx) {
-        const c = document.createElement('canvas');
-        c.width = c.height = 16;
-        c.setAttribute('aria-hidden', 'true');
-        c.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;visibility:hidden;pointer-events:none;';
-        if (document.body) document.body.appendChild(c);
-        FujuDomWeb.baselineCtx = c.getContext('2d');
+      if (!document.body) return fontSize * 0.8;
+      let probe = FujuDomWeb.baselineProbe;
+      if (!probe || !probe.host.isConnected) {
+        const host = document.createElement('div');
+        host.setAttribute('aria-hidden', 'true');
+        host.style.cssText = 'position:absolute;left:-10000px;top:0;width:0;height:0;overflow:hidden;visibility:hidden;pointer-events:none;';
+        const span = document.createElement('span');
+        span.style.cssText = FujuDomWeb.TEXT_CSS + 'left:0;top:0;';
+        span.textContent = 'Hg';
+        const mark = document.createElement('span');
+        mark.style.cssText = 'display:inline-block;width:0;height:0;';
+        span.appendChild(mark);
+        host.appendChild(span);
+        document.body.appendChild(host);
+        probe = FujuDomWeb.baselineProbe = { host, span, mark };
       }
-      const ctx = FujuDomWeb.baselineCtx;
-      if (!ctx) return fontSize * 0.3;
-      const effectiveLang = lang || navigator.language || '';
-      if (ctx.canvas.lang !== effectiveLang) ctx.canvas.lang = effectiveLang;
-      if ('lang' in ctx) ctx.lang = effectiveLang;
-      ctx.font = (italic ? 'italic ' : '') + weight + ' ' + fontSize + 'px ' + (cssFamily || 'sans-serif');
-      const m = ctx.measureText('Hg');
-      const a = m.fontBoundingBoxAscent;
-      const d = m.fontBoundingBoxDescent;
-      offset = (Number.isFinite(a) && Number.isFinite(d)) ? (a - Math.ceil((a + d) / 2)) : fontSize * 0.3;
+      const s = probe.span.style;
+      s.fontFamily = cssFamily;
+      s.fontSize = fontSize + 'px';
+      s.fontWeight = String(weight);
+      s.fontStyle = italic ? 'italic' : 'normal';
+      if (lang) probe.span.lang = lang;
+      else probe.span.removeAttribute('lang');
+      offset = probe.mark.getBoundingClientRect().top - probe.span.getBoundingClientRect().top;
+      if (!Number.isFinite(offset)) offset = fontSize * 0.8;
+      if (FujuDomWeb.baselineOffsetCache.size >= 512) FujuDomWeb.baselineOffsetCache.clear();
       FujuDomWeb.baselineOffsetCache.set(key, offset);
       return offset;
+    },
+
+    // Text spans are made as wide as HarfRust laid them out. Each new span's width is measured after its frame, once
+    // per content (and per set of loaded fonts): a span whose characters are each one glyph and do not join is spread
+    // with letter-spacing, any other is scaled horizontally.
+    fontEpoch: 0,
+    widthCorrections: new Map(),
+    measureQueue: [],
+
+    queueMeasure(el) {
+      if (!el.__fujuQueued) {
+        el.__fujuQueued = true;
+        FujuDomWeb.measureQueue.push(el);
+      }
+    },
+
+    applyCorrection(el, correction) {
+      if (correction && correction.ls !== undefined) {
+        FujuDomWeb.setStyle(el, 'letterSpacing', correction.ls + 'px');
+        FujuDomWeb.setStyle(el, 'transform', 'none');
+      } else if (correction && correction.sx !== undefined) {
+        FujuDomWeb.setStyle(el, 'letterSpacing', 'normal');
+        FujuDomWeb.setStyle(el, 'transformOrigin', '0 0');
+        FujuDomWeb.setStyle(el, 'transform', 'scaleX(' + correction.sx + ')');
+      } else {
+        FujuDomWeb.setStyle(el, 'letterSpacing', 'normal');
+        FujuDomWeb.setStyle(el, 'transform', 'none');
+      }
+    },
+
+    measureSpans() {
+      const queue = FujuDomWeb.measureQueue;
+      if (queue.length === 0) return;
+      FujuDomWeb.measureQueue = [];
+      const pending = [];
+      for (const el of queue) {
+        el.__fujuQueued = false;
+        const info = el.__fujuText;
+        if (!info || !el.isConnected || !(info.expected > 0)) continue;
+        const key = FujuDomWeb.fontEpoch + '|' + el.__fujuKey;
+        const known = FujuDomWeb.widthCorrections.get(key);
+        if (known !== undefined) {
+          FujuDomWeb.applyCorrection(el, known);
+          continue;
+        }
+        FujuDomWeb.applyCorrection(el, null);
+        pending.push(el, key);
+      }
+      if (pending.length === 0) return;
+      const widths = [];
+      for (let i = 0; i < pending.length; i += 2) {
+        const el = pending[i];
+        widths.push(el.getBoundingClientRect().width / (el.__fujuScale || 1));
+      }
+      for (let i = 0; i < pending.length; i += 2) {
+        const el = pending[i];
+        const natural = widths[i >> 1];
+        if (!(natural > 0)) continue;
+        const info = el.__fujuText;
+        const diff = info.expected - natural;
+        let correction = null;
+        if (Math.abs(diff) > 0.1) {
+          correction = info.safe && info.chars > 0
+            ? { ls: diff / info.chars }
+            : { sx: Math.min(2, Math.max(0.5, info.expected / natural)) };
+        }
+        if (FujuDomWeb.widthCorrections.size >= 4096) FujuDomWeb.widthCorrections.clear();
+        FujuDomWeb.widthCorrections.set(pending[i + 1], correction);
+        FujuDomWeb.applyCorrection(el, correction);
+      }
+    },
+
+    // A font finished loading: spans already shown are measured again and put back on their baselines.
+    fontsChanged() {
+      FujuDomWeb.fontEpoch++;
+      FujuDomWeb.widthCorrections.clear();
+      FujuDomWeb.baselineOffsetCache.clear();
+      const surfaces = [...FujuDomWeb.windows.values(), ...FujuDomWeb.popups.values()];
+      for (const w of surfaces) {
+        if (w.closed || !w.surface) continue;
+        for (const el of w.surface.querySelectorAll('.fuju-text')) {
+          const b = el.__fujuBaseline;
+          if (b) {
+            const offset = FujuDomWeb.getBaselineOffset(b.family, b.weight, b.italic, b.size, b.lang);
+            FujuDomWeb.setStyle(el, 'top', (b.y - offset) + 'px');
+          }
+          FujuDomWeb.queueMeasure(el);
+        }
+      }
+      FujuDomWeb.measureSpans();
     },
 
     reconcileElement(parentFrame, kind, tag, isSvg) {
@@ -1208,9 +1348,12 @@ addToLibrary({
       return el;
     },
 
+    // Applies one frame and returns whether it could. A frame that throws part way leaves the surface as it got: the
+    // failure is logged once, and every frame is refused until one that starts with a reset, which the sink sends next.
     applyFrame(surfaceId, opsPtr, opsLength, stringsPtr, stringChars) {
       const w = FujuDomWeb.windows.get(surfaceId) || FujuDomWeb.popups.get(surfaceId);
-      if (!w || w.closed || !w.surface || opsLength <= 0) return;
+      if (!w || w.closed || !w.surface || opsLength <= 0) return true;
+      if (w.needsReset && HEAPU8[opsPtr] !== FujuDomWeb.OP_RESET) return false;
       if (!w.nodes) {
         w.nodes = new Map();
         w.nodes.set(0, w.surface);
@@ -1222,651 +1365,23 @@ addToLibrary({
       const prevSelStart = restoreNativeField && typeof prevActive.selectionStart === 'number' ? prevActive.selectionStart : null;
       const prevSelEnd = restoreNativeField && typeof prevActive.selectionEnd === 'number' ? prevActive.selectionEnd : null;
 
+      let applied = false;
       FujuDomWeb.applyingFrame = true;
       try {
-        const dv = new DataView(HEAPU8.buffer);
-        const u16Base = stringsPtr >> 1;
-        const readString = (offset, length) => {
-          if (length <= 0 || stringsPtr === 0 || offset < 0 || offset + length > stringChars) return '';
-          return UTF16ToString(stringsPtr + (offset << 1), length * 2);
-        };
-        void u16Base;
-
-        const stack = [{ el: w.surface, cursor: 0, ox: 0, oy: 0 }];
-        const end = opsPtr + opsLength;
-        let p = opsPtr;
-
-        while (p < end) {
-          const op = HEAPU8[p++];
-          const top = stack[stack.length - 1];
-          switch (op) {
-          case FujuDomWeb.OP_RESET: {
-            w.surface.replaceChildren();
-            w.nodes.clear();
-            w.nodes.set(0, w.surface);
-            if (w.paths) w.paths.clear();
-            top.cursor = 0;
-            top.ox = 0;
-            top.oy = 0;
-            break;
-          }
-          case FujuDomWeb.OP_FRAME_CLEAR: {
-            const r = HEAPU8[p++], g = HEAPU8[p++], b = HEAPU8[p++], a = HEAPU8[p++];
-            FujuDomWeb.setStyle(w.surface, 'backgroundColor', FujuDomWeb.rgbaCss(r, g, b, a));
-            break;
-          }
-          case FujuDomWeb.OP_BEGIN_NODE: {
-            const id = dv.getInt32(p, true); p += 4;
-            const x = dv.getFloat32(p, true); p += 4;
-            const y = dv.getFloat32(p, true); p += 4;
-            const width = dv.getFloat32(p, true); p += 4;
-            const height = dv.getFloat32(p, true); p += 4;
-            const testOff = dv.getInt32(p, true); p += 4;
-            const testLen = dv.getInt32(p, true); p += 4;
-            const el = FujuDomWeb.reconcileNodeElement(w, top, id);
-            FujuDomWeb.setStyle(el, 'left', (x - top.ox) + 'px');
-            FujuDomWeb.setStyle(el, 'top', (y - top.oy) + 'px');
-            FujuDomWeb.setStyle(el, 'width', width + 'px');
-            FujuDomWeb.setStyle(el, 'height', height + 'px');
-            if (testLen > 0) {
-              const testId = readString(testOff, testLen);
-              if (el.getAttribute('data-fuju-testid') !== testId) el.setAttribute('data-fuju-testid', testId);
-            } else if (el.hasAttribute('data-fuju-testid')) {
-              el.removeAttribute('data-fuju-testid');
-            }
-            stack.push({ el, cursor: 0, ox: 0, oy: 0 });
-            break;
-          }
-          case FujuDomWeb.OP_END_NODE: {
-            const finished = stack.pop();
-            FujuDomWeb.pruneChildren(w, finished.el, finished.cursor);
-            break;
-          }
-          case FujuDomWeb.OP_RETAIN_NODE: {
-            const id = dv.getInt32(p, true); p += 4;
-            const x = dv.getFloat32(p, true); p += 4;
-            const y = dv.getFloat32(p, true); p += 4;
-            const el = FujuDomWeb.reconcileNodeElement(w, top, id);
-            FujuDomWeb.setStyle(el, 'left', (x - top.ox) + 'px');
-            FujuDomWeb.setStyle(el, 'top', (y - top.oy) + 'px');
-            break;
-          }
-          case FujuDomWeb.OP_DROP_NODE: {
-            const id = dv.getInt32(p, true); p += 4;
-            const dropped = w.nodes.get(id);
-            if (dropped) {
-              FujuDomWeb.dropNodeElement(w, dropped);
-              dropped.remove();
-            }
-            break;
-          }
-          case FujuDomWeb.OP_FILL_QUAD: {
-            const x = dv.getFloat32(p, true); p += 4;
-            const y = dv.getFloat32(p, true); p += 4;
-            const width = dv.getFloat32(p, true); p += 4;
-            const height = dv.getFloat32(p, true); p += 4;
-            const bgR = HEAPU8[p++], bgG = HEAPU8[p++], bgB = HEAPU8[p++], bgA = HEAPU8[p++];
-            const bdR = HEAPU8[p++], bdG = HEAPU8[p++], bdB = HEAPU8[p++], bdA = HEAPU8[p++];
-            const bwL = dv.getFloat32(p, true); p += 4;
-            const bwT = dv.getFloat32(p, true); p += 4;
-            const bwR = dv.getFloat32(p, true); p += 4;
-            const bwB = dv.getFloat32(p, true); p += 4;
-            const rTL = dv.getFloat32(p, true); p += 4;
-            const rTR = dv.getFloat32(p, true); p += 4;
-            const rBR = dv.getFloat32(p, true); p += 4;
-            const rBL = dv.getFloat32(p, true); p += 4;
-
-            const el = FujuDomWeb.reconcileElement(top, 'quad', 'div', false);
-            if (!el.__fujuStyled) {
-              el.className = 'fuju-quad';
-              el.style.cssText = 'position:absolute;box-sizing:border-box;pointer-events:none;user-select:none;-webkit-user-select:none;';
-              el.__fujuStyled = true;
-            }
-            FujuDomWeb.setStyle(el, 'left', (x - top.ox) + 'px');
-            FujuDomWeb.setStyle(el, 'top', (y - top.oy) + 'px');
-            FujuDomWeb.setStyle(el, 'width', width + 'px');
-            FujuDomWeb.setStyle(el, 'height', height + 'px');
-            FujuDomWeb.setStyle(el, 'backgroundColor', FujuDomWeb.rgbaCss(bgR, bgG, bgB, bgA));
-            if (bdA > 0 && (bwL > 0 || bwT > 0 || bwR > 0 || bwB > 0)) {
-              FujuDomWeb.setStyle(el, 'borderStyle', 'solid');
-              FujuDomWeb.setStyle(el, 'borderColor', FujuDomWeb.rgbaCss(bdR, bdG, bdB, bdA));
-              FujuDomWeb.setStyle(el, 'borderWidth', bwT + 'px ' + bwR + 'px ' + bwB + 'px ' + bwL + 'px');
-            } else {
-              FujuDomWeb.setStyle(el, 'borderStyle', 'none');
-              FujuDomWeb.setStyle(el, 'borderWidth', '0px');
-            }
-            FujuDomWeb.setStyle(el, 'borderRadius', FujuDomWeb.radiiCss(rTL, rTR, rBR, rBL));
-            break;
-          }
-          case FujuDomWeb.OP_DRAW_SHADOW: {
-            const x = dv.getFloat32(p, true); p += 4;
-            const y = dv.getFloat32(p, true); p += 4;
-            const width = dv.getFloat32(p, true); p += 4;
-            const height = dv.getFloat32(p, true); p += 4;
-            const rTL = dv.getFloat32(p, true); p += 4;
-            const rTR = dv.getFloat32(p, true); p += 4;
-            const rBR = dv.getFloat32(p, true); p += 4;
-            const rBL = dv.getFloat32(p, true); p += 4;
-            const offX = dv.getFloat32(p, true); p += 4;
-            const offY = dv.getFloat32(p, true); p += 4;
-            const blur = dv.getFloat32(p, true); p += 4;
-            const spread = dv.getFloat32(p, true); p += 4;
-            const r = HEAPU8[p++], g = HEAPU8[p++], b = HEAPU8[p++], a = HEAPU8[p++];
-            const inset = HEAPU8[p++] !== 0;
-
-            const el = FujuDomWeb.reconcileElement(top, 'shadow', 'div', false);
-            if (!el.__fujuStyled) {
-              el.className = 'fuju-shadow';
-              el.style.cssText = 'position:absolute;background:transparent;pointer-events:none;user-select:none;-webkit-user-select:none;';
-              el.__fujuStyled = true;
-            }
-            FujuDomWeb.setStyle(el, 'left', (x - top.ox) + 'px');
-            FujuDomWeb.setStyle(el, 'top', (y - top.oy) + 'px');
-            FujuDomWeb.setStyle(el, 'width', width + 'px');
-            FujuDomWeb.setStyle(el, 'height', height + 'px');
-            FujuDomWeb.setStyle(el, 'borderRadius', FujuDomWeb.radiiCss(rTL, rTR, rBR, rBL));
-            FujuDomWeb.setStyle(el, 'boxShadow', (inset ? 'inset ' : '') + offX + 'px ' + offY + 'px ' + blur + 'px ' + spread + 'px ' + FujuDomWeb.rgbaCss(r, g, b, a));
-            break;
-          }
-          case FujuDomWeb.OP_DRAW_UNDERLINE: {
-            const x = dv.getFloat32(p, true); p += 4;
-            const y = dv.getFloat32(p, true); p += 4;
-            const width = dv.getFloat32(p, true); p += 4;
-            const height = dv.getFloat32(p, true); p += 4;
-            const r = HEAPU8[p++], g = HEAPU8[p++], b = HEAPU8[p++], a = HEAPU8[p++];
-            const wavy = HEAPU8[p++] !== 0;
-            const colorCss = FujuDomWeb.rgbaCss(r, g, b, a);
-            if (!wavy) {
-              const el = FujuDomWeb.reconcileElement(top, 'underline', 'div', false);
-              if (!el.__fujuStyled) {
-                el.className = 'fuju-underline';
-                el.style.cssText = 'position:absolute;pointer-events:none;user-select:none;-webkit-user-select:none;';
-                el.__fujuStyled = true;
-              }
-              FujuDomWeb.setStyle(el, 'left', (x - top.ox) + 'px');
-              FujuDomWeb.setStyle(el, 'top', (y - top.oy) + 'px');
-              FujuDomWeb.setStyle(el, 'width', width + 'px');
-              FujuDomWeb.setStyle(el, 'height', Math.max(1, height) + 'px');
-              FujuDomWeb.setStyle(el, 'backgroundColor', colorCss);
-            } else {
-              const svg = FujuDomWeb.reconcileElement(top, 'underline-wavy', 'svg', true);
-              svg.setAttribute('class', 'fuju-underline-wavy');
-              const strokeW = Math.max(1, height * 0.55);
-              const waveH = Math.max(3, height * 2);
-              const period = Math.max(4, waveH * 1.4);
-              svg.style.cssText = 'position:absolute;left:' + (x - top.ox) + 'px;top:' + (y - top.oy - strokeW) +
-                'px;width:' + width + 'px;height:' + waveH + 'px;overflow:visible;pointer-events:none;';
-              let path = svg.firstChild;
-              if (!path || path.tagName !== 'path') {
-                path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-                svg.replaceChildren(path);
-              }
-              let d = 'M 0 ' + (waveH * 0.5).toFixed(2);
-              const half = period * 0.5;
-              const amp = waveH * 0.4;
-              const midY = waveH * 0.5;
-              for (let cur = 0, step = 0; cur < width; cur += half, step++) {
-                const next = Math.min(width, cur + half);
-                const cpY = (step & 1) === 0 ? midY - amp : midY + amp;
-                d += ' Q ' + ((cur + next) * 0.5).toFixed(2) + ' ' + cpY.toFixed(2) + ' ' + next.toFixed(2) + ' ' + midY.toFixed(2);
-              }
-              path.setAttribute('d', d);
-              path.setAttribute('fill', 'none');
-              path.setAttribute('stroke', colorCss);
-              path.setAttribute('stroke-width', strokeW.toFixed(2));
-            }
-            break;
-          }
-          case FujuDomWeb.OP_PUSH_CLIP: {
-            const x = dv.getFloat32(p, true); p += 4;
-            const y = dv.getFloat32(p, true); p += 4;
-            const width = dv.getFloat32(p, true); p += 4;
-            const height = dv.getFloat32(p, true); p += 4;
-            const rTL = dv.getFloat32(p, true); p += 4;
-            const rTR = dv.getFloat32(p, true); p += 4;
-            const rBR = dv.getFloat32(p, true); p += 4;
-            const rBL = dv.getFloat32(p, true); p += 4;
-            const el = FujuDomWeb.reconcileElement(top, 'clip', 'div', false);
-            if (!el.__fujuStyled) {
-              el.className = 'fuju-clip';
-              el.style.cssText = 'position:absolute;overflow:hidden;pointer-events:none;';
-              el.__fujuStyled = true;
-            }
-            FujuDomWeb.setStyle(el, 'left', (x - top.ox) + 'px');
-            FujuDomWeb.setStyle(el, 'top', (y - top.oy) + 'px');
-            FujuDomWeb.setStyle(el, 'width', width + 'px');
-            FujuDomWeb.setStyle(el, 'height', height + 'px');
-            FujuDomWeb.setStyle(el, 'borderRadius', FujuDomWeb.radiiCss(rTL, rTR, rBR, rBL));
-            stack.push({ el, cursor: 0, ox: x, oy: y });
-            break;
-          }
-          case FujuDomWeb.OP_POP_CLIP: {
-            const finished = stack.pop();
-            FujuDomWeb.pruneChildren(w, finished.el, finished.cursor);
-            break;
-          }
-          case FujuDomWeb.OP_PUSH_LAYER: {
-            const flags = HEAPU8[p++];
-            const opacity = dv.getFloat32(p, true); p += 4;
-            const hasBounds = (flags & 1) !== 0;
-            let x = top.ox, y = top.oy, width = 0, height = 0, rTL = 0, rTR = 0, rBR = 0, rBL = 0;
-            if (hasBounds) {
-              x = dv.getFloat32(p, true); p += 4;
-              y = dv.getFloat32(p, true); p += 4;
-              width = dv.getFloat32(p, true); p += 4;
-              height = dv.getFloat32(p, true); p += 4;
-              rTL = dv.getFloat32(p, true); p += 4;
-              rTR = dv.getFloat32(p, true); p += 4;
-              rBR = dv.getFloat32(p, true); p += 4;
-              rBL = dv.getFloat32(p, true); p += 4;
-            }
-            let backdropBlur = 0, contentBlur = 0;
-            if ((flags & 2) !== 0) { backdropBlur = dv.getFloat32(p, true); p += 4; }
-            if ((flags & 4) !== 0) { contentBlur = dv.getFloat32(p, true); p += 4; }
-
-            const el = FujuDomWeb.reconcileElement(top, 'layer', 'div', false);
-            if (!el.__fujuStyled) {
-              el.className = 'fuju-layer';
-              el.style.cssText = 'position:absolute;pointer-events:none;';
-              el.__fujuStyled = true;
-            }
-            if (hasBounds) {
-              FujuDomWeb.setStyle(el, 'left', (x - top.ox) + 'px');
-              FujuDomWeb.setStyle(el, 'top', (y - top.oy) + 'px');
-              FujuDomWeb.setStyle(el, 'width', width + 'px');
-              FujuDomWeb.setStyle(el, 'height', height + 'px');
-              FujuDomWeb.setStyle(el, 'overflow', 'hidden');
-              FujuDomWeb.setStyle(el, 'borderRadius', FujuDomWeb.radiiCss(rTL, rTR, rBR, rBL));
-            } else {
-              FujuDomWeb.setStyle(el, 'left', '0px');
-              FujuDomWeb.setStyle(el, 'top', '0px');
-              FujuDomWeb.setStyle(el, 'width', contentBlur > 0 ? '100%' : '0px');
-              FujuDomWeb.setStyle(el, 'height', contentBlur > 0 ? '100%' : '0px');
-              FujuDomWeb.setStyle(el, 'overflow', 'visible');
-              FujuDomWeb.setStyle(el, 'borderRadius', '0px');
-            }
-            FujuDomWeb.setStyle(el, 'opacity', opacity >= 1 ? '1' : opacity.toFixed(4));
-            const bd = backdropBlur > 0 ? 'blur(' + backdropBlur.toFixed(2) + 'px)' : 'none';
-            const ct = contentBlur > 0 ? 'blur(' + contentBlur.toFixed(2) + 'px)' : 'none';
-            FujuDomWeb.setStyle(el, 'backdropFilter', bd);
-            FujuDomWeb.setStyle(el, 'webkitBackdropFilter', bd);
-            FujuDomWeb.setStyle(el, 'filter', ct);
-            stack.push({ el, cursor: 0, ox: hasBounds ? x : top.ox, oy: hasBounds ? y : top.oy });
-            break;
-          }
-          case FujuDomWeb.OP_POP_LAYER: {
-            const finished = stack.pop();
-            FujuDomWeb.pruneChildren(w, finished.el, finished.cursor);
-            break;
-          }
-          case FujuDomWeb.OP_PUSH_TRANSFORM: {
-            const tx = dv.getFloat32(p, true); p += 4;
-            const ty = dv.getFloat32(p, true); p += 4;
-            const scale = dv.getFloat32(p, true); p += 4;
-            const px = dv.getFloat32(p, true); p += 4;
-            const py = dv.getFloat32(p, true); p += 4;
-            const el = FujuDomWeb.reconcileElement(top, 'transform', 'div', false);
-            if (!el.__fujuStyled) {
-              el.className = 'fuju-transform';
-              el.style.cssText = 'position:absolute;left:0;top:0;width:0;height:0;overflow:visible;pointer-events:none;';
-              el.__fujuStyled = true;
-            }
-            FujuDomWeb.setStyle(el, 'transformOrigin', (px - top.ox) + 'px ' + (py - top.oy) + 'px');
-            FujuDomWeb.setStyle(el, 'transform', 'translate(' + tx + 'px,' + ty + 'px) scale(' + scale + ')');
-            stack.push({ el, cursor: 0, ox: top.ox, oy: top.oy });
-            break;
-          }
-          case FujuDomWeb.OP_POP_TRANSFORM: {
-            const finished = stack.pop();
-            FujuDomWeb.pruneChildren(w, finished.el, finished.cursor);
-            break;
-          }
-          case FujuDomWeb.OP_DRAW_GLYPH_SPAN: {
-            const x = dv.getFloat32(p, true); p += 4;
-            const baselineY = dv.getFloat32(p, true); p += 4;
-            const fontSize = dv.getFloat32(p, true); p += 4;
-            const expectedAdvance = dv.getFloat32(p, true); p += 4;
-            const r = HEAPU8[p++], g = HEAPU8[p++], b = HEAPU8[p++], a = HEAPU8[p++];
-            const flags = HEAPU8[p++];
-            const weight = dv.getInt32(p, true); p += 4;
-            const famOff = dv.getInt32(p, true); p += 4;
-            const famLen = dv.getInt32(p, true); p += 4;
-            const langOff = dv.getInt32(p, true); p += 4;
-            const langLen = dv.getInt32(p, true); p += 4;
-            const txtOff = dv.getInt32(p, true); p += 4;
-            const txtLen = dv.getInt32(p, true); p += 4;
-
-            const cssFamily = famLen > 0 ? readString(famOff, famLen) : 'sans-serif';
-            const lang = langLen > 0 ? readString(langOff, langLen) : '';
-            const text = readString(txtOff, txtLen);
-            const rtl = (flags & 1) !== 0;
-            const italic = (flags & 2) !== 0;
-            const synBold = (flags & 4) !== 0;
-            const synItalic = (flags & 8) !== 0;
-
-            const el = FujuDomWeb.reconcileElement(top, 'text', 'span', false);
-            if (!el.__fujuStyled) {
-              el.className = 'fuju-text';
-              el.style.cssText = 'position:absolute;white-space:pre;line-height:0;pointer-events:none;user-select:none;-webkit-user-select:none;font-kerning:normal;font-variant-ligatures:common-ligatures contextual;';
-              el.__fujuStyled = true;
-            }
-            const offset = FujuDomWeb.getBaselineOffset(cssFamily, weight, italic, fontSize, lang);
-            FujuDomWeb.setStyle(el, 'left', (x - top.ox) + 'px');
-            FujuDomWeb.setStyle(el, 'top', (baselineY - top.oy - offset) + 'px');
-            FujuDomWeb.setStyle(el, 'fontFamily', cssFamily);
-            FujuDomWeb.setStyle(el, 'fontSize', fontSize + 'px');
-            FujuDomWeb.setStyle(el, 'fontWeight', String(weight));
-            FujuDomWeb.setStyle(el, 'fontStyle', italic ? 'italic' : 'normal');
-            const syn = (synBold && synItalic) ? 'weight style' : synBold ? 'weight' : synItalic ? 'style' : 'none';
-            FujuDomWeb.setStyle(el, 'fontSynthesis', syn);
-            FujuDomWeb.setStyle(el, 'letterSpacing', synBold ? (fontSize / 24) + 'px' : 'normal');
-            FujuDomWeb.setStyle(el, 'color', FujuDomWeb.rgbaCss(r, g, b, a));
-            FujuDomWeb.setStyle(el, 'direction', rtl ? 'rtl' : 'ltr');
-            FujuDomWeb.setStyle(el, 'unicodeBidi', rtl ? 'bidi-override' : 'normal');
-            if (lang) {
-              if (el.lang !== lang) el.lang = lang;
-            } else if (el.hasAttribute('lang')) {
-              el.removeAttribute('lang');
-            }
-            if (el.textContent !== text) el.textContent = text;
-            el.__fujuAdvance = expectedAdvance;
-            el.__fujuBaselineY = baselineY;
-            break;
-          }
-          case FujuDomWeb.OP_DRAW_GLYPH_CANVAS: {
-            const x = dv.getFloat32(p, true); p += 4;
-            const y = dv.getFloat32(p, true); p += 4;
-            const width = dv.getFloat32(p, true); p += 4;
-            const height = dv.getFloat32(p, true); p += 4;
-            const pxW = dv.getInt32(p, true); p += 4;
-            const pxH = dv.getInt32(p, true); p += 4;
-            const byteLen = dv.getInt32(p, true); p += 4;
-            const el = FujuDomWeb.reconcileElement(top, 'glyph-canvas', 'canvas', false);
-            if (!el.__fujuStyled) {
-              el.className = 'fuju-glyph-canvas';
-              el.style.cssText = 'position:absolute;pointer-events:none;user-select:none;-webkit-user-select:none;';
-              el.__fujuStyled = true;
-            }
-            FujuDomWeb.setStyle(el, 'left', (x - top.ox) + 'px');
-            FujuDomWeb.setStyle(el, 'top', (y - top.oy) + 'px');
-            FujuDomWeb.setStyle(el, 'width', width + 'px');
-            FujuDomWeb.setStyle(el, 'height', height + 'px');
-            if (el.width !== pxW) el.width = pxW;
-            if (el.height !== pxH) el.height = pxH;
-            if (byteLen > 0 && pxW > 0 && pxH > 0) {
-              const ctx = el.getContext('2d');
-              if (ctx) {
-                const imgData = new ImageData(new Uint8ClampedArray(HEAPU8.slice(p, p + byteLen).buffer), pxW, pxH);
-                ctx.putImageData(imgData, 0, 0);
-              }
-            }
-            p += byteLen;
-            break;
-          }
-          case FujuDomWeb.OP_DEFINE_PATH: {
-            const pathKey = dv.getInt32(p, true); p += 4;
-            const dOff = dv.getInt32(p, true); p += 4;
-            const dLen = dv.getInt32(p, true); p += 4;
-            if (!w.paths) w.paths = new Map();
-            w.paths.set(pathKey, readString(dOff, dLen));
-            break;
-          }
-          case FujuDomWeb.OP_DRAW_PATH: {
-            const pathKey = dv.getInt32(p, true); p += 4;
-            let d = '';
-            if (pathKey === 0) {
-              const dOff = dv.getInt32(p, true); p += 4;
-              const dLen = dv.getInt32(p, true); p += 4;
-              d = readString(dOff, dLen);
-            } else if (w.paths) {
-              d = w.paths.get(pathKey) || '';
-            }
-            const fillRule = HEAPU8[p++] === 1 ? 'evenodd' : 'nonzero';
-            const originX = dv.getFloat32(p, true); p += 4;
-            const originY = dv.getFloat32(p, true); p += 4;
-            const scale = dv.getFloat32(p, true); p += 4;
-            const mirrorAxis = dv.getFloat32(p, true); p += 4;
-            const brushKind = HEAPU8[p++];
-            const isStroke = HEAPU8[p++] !== 0;
-
-            let strokeWidth = 0, strokeJoin = 0, strokeCap = 0, miterLimit = 4;
-            if (isStroke) {
-              strokeWidth = dv.getFloat32(p, true); p += 4;
-              strokeJoin = HEAPU8[p++];
-              strokeCap = HEAPU8[p++];
-              miterLimit = dv.getFloat32(p, true); p += 4;
-            }
-
-            let solidCss = 'none';
-            let gP0 = 0, gP1 = 0, gP2 = 0, gP3 = 0, gP4 = 0, gP5 = 0;
-            let stops = null;
-            if (brushKind === 0) {
-              const r = HEAPU8[p++], g = HEAPU8[p++], b = HEAPU8[p++], a = HEAPU8[p++];
-              solidCss = FujuDomWeb.rgbaCss(r, g, b, a);
-            } else {
-              if (brushKind === 1) {
-                gP0 = dv.getFloat32(p, true); p += 4;
-                gP1 = dv.getFloat32(p, true); p += 4;
-                gP2 = dv.getFloat32(p, true); p += 4;
-                gP3 = dv.getFloat32(p, true); p += 4;
-              } else {
-                gP0 = dv.getFloat32(p, true); p += 4;
-                gP1 = dv.getFloat32(p, true); p += 4;
-                gP2 = dv.getFloat32(p, true); p += 4;
-                gP3 = dv.getFloat32(p, true); p += 4;
-                gP4 = dv.getFloat32(p, true); p += 4;
-                gP5 = dv.getFloat32(p, true); p += 4;
-              }
-              const stopCount = dv.getInt32(p, true); p += 4;
-              stops = [];
-              for (let s = 0; s < stopCount; s++) {
-                const offset = dv.getFloat32(p, true); p += 4;
-                const sr = HEAPU8[p++], sg = HEAPU8[p++], sb = HEAPU8[p++], sa = HEAPU8[p++];
-                stops.push([offset, sr, sg, sb, sa]);
-              }
-            }
-
-            const svg = FujuDomWeb.reconcileElement(top, 'svg', 'svg', true);
-            if (!svg.__fujuStyled) {
-              const ns = 'http://www.w3.org/2000/svg';
-              svg.setAttribute('class', 'fuju-svg');
-              svg.style.cssText = 'position:absolute;width:1px;height:1px;overflow:visible;pointer-events:none;user-select:none;-webkit-user-select:none;';
-              const gEl = document.createElementNS(ns, 'g');
-              const pathEl = document.createElementNS(ns, 'path');
-              gEl.appendChild(pathEl);
-              svg.appendChild(gEl);
-              svg.__fujuG = gEl;
-              svg.__fujuPath = pathEl;
-              svg.__fujuStyled = true;
-            }
-            FujuDomWeb.setStyle(svg, 'left', (originX - top.ox) + 'px');
-            FujuDomWeb.setStyle(svg, 'top', (originY - top.oy) + 'px');
-
-            const gEl = svg.__fujuG;
-            const pathEl = svg.__fujuPath;
-            if (Number.isFinite(mirrorAxis)) {
-              gEl.setAttribute('transform', 'translate(' + (2 * mirrorAxis * scale) + ',0) scale(' + (-scale) + ',' + scale + ')');
-            } else if (scale !== 1) {
-              gEl.setAttribute('transform', 'scale(' + scale + ')');
-            } else if (gEl.hasAttribute('transform')) {
-              gEl.removeAttribute('transform');
-            }
-
-            let paintValue = solidCss;
-            if (brushKind !== 0 && stops) {
-              const ns = 'http://www.w3.org/2000/svg';
-              if (!svg.__fujuGradId) svg.__fujuGradId = 'fuju-g-' + (++FujuDomWeb.nextGradId);
-              let defs = svg.__fujuDefs;
-              if (!defs) {
-                defs = document.createElementNS(ns, 'defs');
-                svg.insertBefore(defs, gEl);
-                svg.__fujuDefs = defs;
-              }
-              const tag = brushKind === 1 ? 'linearGradient' : 'radialGradient';
-              let grad = defs.firstChild;
-              if (!grad || grad.tagName !== tag) {
-                grad = document.createElementNS(ns, tag);
-                grad.setAttribute('id', svg.__fujuGradId);
-                defs.replaceChildren(grad);
-              }
-              grad.setAttribute('gradientUnits', 'userSpaceOnUse');
-              if (brushKind === 1) {
-                grad.setAttribute('x1', String(gP0));
-                grad.setAttribute('y1', String(gP1));
-                grad.setAttribute('x2', String(gP2));
-                grad.setAttribute('y2', String(gP3));
-                grad.removeAttribute('cx'); grad.removeAttribute('cy'); grad.removeAttribute('r'); grad.removeAttribute('gradientTransform');
-              } else {
-                grad.setAttribute('cx', '0');
-                grad.setAttribute('cy', '0');
-                grad.setAttribute('r', '1');
-                grad.setAttribute('gradientTransform', 'matrix(' + gP0 + ' ' + gP1 + ' ' + gP2 + ' ' + gP3 + ' ' + gP4 + ' ' + gP5 + ')');
-                grad.removeAttribute('x1'); grad.removeAttribute('y1'); grad.removeAttribute('x2'); grad.removeAttribute('y2');
-              }
-              for (let s = 0; s < stops.length; s++) {
-                let stopEl = grad.children[s];
-                if (!stopEl) {
-                  stopEl = document.createElementNS(ns, 'stop');
-                  grad.appendChild(stopEl);
-                }
-                const st = stops[s];
-                stopEl.setAttribute('offset', String(st[0]));
-                stopEl.setAttribute('stop-color', 'rgb(' + st[1] + ',' + st[2] + ',' + st[3] + ')');
-                stopEl.setAttribute('stop-opacity', (st[4] / 255).toFixed(4));
-              }
-              while (grad.children.length > stops.length) grad.lastElementChild.remove();
-              paintValue = 'url(#' + svg.__fujuGradId + ')';
-            } else if (svg.__fujuDefs) {
-              svg.__fujuDefs.remove();
-              svg.__fujuDefs = null;
-            }
-
-            if (pathEl.getAttribute('d') !== d) pathEl.setAttribute('d', d);
-            if (isStroke) {
-              pathEl.setAttribute('fill', 'none');
-              pathEl.removeAttribute('fill-rule');
-              pathEl.setAttribute('stroke', paintValue);
-              pathEl.setAttribute('stroke-width', String(strokeWidth));
-              pathEl.setAttribute('stroke-linejoin', strokeJoin === 1 ? 'round' : strokeJoin === 2 ? 'bevel' : 'miter');
-              pathEl.setAttribute('stroke-linecap', strokeCap === 1 ? 'round' : strokeCap === 2 ? 'square' : 'butt');
-              pathEl.setAttribute('stroke-miterlimit', String(miterLimit));
-            } else {
-              pathEl.setAttribute('fill', paintValue);
-              pathEl.setAttribute('fill-rule', fillRule);
-              pathEl.removeAttribute('stroke');
-              pathEl.removeAttribute('stroke-width');
-              pathEl.removeAttribute('stroke-linejoin');
-              pathEl.removeAttribute('stroke-linecap');
-              pathEl.removeAttribute('stroke-miterlimit');
-            }
-            break;
-          }
-          case FujuDomWeb.OP_DRAW_IMAGE: {
-            const bitmapId = dv.getInt32(p, true); p += 4;
-            const version = dv.getInt32(p, true); p += 4;
-            const sx = dv.getFloat32(p, true); p += 4;
-            const sy = dv.getFloat32(p, true); p += 4;
-            const sw = dv.getFloat32(p, true); p += 4;
-            const sh = dv.getFloat32(p, true); p += 4;
-            const dx = dv.getFloat32(p, true); p += 4;
-            const dy = dv.getFloat32(p, true); p += 4;
-            const dw = dv.getFloat32(p, true); p += 4;
-            const dh = dv.getFloat32(p, true); p += 4;
-            const rTL = dv.getFloat32(p, true); p += 4;
-            const rTR = dv.getFloat32(p, true); p += 4;
-            const rBR = dv.getFloat32(p, true); p += 4;
-            const rBL = dv.getFloat32(p, true); p += 4;
-            const tR = HEAPU8[p++], tG = HEAPU8[p++], tB = HEAPU8[p++], tA = HEAPU8[p++];
-            const nearest = HEAPU8[p++] !== 0;
-
-            const el = FujuDomWeb.reconcileElement(top, 'image', 'canvas', false);
-            if (!el.__fujuStyled) {
-              el.className = 'fuju-image';
-              el.style.cssText = 'position:absolute;pointer-events:none;user-select:none;-webkit-user-select:none;';
-              el.__fujuStyled = true;
-            }
-            const dpr = window.devicePixelRatio || 1;
-            const cw = Math.max(1, Math.round(dw * dpr));
-            const ch = Math.max(1, Math.round(dh * dpr));
-            FujuDomWeb.setStyle(el, 'left', (dx - top.ox) + 'px');
-            FujuDomWeb.setStyle(el, 'top', (dy - top.oy) + 'px');
-            FujuDomWeb.setStyle(el, 'width', dw + 'px');
-            FujuDomWeb.setStyle(el, 'height', dh + 'px');
-            FujuDomWeb.setStyle(el, 'borderRadius', FujuDomWeb.radiiCss(rTL, rTR, rBR, rBL));
-            FujuDomWeb.setStyle(el, 'imageRendering', nearest ? 'pixelated' : 'auto');
-            FujuDomWeb.setStyle(el, 'opacity', tA >= 255 ? '1' : (tA / 255).toFixed(4));
-
-            const imgKey = bitmapId + '|' + version + '|' + sx + '|' + sy + '|' + sw + '|' + sh + '|' + cw + '|' + ch + '|' + tR + '|' + tG + '|' + tB + '|' + (nearest ? 1 : 0);
-            if (el.__fujuImgKey !== imgKey) {
-              el.__fujuImgKey = imgKey;
-              if (el.width !== cw) el.width = cw;
-              if (el.height !== ch) el.height = ch;
-              const srcCanvas = w.bitmaps && w.bitmaps.get(bitmapId);
-              const ctx = el.getContext('2d');
-              if (srcCanvas && ctx) {
-                ctx.imageSmoothingEnabled = !nearest;
-                ctx.globalCompositeOperation = 'source-over';
-                ctx.clearRect(0, 0, cw, ch);
-                ctx.drawImage(srcCanvas, sx, sy, sw, sh, 0, 0, cw, ch);
-                if (tR !== 255 || tG !== 255 || tB !== 255) {
-                  ctx.globalCompositeOperation = 'multiply';
-                  ctx.fillStyle = 'rgb(' + tR + ',' + tG + ',' + tB + ')';
-                  ctx.fillRect(0, 0, cw, ch);
-                  ctx.globalCompositeOperation = 'destination-in';
-                  ctx.drawImage(srcCanvas, sx, sy, sw, sh, 0, 0, cw, ch);
-                  ctx.globalCompositeOperation = 'source-over';
-                }
-              }
-            }
-            break;
-          }
-          case FujuDomWeb.OP_RELEASE_BITMAP: {
-            const bitmapId = dv.getInt32(p, true); p += 4;
-            if (w.bitmaps) w.bitmaps.delete(bitmapId);
-            break;
-          }
-          case FujuDomWeb.OP_PLACE_TEXT_FIELD: {
-            const fieldId = dv.getInt32(p, true); p += 4;
-            const x = dv.getFloat32(p, true); p += 4;
-            const y = dv.getFloat32(p, true); p += 4;
-            const width = dv.getFloat32(p, true); p += 4;
-            const height = dv.getFloat32(p, true); p += 4;
-            const f = FujuDomWeb.fields.get(fieldId);
-            if (f && !f.disposed && f.el) {
-              const parent = top.el;
-              const existing = parent.children[top.cursor];
-              if (existing !== f.el) {
-                if (existing) parent.insertBefore(f.el, existing);
-                else parent.appendChild(f.el);
-              }
-              top.cursor++;
-              FujuDomWeb.setStyle(f.el, 'left', (x - top.ox) + 'px');
-              FujuDomWeb.setStyle(f.el, 'top', (y - top.oy) + 'px');
-              FujuDomWeb.setStyle(f.el, 'width', Math.max(1, width) + 'px');
-              FujuDomWeb.setStyle(f.el, 'height', Math.max(1, height) + 'px');
-              if (f.pendingFocus && f.el.isConnected && document.activeElement !== f.el) {
-                f.pendingFocus = false;
-                f.suppressFocus = true;
-                f.suppressSelection = true;
-                f.el.focus({ preventScroll: true });
-                FujuDomWeb.setFieldSelectionDom(f.el, f.selStart, f.selEnd);
-                f.suppressSelection = false;
-                f.suppressFocus = false;
-              }
-            }
-            break;
-          }
-          default: {
-            p = end;
-            break;
-          }
+        FujuDomWeb.readFrame(w, opsPtr, opsLength, stringsPtr, stringChars);
+        applied = true;
+        w.needsReset = false;
+      } catch (e) {
+        w.needsReset = true;
+        if (!w.frameErrorLogged) {
+          w.frameErrorLogged = true;
+          console.error('Fuju: a frame could not be applied; the window is painted again in full.', e);
         }
-      }
-
-      FujuDomWeb.pruneChildren(w, w.surface, stack[0].cursor);
       } finally {
         FujuDomWeb.applyingFrame = false;
       }
+
+      if (applied) FujuDomWeb.measureSpans();
 
       if (restoreNativeField && prevActive.isConnected && document.activeElement !== prevActive) {
         if (prevField) prevField.suppressFocus = true;
@@ -1878,6 +1393,657 @@ addToLibrary({
         if (prevField) prevField.suppressSelection = false;
         if (prevField) prevField.suppressFocus = false;
       }
+      return applied;
+    },
+
+    // Reads a frame the way DomPaintSink writes it (Presentation/DomPaintSink.cs); anything else throws.
+    readFrame(w, opsPtr, opsLength, stringsPtr, stringChars) {
+      const dv = new DataView(HEAPU8.buffer);
+      const end = opsPtr + opsLength;
+      const readString = (offset, length) => {
+        if (length === 0) return '';
+        if (length < 0 || offset < 0 || offset + length > stringChars || stringsPtr === 0) throw new Error('Frame string out of range');
+        return FujuDomWeb.utf16(stringsPtr + (offset << 1), length);
+      };
+      const clip = FujuDomWeb.clipValue();
+
+      const stack = [{ el: w.surface, cursor: 0, ox: 0, oy: 0, scale: 1 }];
+      let p = opsPtr;
+
+      while (p < end) {
+        const op = HEAPU8[p++];
+        const top = stack[stack.length - 1];
+        switch (op) {
+        case FujuDomWeb.OP_RESET: {
+          w.surface.replaceChildren();
+          w.nodes.clear();
+          w.nodes.set(0, w.surface);
+          if (w.glyphImages) w.glyphImages.clear();
+          stack.length = 1;
+          top.cursor = 0;
+          break;
+        }
+        case FujuDomWeb.OP_FRAME_CLEAR: {
+          const r = HEAPU8[p++], g = HEAPU8[p++], b = HEAPU8[p++], a = HEAPU8[p++];
+          FujuDomWeb.setStyle(w.surface, 'backgroundColor', FujuDomWeb.rgbaCss(r, g, b, a));
+          break;
+        }
+        case FujuDomWeb.OP_BEGIN_NODE: {
+          const id = dv.getInt32(p, true); p += 4;
+          const x = dv.getFloat32(p, true); p += 4;
+          const y = dv.getFloat32(p, true); p += 4;
+          const width = dv.getFloat32(p, true); p += 4;
+          const height = dv.getFloat32(p, true); p += 4;
+          const testOff = dv.getInt32(p, true); p += 4;
+          const testLen = dv.getInt32(p, true); p += 4;
+          const el = FujuDomWeb.reconcileNodeElement(w, top, id);
+          FujuDomWeb.setStyle(el, 'left', (x - top.ox) + 'px');
+          FujuDomWeb.setStyle(el, 'top', (y - top.oy) + 'px');
+          FujuDomWeb.setStyle(el, 'width', width + 'px');
+          FujuDomWeb.setStyle(el, 'height', height + 'px');
+          FujuDomWeb.setAttr(el, 'data-fuju-testid', testLen > 0 ? readString(testOff, testLen) : null);
+          stack.push({ el, cursor: 0, ox: 0, oy: 0, scale: top.scale });
+          break;
+        }
+        case FujuDomWeb.OP_END_NODE: {
+          if (stack.length <= 1) throw new Error('EndNode without a node');
+          const finished = stack.pop();
+          FujuDomWeb.pruneChildren(w, finished.el, finished.cursor);
+          break;
+        }
+        case FujuDomWeb.OP_RETAIN_NODE: {
+          const id = dv.getInt32(p, true); p += 4;
+          const x = dv.getFloat32(p, true); p += 4;
+          const y = dv.getFloat32(p, true); p += 4;
+          if (!w.nodes.has(id)) throw new Error('Retained node ' + id + ' is unknown');
+          const el = FujuDomWeb.reconcileNodeElement(w, top, id);
+          FujuDomWeb.setStyle(el, 'left', (x - top.ox) + 'px');
+          FujuDomWeb.setStyle(el, 'top', (y - top.oy) + 'px');
+          break;
+        }
+        case FujuDomWeb.OP_DROP_NODE: {
+          const id = dv.getInt32(p, true); p += 4;
+          const dropped = w.nodes.get(id);
+          if (dropped) {
+            FujuDomWeb.dropNodeElement(w, dropped);
+            dropped.remove();
+          }
+          break;
+        }
+        case FujuDomWeb.OP_FILL_QUAD: {
+          const x = dv.getFloat32(p, true); p += 4;
+          const y = dv.getFloat32(p, true); p += 4;
+          const width = dv.getFloat32(p, true); p += 4;
+          const height = dv.getFloat32(p, true); p += 4;
+          const bgR = HEAPU8[p++], bgG = HEAPU8[p++], bgB = HEAPU8[p++], bgA = HEAPU8[p++];
+          const bdR = HEAPU8[p++], bdG = HEAPU8[p++], bdB = HEAPU8[p++], bdA = HEAPU8[p++];
+          const bwL = dv.getFloat32(p, true); p += 4;
+          const bwT = dv.getFloat32(p, true); p += 4;
+          const bwR = dv.getFloat32(p, true); p += 4;
+          const bwB = dv.getFloat32(p, true); p += 4;
+          const rTL = dv.getFloat32(p, true); p += 4;
+          const rTR = dv.getFloat32(p, true); p += 4;
+          const rBR = dv.getFloat32(p, true); p += 4;
+          const rBL = dv.getFloat32(p, true); p += 4;
+
+          const el = FujuDomWeb.reconcileElement(top, 'quad', 'div', false);
+          if (!el.__fujuStyled) {
+            el.className = 'fuju-quad';
+            el.style.cssText = 'position:absolute;box-sizing:border-box;pointer-events:none;user-select:none;-webkit-user-select:none;';
+            el.__fujuStyled = true;
+          }
+          FujuDomWeb.setStyle(el, 'left', (x - top.ox) + 'px');
+          FujuDomWeb.setStyle(el, 'top', (y - top.oy) + 'px');
+          FujuDomWeb.setStyle(el, 'width', width + 'px');
+          FujuDomWeb.setStyle(el, 'height', height + 'px');
+          FujuDomWeb.setStyle(el, 'backgroundColor', FujuDomWeb.rgbaCss(bgR, bgG, bgB, bgA));
+          if (bdA > 0 && (bwL > 0 || bwT > 0 || bwR > 0 || bwB > 0)) {
+            FujuDomWeb.setStyle(el, 'borderStyle', 'solid');
+            FujuDomWeb.setStyle(el, 'borderColor', FujuDomWeb.rgbaCss(bdR, bdG, bdB, bdA));
+            FujuDomWeb.setStyle(el, 'borderWidth', bwT + 'px ' + bwR + 'px ' + bwB + 'px ' + bwL + 'px');
+          } else {
+            FujuDomWeb.setStyle(el, 'borderStyle', 'none');
+            FujuDomWeb.setStyle(el, 'borderWidth', '0px');
+          }
+          FujuDomWeb.setStyle(el, 'borderRadius', FujuDomWeb.radiiCss(rTL, rTR, rBR, rBL));
+          break;
+        }
+        case FujuDomWeb.OP_DRAW_SHADOW: {
+          const x = dv.getFloat32(p, true); p += 4;
+          const y = dv.getFloat32(p, true); p += 4;
+          const width = dv.getFloat32(p, true); p += 4;
+          const height = dv.getFloat32(p, true); p += 4;
+          const rTL = dv.getFloat32(p, true); p += 4;
+          const rTR = dv.getFloat32(p, true); p += 4;
+          const rBR = dv.getFloat32(p, true); p += 4;
+          const rBL = dv.getFloat32(p, true); p += 4;
+          const offX = dv.getFloat32(p, true); p += 4;
+          const offY = dv.getFloat32(p, true); p += 4;
+          const blur = dv.getFloat32(p, true); p += 4;
+          const spread = dv.getFloat32(p, true); p += 4;
+          const r = HEAPU8[p++], g = HEAPU8[p++], b = HEAPU8[p++], a = HEAPU8[p++];
+          const inset = HEAPU8[p++] !== 0;
+
+          const el = FujuDomWeb.reconcileElement(top, 'shadow', 'div', false);
+          if (!el.__fujuStyled) {
+            el.className = 'fuju-shadow';
+            el.style.cssText = 'position:absolute;background:transparent;pointer-events:none;user-select:none;-webkit-user-select:none;';
+            el.__fujuStyled = true;
+          }
+          FujuDomWeb.setStyle(el, 'left', (x - top.ox) + 'px');
+          FujuDomWeb.setStyle(el, 'top', (y - top.oy) + 'px');
+          FujuDomWeb.setStyle(el, 'width', width + 'px');
+          FujuDomWeb.setStyle(el, 'height', height + 'px');
+          FujuDomWeb.setStyle(el, 'borderRadius', FujuDomWeb.radiiCss(rTL, rTR, rBR, rBL));
+          FujuDomWeb.setStyle(el, 'boxShadow', (inset ? 'inset ' : '') + offX + 'px ' + offY + 'px ' + blur + 'px ' + spread + 'px ' + FujuDomWeb.rgbaCss(r, g, b, a));
+          break;
+        }
+        case FujuDomWeb.OP_DRAW_UNDERLINE: {
+          const x = dv.getFloat32(p, true); p += 4;
+          const y = dv.getFloat32(p, true); p += 4;
+          const width = dv.getFloat32(p, true); p += 4;
+          const height = dv.getFloat32(p, true); p += 4;
+          const r = HEAPU8[p++], g = HEAPU8[p++], b = HEAPU8[p++], a = HEAPU8[p++];
+          const wavy = HEAPU8[p++] !== 0;
+          const colorCss = FujuDomWeb.rgbaCss(r, g, b, a);
+          if (!wavy) {
+            const el = FujuDomWeb.reconcileElement(top, 'underline', 'div', false);
+            if (!el.__fujuStyled) {
+              el.className = 'fuju-underline';
+              el.style.cssText = 'position:absolute;pointer-events:none;user-select:none;-webkit-user-select:none;';
+              el.__fujuStyled = true;
+            }
+            FujuDomWeb.setStyle(el, 'left', (x - top.ox) + 'px');
+            FujuDomWeb.setStyle(el, 'top', (y - top.oy) + 'px');
+            FujuDomWeb.setStyle(el, 'width', width + 'px');
+            FujuDomWeb.setStyle(el, 'height', Math.max(1, height) + 'px');
+            FujuDomWeb.setStyle(el, 'backgroundColor', colorCss);
+          } else {
+            const svg = FujuDomWeb.reconcileElement(top, 'underline-wavy', 'svg', true);
+            if (!svg.__fujuStyled) {
+              svg.setAttribute('class', 'fuju-underline-wavy');
+              svg.style.cssText = 'position:absolute;overflow:visible;pointer-events:none;';
+              const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+              path.setAttribute('fill', 'none');
+              svg.appendChild(path);
+              svg.__fujuPath = path;
+              svg.__fujuStyled = true;
+            }
+            const strokeW = Math.max(1, height * 0.55);
+            const waveH = Math.max(3, height * 2);
+            FujuDomWeb.setStyle(svg, 'left', (x - top.ox) + 'px');
+            FujuDomWeb.setStyle(svg, 'top', (y - top.oy - strokeW) + 'px');
+            FujuDomWeb.setStyle(svg, 'width', width + 'px');
+            FujuDomWeb.setStyle(svg, 'height', waveH + 'px');
+            const path = svg.__fujuPath;
+            const shape = width + '|' + height;
+            if (svg.__fujuShape !== shape) {
+              svg.__fujuShape = shape;
+              const period = Math.max(4, waveH * 1.4);
+              const half = period * 0.5;
+              const amp = waveH * 0.4;
+              const midY = waveH * 0.5;
+              let d = 'M 0 ' + midY.toFixed(2);
+              for (let cur = 0, step = 0; cur < width; cur += half, step++) {
+                const next = Math.min(width, cur + half);
+                const cpY = (step & 1) === 0 ? midY - amp : midY + amp;
+                d += ' Q ' + ((cur + next) * 0.5).toFixed(2) + ' ' + cpY.toFixed(2) + ' ' + next.toFixed(2) + ' ' + midY.toFixed(2);
+              }
+              path.setAttribute('d', d);
+            }
+            FujuDomWeb.setAttr(path, 'stroke', colorCss);
+            FujuDomWeb.setAttr(path, 'stroke-width', strokeW.toFixed(2));
+          }
+          break;
+        }
+        case FujuDomWeb.OP_PUSH_CLIP: {
+          const x = dv.getFloat32(p, true); p += 4;
+          const y = dv.getFloat32(p, true); p += 4;
+          const width = dv.getFloat32(p, true); p += 4;
+          const height = dv.getFloat32(p, true); p += 4;
+          const rTL = dv.getFloat32(p, true); p += 4;
+          const rTR = dv.getFloat32(p, true); p += 4;
+          const rBR = dv.getFloat32(p, true); p += 4;
+          const rBL = dv.getFloat32(p, true); p += 4;
+          const el = FujuDomWeb.reconcileElement(top, 'clip', 'div', false);
+          if (!el.__fujuStyled) {
+            el.className = 'fuju-clip';
+            el.style.cssText = 'position:absolute;pointer-events:none;overflow:' + clip + ';';
+            el.__fujuStyled = true;
+          }
+          FujuDomWeb.setStyle(el, 'left', (x - top.ox) + 'px');
+          FujuDomWeb.setStyle(el, 'top', (y - top.oy) + 'px');
+          FujuDomWeb.setStyle(el, 'width', width + 'px');
+          FujuDomWeb.setStyle(el, 'height', height + 'px');
+          FujuDomWeb.setStyle(el, 'borderRadius', FujuDomWeb.radiiCss(rTL, rTR, rBR, rBL));
+          stack.push({ el, cursor: 0, ox: x, oy: y, scale: top.scale });
+          break;
+        }
+        case FujuDomWeb.OP_POP_CLIP:
+        case FujuDomWeb.OP_POP_LAYER:
+        case FujuDomWeb.OP_POP_TRANSFORM: {
+          if (stack.length <= 1) throw new Error('Pop without a push');
+          const finished = stack.pop();
+          FujuDomWeb.pruneChildren(w, finished.el, finished.cursor);
+          break;
+        }
+        case FujuDomWeb.OP_PUSH_LAYER: {
+          const flags = HEAPU8[p++];
+          const opacity = dv.getFloat32(p, true); p += 4;
+          const hasBounds = (flags & 1) !== 0;
+          let x = top.ox, y = top.oy, width = 0, height = 0, rTL = 0, rTR = 0, rBR = 0, rBL = 0;
+          if (hasBounds) {
+            x = dv.getFloat32(p, true); p += 4;
+            y = dv.getFloat32(p, true); p += 4;
+            width = dv.getFloat32(p, true); p += 4;
+            height = dv.getFloat32(p, true); p += 4;
+            rTL = dv.getFloat32(p, true); p += 4;
+            rTR = dv.getFloat32(p, true); p += 4;
+            rBR = dv.getFloat32(p, true); p += 4;
+            rBL = dv.getFloat32(p, true); p += 4;
+          }
+          let backdropBlur = 0, contentBlur = 0;
+          if ((flags & 2) !== 0) { backdropBlur = dv.getFloat32(p, true); p += 4; }
+          if ((flags & 4) !== 0) { contentBlur = dv.getFloat32(p, true); p += 4; }
+
+          const el = FujuDomWeb.reconcileElement(top, 'layer', 'div', false);
+          if (!el.__fujuStyled) {
+            el.className = 'fuju-layer';
+            el.style.cssText = 'position:absolute;pointer-events:none;';
+            el.__fujuStyled = true;
+          }
+          if (hasBounds) {
+            FujuDomWeb.setStyle(el, 'left', (x - top.ox) + 'px');
+            FujuDomWeb.setStyle(el, 'top', (y - top.oy) + 'px');
+            FujuDomWeb.setStyle(el, 'width', width + 'px');
+            FujuDomWeb.setStyle(el, 'height', height + 'px');
+            FujuDomWeb.setStyle(el, 'overflow', clip);
+            FujuDomWeb.setStyle(el, 'borderRadius', FujuDomWeb.radiiCss(rTL, rTR, rBR, rBL));
+          } else {
+            FujuDomWeb.setStyle(el, 'left', '0px');
+            FujuDomWeb.setStyle(el, 'top', '0px');
+            FujuDomWeb.setStyle(el, 'width', contentBlur > 0 ? '100%' : '0px');
+            FujuDomWeb.setStyle(el, 'height', contentBlur > 0 ? '100%' : '0px');
+            FujuDomWeb.setStyle(el, 'overflow', 'visible');
+            FujuDomWeb.setStyle(el, 'borderRadius', '0px');
+          }
+          FujuDomWeb.setStyle(el, 'opacity', opacity >= 1 ? '1' : opacity.toFixed(4));
+          const bd = backdropBlur > 0 ? 'blur(' + backdropBlur.toFixed(2) + 'px)' : 'none';
+          const ct = contentBlur > 0 ? 'blur(' + contentBlur.toFixed(2) + 'px)' : 'none';
+          FujuDomWeb.setStyle(el, 'backdropFilter', bd);
+          FujuDomWeb.setStyle(el, 'webkitBackdropFilter', bd);
+          FujuDomWeb.setStyle(el, 'filter', ct);
+          stack.push({ el, cursor: 0, ox: hasBounds ? x : top.ox, oy: hasBounds ? y : top.oy, scale: top.scale });
+          break;
+        }
+        case FujuDomWeb.OP_PUSH_TRANSFORM: {
+          const tx = dv.getFloat32(p, true); p += 4;
+          const ty = dv.getFloat32(p, true); p += 4;
+          const scale = dv.getFloat32(p, true); p += 4;
+          const px = dv.getFloat32(p, true); p += 4;
+          const py = dv.getFloat32(p, true); p += 4;
+          const el = FujuDomWeb.reconcileElement(top, 'transform', 'div', false);
+          if (!el.__fujuStyled) {
+            el.className = 'fuju-transform';
+            el.style.cssText = 'position:absolute;left:0;top:0;width:0;height:0;overflow:visible;pointer-events:none;';
+            el.__fujuStyled = true;
+          }
+          FujuDomWeb.setStyle(el, 'transformOrigin', (px - top.ox) + 'px ' + (py - top.oy) + 'px');
+          FujuDomWeb.setStyle(el, 'transform', 'translate(' + tx + 'px,' + ty + 'px) scale(' + scale + ')');
+          stack.push({ el, cursor: 0, ox: top.ox, oy: top.oy, scale: top.scale * (scale > 0 ? scale : 1) });
+          break;
+        }
+        case FujuDomWeb.OP_DRAW_GLYPH_SPAN: {
+          const x = dv.getFloat32(p, true); p += 4;
+          const baselineY = dv.getFloat32(p, true); p += 4;
+          const fontSize = dv.getFloat32(p, true); p += 4;
+          const expectedAdvance = dv.getFloat32(p, true); p += 4;
+          const r = HEAPU8[p++], g = HEAPU8[p++], b = HEAPU8[p++], a = HEAPU8[p++];
+          const flags = HEAPU8[p++];
+          const weight = dv.getInt32(p, true); p += 4;
+          const famOff = dv.getInt32(p, true); p += 4;
+          const famLen = dv.getInt32(p, true); p += 4;
+          const langOff = dv.getInt32(p, true); p += 4;
+          const langLen = dv.getInt32(p, true); p += 4;
+          const txtOff = dv.getInt32(p, true); p += 4;
+          const txtLen = dv.getInt32(p, true); p += 4;
+
+          const cssFamily = famLen > 0 ? readString(famOff, famLen) : 'sans-serif';
+          const lang = readString(langOff, langLen);
+          const text = readString(txtOff, txtLen);
+          const rtl = (flags & 1) !== 0;
+          const italic = (flags & 2) !== 0;
+
+          const el = FujuDomWeb.reconcileElement(top, 'text', 'span', false);
+          if (!el.__fujuStyled) {
+            el.className = 'fuju-text';
+            el.style.cssText = FujuDomWeb.TEXT_CSS;
+            el.__fujuStyled = true;
+          }
+          const key = cssFamily + '|' + weight + '|' + flags + '|' + fontSize + '|' + lang + '|' + expectedAdvance + '|' + text;
+          if (el.__fujuKey !== key) {
+            el.__fujuKey = key;
+            const synBold = (flags & 4) !== 0;
+            const synItalic = (flags & 8) !== 0;
+            FujuDomWeb.setStyle(el, 'fontFamily', cssFamily);
+            FujuDomWeb.setStyle(el, 'fontSize', fontSize + 'px');
+            FujuDomWeb.setStyle(el, 'fontWeight', String(weight));
+            FujuDomWeb.setStyle(el, 'fontStyle', italic ? 'italic' : 'normal');
+            FujuDomWeb.setStyle(el, 'fontSynthesis', (synBold && synItalic) ? 'weight style' : synBold ? 'weight' : synItalic ? 'style' : 'none');
+            FujuDomWeb.setStyle(el, 'direction', rtl ? 'rtl' : 'ltr');
+            FujuDomWeb.setStyle(el, 'unicodeBidi', rtl ? 'bidi-override' : 'normal');
+            FujuDomWeb.setAttr(el, 'lang', lang || null);
+            if (el.textContent !== text) el.textContent = text;
+            el.__fujuText = { expected: expectedAdvance, safe: (flags & 16) !== 0, chars: text.length };
+            FujuDomWeb.queueMeasure(el);
+          }
+          el.__fujuScale = top.scale;
+          const offset = FujuDomWeb.getBaselineOffset(cssFamily, weight, italic, fontSize, lang);
+          const base = el.__fujuBaseline || (el.__fujuBaseline = {});
+          base.family = cssFamily; base.weight = weight; base.italic = italic; base.size = fontSize; base.lang = lang; base.y = baselineY - top.oy;
+          FujuDomWeb.setStyle(el, 'left', (x - top.ox) + 'px');
+          FujuDomWeb.setStyle(el, 'top', (baselineY - top.oy - offset) + 'px');
+          FujuDomWeb.setStyle(el, 'color', FujuDomWeb.rgbaCss(r, g, b, a));
+          // What HarfRust laid the span out as, for the verification scripts.
+          el.__fujuAdvance = expectedAdvance;
+          el.__fujuBaselineY = baselineY;
+          break;
+        }
+        case FujuDomWeb.OP_DEFINE_GLYPH_IMAGE: {
+          const id = dv.getInt32(p, true); p += 4;
+          const pxW = dv.getInt32(p, true); p += 4;
+          const pxH = dv.getInt32(p, true); p += 4;
+          const byteLen = dv.getInt32(p, true); p += 4;
+          if (pxW <= 0 || pxH <= 0 || byteLen !== pxW * pxH * 4 || p + byteLen > end) throw new Error('Bad glyph image ' + id);
+          if (!w.glyphImages) w.glyphImages = new Map();
+          w.glyphImages.set(id, new ImageData(new Uint8ClampedArray(HEAPU8.slice(p, p + byteLen).buffer), pxW, pxH));
+          p += byteLen;
+          break;
+        }
+        case FujuDomWeb.OP_DRAW_GLYPH_IMAGE: {
+          const id = dv.getInt32(p, true); p += 4;
+          const x = dv.getFloat32(p, true); p += 4;
+          const y = dv.getFloat32(p, true); p += 4;
+          const width = dv.getFloat32(p, true); p += 4;
+          const height = dv.getFloat32(p, true); p += 4;
+          const image = w.glyphImages && w.glyphImages.get(id);
+          if (!image) throw new Error('Glyph image ' + id + ' is unknown');
+          const el = FujuDomWeb.reconcileElement(top, 'glyph-image', 'canvas', false);
+          if (!el.__fujuStyled) {
+            el.className = 'fuju-glyph-image';
+            el.style.cssText = 'position:absolute;pointer-events:none;user-select:none;-webkit-user-select:none;';
+            el.__fujuStyled = true;
+          }
+          FujuDomWeb.setStyle(el, 'left', (x - top.ox) + 'px');
+          FujuDomWeb.setStyle(el, 'top', (y - top.oy) + 'px');
+          FujuDomWeb.setStyle(el, 'width', width + 'px');
+          FujuDomWeb.setStyle(el, 'height', height + 'px');
+          if (el.__fujuImage !== image) {
+            el.__fujuImage = image;
+            if (el.width !== image.width) el.width = image.width;
+            if (el.height !== image.height) el.height = image.height;
+            const ctx = el.getContext('2d');
+            if (ctx) ctx.putImageData(image, 0, 0);
+          }
+          break;
+        }
+        case FujuDomWeb.OP_RELEASE_GLYPH_IMAGE: {
+          const id = dv.getInt32(p, true); p += 4;
+          if (w.glyphImages) w.glyphImages.delete(id);
+          break;
+        }
+        case FujuDomWeb.OP_DRAW_PATH: {
+          const pathKey = dv.getInt32(p, true); p += 4;
+          const dOff = dv.getInt32(p, true); p += 4;
+          const dLen = dv.getInt32(p, true); p += 4;
+          const fillRule = HEAPU8[p++] === 1 ? 'evenodd' : 'nonzero';
+          const originX = dv.getFloat32(p, true); p += 4;
+          const originY = dv.getFloat32(p, true); p += 4;
+          const scale = dv.getFloat32(p, true); p += 4;
+          const mirrorAxis = dv.getFloat32(p, true); p += 4;
+          const brushKind = HEAPU8[p++];
+          const isStroke = HEAPU8[p++] !== 0;
+
+          let strokeWidth = 0, strokeJoin = 0, strokeCap = 0, miterLimit = 4;
+          if (isStroke) {
+            strokeWidth = dv.getFloat32(p, true); p += 4;
+            strokeJoin = HEAPU8[p++];
+            strokeCap = HEAPU8[p++];
+            miterLimit = dv.getFloat32(p, true); p += 4;
+          }
+
+          let solidCss = 'none';
+          let gP0 = 0, gP1 = 0, gP2 = 0, gP3 = 0, gP4 = 0, gP5 = 0;
+          let stops = null;
+          if (brushKind === 0) {
+            const r = HEAPU8[p++], g = HEAPU8[p++], b = HEAPU8[p++], a = HEAPU8[p++];
+            solidCss = FujuDomWeb.rgbaCss(r, g, b, a);
+          } else {
+            if (brushKind === 1) {
+              gP0 = dv.getFloat32(p, true); p += 4;
+              gP1 = dv.getFloat32(p, true); p += 4;
+              gP2 = dv.getFloat32(p, true); p += 4;
+              gP3 = dv.getFloat32(p, true); p += 4;
+            } else if (brushKind === 2) {
+              gP0 = dv.getFloat32(p, true); p += 4;
+              gP1 = dv.getFloat32(p, true); p += 4;
+              gP2 = dv.getFloat32(p, true); p += 4;
+              gP3 = dv.getFloat32(p, true); p += 4;
+              gP4 = dv.getFloat32(p, true); p += 4;
+              gP5 = dv.getFloat32(p, true); p += 4;
+            } else {
+              throw new Error('Unknown brush ' + brushKind);
+            }
+            const stopCount = dv.getInt32(p, true); p += 4;
+            if (stopCount < 0 || p + stopCount * 8 > end) throw new Error('Bad gradient stops');
+            stops = [];
+            for (let s = 0; s < stopCount; s++) {
+              const offset = dv.getFloat32(p, true); p += 4;
+              const sr = HEAPU8[p++], sg = HEAPU8[p++], sb = HEAPU8[p++], sa = HEAPU8[p++];
+              stops.push([offset, sr, sg, sb, sa]);
+            }
+          }
+
+          const svg = FujuDomWeb.reconcileElement(top, 'svg', 'svg', true);
+          if (!svg.__fujuStyled) {
+            const ns = 'http://www.w3.org/2000/svg';
+            svg.setAttribute('class', 'fuju-svg');
+            svg.style.cssText = 'position:absolute;width:1px;height:1px;overflow:visible;pointer-events:none;user-select:none;-webkit-user-select:none;';
+            const gEl = document.createElementNS(ns, 'g');
+            const pathEl = document.createElementNS(ns, 'path');
+            gEl.appendChild(pathEl);
+            svg.appendChild(gEl);
+            svg.__fujuG = gEl;
+            svg.__fujuPath = pathEl;
+            svg.__fujuStyled = true;
+          }
+          FujuDomWeb.setStyle(svg, 'left', (originX - top.ox) + 'px');
+          FujuDomWeb.setStyle(svg, 'top', (originY - top.oy) + 'px');
+
+          const gEl = svg.__fujuG;
+          const pathEl = svg.__fujuPath;
+          FujuDomWeb.setAttr(gEl, 'transform', Number.isFinite(mirrorAxis)
+            ? 'translate(' + (2 * mirrorAxis * scale) + ',0) scale(' + (-scale) + ',' + scale + ')'
+            : scale !== 1 ? 'scale(' + scale + ')' : null);
+
+          let paintValue = solidCss;
+          if (stops) {
+            const ns = 'http://www.w3.org/2000/svg';
+            if (!svg.__fujuGradId) svg.__fujuGradId = 'fuju-g-' + (++FujuDomWeb.nextGradId);
+            let defs = svg.__fujuDefs;
+            if (!defs) {
+              defs = document.createElementNS(ns, 'defs');
+              svg.insertBefore(defs, gEl);
+              svg.__fujuDefs = defs;
+            }
+            const tag = brushKind === 1 ? 'linearGradient' : 'radialGradient';
+            let grad = defs.firstChild;
+            if (!grad || grad.tagName !== tag) {
+              grad = document.createElementNS(ns, tag);
+              grad.setAttribute('id', svg.__fujuGradId);
+              grad.setAttribute('gradientUnits', 'userSpaceOnUse');
+              defs.replaceChildren(grad);
+            }
+            if (brushKind === 1) {
+              FujuDomWeb.setAttr(grad, 'x1', String(gP0));
+              FujuDomWeb.setAttr(grad, 'y1', String(gP1));
+              FujuDomWeb.setAttr(grad, 'x2', String(gP2));
+              FujuDomWeb.setAttr(grad, 'y2', String(gP3));
+            } else {
+              FujuDomWeb.setAttr(grad, 'cx', '0');
+              FujuDomWeb.setAttr(grad, 'cy', '0');
+              FujuDomWeb.setAttr(grad, 'r', '1');
+              FujuDomWeb.setAttr(grad, 'gradientTransform', 'matrix(' + gP0 + ' ' + gP1 + ' ' + gP2 + ' ' + gP3 + ' ' + gP4 + ' ' + gP5 + ')');
+            }
+            for (let s = 0; s < stops.length; s++) {
+              let stopEl = grad.children[s];
+              if (!stopEl) {
+                stopEl = document.createElementNS(ns, 'stop');
+                grad.appendChild(stopEl);
+              }
+              const st = stops[s];
+              FujuDomWeb.setAttr(stopEl, 'offset', String(st[0]));
+              FujuDomWeb.setAttr(stopEl, 'stop-color', 'rgb(' + st[1] + ',' + st[2] + ',' + st[3] + ')');
+              FujuDomWeb.setAttr(stopEl, 'stop-opacity', (st[4] / 255).toFixed(4));
+            }
+            while (grad.children.length > stops.length) grad.lastElementChild.remove();
+            paintValue = 'url(#' + svg.__fujuGradId + ')';
+          } else if (svg.__fujuDefs) {
+            svg.__fujuDefs.remove();
+            svg.__fujuDefs = null;
+          }
+
+          // A path with a key is the same path wherever the key is: its data is read only when the key changes.
+          if (pathKey === 0 || svg.__fujuPathKey !== pathKey) {
+            svg.__fujuPathKey = pathKey;
+            FujuDomWeb.setAttr(pathEl, 'd', readString(dOff, dLen));
+          }
+          if (isStroke) {
+            FujuDomWeb.setAttr(pathEl, 'fill', 'none');
+            FujuDomWeb.setAttr(pathEl, 'fill-rule', null);
+            FujuDomWeb.setAttr(pathEl, 'stroke', paintValue);
+            FujuDomWeb.setAttr(pathEl, 'stroke-width', String(strokeWidth));
+            FujuDomWeb.setAttr(pathEl, 'stroke-linejoin', strokeJoin === 1 ? 'round' : strokeJoin === 2 ? 'bevel' : 'miter');
+            FujuDomWeb.setAttr(pathEl, 'stroke-linecap', strokeCap === 1 ? 'round' : strokeCap === 2 ? 'square' : 'butt');
+            FujuDomWeb.setAttr(pathEl, 'stroke-miterlimit', String(miterLimit));
+          } else {
+            FujuDomWeb.setAttr(pathEl, 'fill', paintValue);
+            FujuDomWeb.setAttr(pathEl, 'fill-rule', fillRule);
+            FujuDomWeb.setAttr(pathEl, 'stroke', null);
+            FujuDomWeb.setAttr(pathEl, 'stroke-width', null);
+            FujuDomWeb.setAttr(pathEl, 'stroke-linejoin', null);
+            FujuDomWeb.setAttr(pathEl, 'stroke-linecap', null);
+            FujuDomWeb.setAttr(pathEl, 'stroke-miterlimit', null);
+          }
+          break;
+        }
+        case FujuDomWeb.OP_DRAW_IMAGE: {
+          const bitmapId = dv.getInt32(p, true); p += 4;
+          const version = dv.getInt32(p, true); p += 4;
+          const sx = dv.getFloat32(p, true); p += 4;
+          const sy = dv.getFloat32(p, true); p += 4;
+          const sw = dv.getFloat32(p, true); p += 4;
+          const sh = dv.getFloat32(p, true); p += 4;
+          const dx = dv.getFloat32(p, true); p += 4;
+          const dy = dv.getFloat32(p, true); p += 4;
+          const dw = dv.getFloat32(p, true); p += 4;
+          const dh = dv.getFloat32(p, true); p += 4;
+          const rTL = dv.getFloat32(p, true); p += 4;
+          const rTR = dv.getFloat32(p, true); p += 4;
+          const rBR = dv.getFloat32(p, true); p += 4;
+          const rBL = dv.getFloat32(p, true); p += 4;
+          const tR = HEAPU8[p++], tG = HEAPU8[p++], tB = HEAPU8[p++], tA = HEAPU8[p++];
+          const nearest = HEAPU8[p++] !== 0;
+
+          const el = FujuDomWeb.reconcileElement(top, 'image', 'canvas', false);
+          if (!el.__fujuStyled) {
+            el.className = 'fuju-image';
+            el.style.cssText = 'position:absolute;pointer-events:none;user-select:none;-webkit-user-select:none;';
+            el.__fujuStyled = true;
+          }
+          const dpr = window.devicePixelRatio || 1;
+          const cw = Math.max(1, Math.round(dw * dpr));
+          const ch = Math.max(1, Math.round(dh * dpr));
+          FujuDomWeb.setStyle(el, 'left', (dx - top.ox) + 'px');
+          FujuDomWeb.setStyle(el, 'top', (dy - top.oy) + 'px');
+          FujuDomWeb.setStyle(el, 'width', dw + 'px');
+          FujuDomWeb.setStyle(el, 'height', dh + 'px');
+          FujuDomWeb.setStyle(el, 'borderRadius', FujuDomWeb.radiiCss(rTL, rTR, rBR, rBL));
+          FujuDomWeb.setStyle(el, 'imageRendering', nearest ? 'pixelated' : 'auto');
+          FujuDomWeb.setStyle(el, 'opacity', tA >= 255 ? '1' : (tA / 255).toFixed(4));
+
+          // The source canvas is part of the key: a bitmap id given out again is a new canvas.
+          const srcCanvas = w.bitmaps && w.bitmaps.get(bitmapId);
+          const imgKey = version + '|' + sx + '|' + sy + '|' + sw + '|' + sh + '|' + cw + '|' + ch + '|' + tR + '|' + tG + '|' + tB + '|' + (nearest ? 1 : 0);
+          if (el.__fujuImgKey !== imgKey || el.__fujuSource !== srcCanvas) {
+            el.__fujuImgKey = imgKey;
+            el.__fujuSource = srcCanvas;
+            if (el.width !== cw) el.width = cw;
+            if (el.height !== ch) el.height = ch;
+            const ctx = el.getContext('2d');
+            if (ctx) {
+              ctx.globalCompositeOperation = 'source-over';
+              ctx.clearRect(0, 0, cw, ch);
+            }
+            if (srcCanvas && ctx) {
+              ctx.imageSmoothingEnabled = !nearest;
+              ctx.drawImage(srcCanvas, sx, sy, sw, sh, 0, 0, cw, ch);
+              if (tR !== 255 || tG !== 255 || tB !== 255) {
+                ctx.globalCompositeOperation = 'multiply';
+                ctx.fillStyle = 'rgb(' + tR + ',' + tG + ',' + tB + ')';
+                ctx.fillRect(0, 0, cw, ch);
+                ctx.globalCompositeOperation = 'destination-in';
+                ctx.drawImage(srcCanvas, sx, sy, sw, sh, 0, 0, cw, ch);
+                ctx.globalCompositeOperation = 'source-over';
+              }
+            }
+          }
+          break;
+        }
+        case FujuDomWeb.OP_RELEASE_BITMAP: {
+          const bitmapId = dv.getInt32(p, true); p += 4;
+          if (w.bitmaps) w.bitmaps.delete(bitmapId);
+          break;
+        }
+        case FujuDomWeb.OP_PLACE_TEXT_FIELD: {
+          const fieldId = dv.getInt32(p, true); p += 4;
+          const x = dv.getFloat32(p, true); p += 4;
+          const y = dv.getFloat32(p, true); p += 4;
+          const width = dv.getFloat32(p, true); p += 4;
+          const height = dv.getFloat32(p, true); p += 4;
+          const f = FujuDomWeb.fields.get(fieldId);
+          if (f && !f.disposed && f.el) {
+            const parent = top.el;
+            const existing = parent.children[top.cursor];
+            if (existing !== f.el) {
+              if (existing) parent.insertBefore(f.el, existing);
+              else parent.appendChild(f.el);
+            }
+            top.cursor++;
+            FujuDomWeb.setStyle(f.el, 'left', (x - top.ox) + 'px');
+            FujuDomWeb.setStyle(f.el, 'top', (y - top.oy) + 'px');
+            FujuDomWeb.setStyle(f.el, 'width', Math.max(1, width) + 'px');
+            FujuDomWeb.setStyle(f.el, 'height', Math.max(1, height) + 'px');
+            if (f.pendingFocus && f.el.isConnected && document.activeElement !== f.el) {
+              f.pendingFocus = false;
+              f.suppressFocus = true;
+              f.suppressSelection = true;
+              f.el.focus({ preventScroll: true });
+              FujuDomWeb.setFieldSelectionDom(f.el, f.selStart, f.selEnd);
+              f.suppressSelection = false;
+              f.suppressFocus = false;
+            }
+          }
+          break;
+        }
+        default:
+          throw new Error('Unknown frame op ' + op + ' at ' + (p - 1 - opsPtr));
+        }
+        if (p > end) throw new Error('Frame op ' + op + ' read past the end');
+      }
+
+      if (stack.length !== 1) throw new Error('Frame ended inside ' + (stack.length - 1) + ' pushes');
+      FujuDomWeb.pruneChildren(w, w.surface, stack[0].cursor);
     },
   },
 
@@ -1944,13 +2110,13 @@ addToLibrary({
     element.className = main ? 'fuju-window fuju-main-window' : 'fuju-window fuju-secondary-window';
     element.setAttribute('data-fuju-window-id', String(id));
     if (main) {
-      element.style.cssText = 'position:absolute;inset:0;overflow:hidden;';
+      element.style.cssText = 'position:absolute;inset:0;overflow:hidden;overflow:clip;';
       const host = FujuDomWeb.hostElement();
       if (getComputedStyle(host).position === 'static') host.style.position = 'relative';
       host.appendChild(element);
       document.title = FujuDomWeb.text(title, titleLength);
     } else {
-      element.style.cssText = 'position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);overflow:hidden;' +
+      element.style.cssText = 'position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);overflow:hidden;overflow:clip;' +
         'width:' + width + 'px;height:' + height + 'px;max-width:100vw;max-height:100vh;' +
         'box-shadow:0 8px 32px rgba(0,0,0,.35);z-index:' + (1000 + id) + ';';
       element.setAttribute('aria-label', FujuDomWeb.text(title, titleLength));
@@ -1992,7 +2158,7 @@ addToLibrary({
     if (w.scaleQuery) w.scaleQuery.removeEventListener('change', w.onScale);
     if (w.a11yRoot) { w.a11yRoot.remove(); w.a11yRoot = null; }
     if (w.bitmaps) w.bitmaps.clear();
-    if (w.paths) w.paths.clear();
+    if (w.glyphImages) w.glyphImages.clear();
     w.element.remove();
     FujuDomWeb.windows.delete(id);
   }),
@@ -2048,7 +2214,7 @@ addToLibrary({
     element.className = 'fuju-popup';
     element.setAttribute('data-fuju-popup-id', String(id));
     element.style.cssText = 'position:fixed;left:' + left + 'px;top:' + top + 'px;width:' + width + 'px;height:' + height + 'px;' +
-      'overflow:hidden;visibility:hidden;z-index:' + (2000 + zIndex) + ';background:' + (opaque ? '#fff' : 'transparent') + ';';
+      'overflow:hidden;overflow:clip;visibility:hidden;z-index:' + (2000 + zIndex) + ';background:' + (opaque ? '#fff' : 'transparent') + ';';
     FujuDomWeb.layer().appendChild(element);
     const w = {
       id, ownerId, element, surface: null, closed: false, isPopup: true, cursor: 0,
@@ -2104,7 +2270,7 @@ addToLibrary({
     w.observer.disconnect();
     if (w.scaleQuery) w.scaleQuery.removeEventListener('change', w.onScale);
     if (w.bitmaps) w.bitmaps.clear();
-    if (w.paths) w.paths.clear();
+    if (w.glyphImages) w.glyphImages.clear();
     w.element.remove();
     FujuDomWeb.popups.delete(id);
     FujuDomWeb.windows.delete(id);
@@ -2112,7 +2278,7 @@ addToLibrary({
 
   fuju_domweb_apply_frame__deps: ['$FujuDomWeb'],
   fuju_domweb_apply_frame: (surfaceId, opsPtr, opsLength, stringsPtr, stringChars) => FujuDomWeb.guard(() => {
-    FujuDomWeb.applyFrame(surfaceId, opsPtr, opsLength, stringsPtr, stringChars);
+    return FujuDomWeb.applyFrame(surfaceId, opsPtr, opsLength, stringsPtr, stringChars) ? 1 : 0;
   }),
 
   fuju_domweb_bitmap_upload__deps: ['$FujuDomWeb'],
@@ -2249,7 +2415,6 @@ addToLibrary({
     FujuDomWeb.setStyle(el, 'fontStyle', italic ? 'italic' : 'normal');
     const syn = (synBold && synItalic) ? 'weight style' : synBold ? 'weight' : synItalic ? 'style' : 'none';
     FujuDomWeb.setStyle(el, 'fontSynthesis', syn);
-    FujuDomWeb.setStyle(el, 'letterSpacing', synBold ? (fontSize / 24) + 'px' : 'normal');
     FujuDomWeb.setStyle(el, 'color', FujuDomWeb.rgbaUintCss(fgRgba));
     FujuDomWeb.setStyle(el, 'caretColor', FujuDomWeb.rgbaUintCss(caretRgba));
     FujuDomWeb.setStyle(el, 'textAlign', alignment === 1 ? 'center' : alignment === 2 ? 'right' : alignment === 3 ? 'justify' : 'start');
@@ -2380,7 +2545,7 @@ addToLibrary({
     if (!root) {
       root = document.createElement('div');
       root.className = 'fuju-a11y';
-      root.style.cssText = 'position:absolute;inset:0;overflow:hidden;pointer-events:none;opacity:0;z-index:-2;';
+      root.style.cssText = 'position:absolute;inset:0;overflow:hidden;overflow:clip;pointer-events:none;opacity:0;z-index:-2;';
       w.element.appendChild(root);
       w.a11yRoot = root;
     }
@@ -2457,7 +2622,7 @@ addToLibrary({
       w.input.blur();
       w.password.blur();
       w.composing = false;
-      if (hadFocus) FujuDomWeb.focusHiddenInput(target);
+      if (hadFocus) FujuDomWeb.focusHiddenInput(w, target);
       w.discardComposition = false;
     }
     w.textInput = { active: !!active, purpose };
@@ -2471,7 +2636,7 @@ addToLibrary({
     const focused = document.activeElement;
     if (focused !== w.input && focused !== w.password) return;
     if (was.active && !active) focused.blur();
-    FujuDomWeb.focusHiddenInput(target);
+    FujuDomWeb.focusHiddenInput(w, target);
   }),
 
   fuju_domweb_post_wake__deps: ['$FujuDomWeb'],
@@ -2642,7 +2807,7 @@ addToLibrary({
       face.load().then(
         (loaded) => {
           document.fonts.add(loaded);
-          FujuDomWeb.baselineOffsetCache.clear();
+          FujuDomWeb.fontsChanged();
           done(0);
         },
         () => done(-1));

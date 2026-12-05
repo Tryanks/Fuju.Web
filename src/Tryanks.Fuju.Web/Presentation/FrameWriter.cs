@@ -110,6 +110,34 @@ internal sealed class FrameWriter
         WriteInt32(text.Length);
     }
 
+    /// <summary>
+    /// Room for at least <paramref name="chars"/> more characters in the string area, to format into directly; finish
+    /// with <see cref="CommitStringRef"/>.
+    /// </summary>
+    public Span<char> ReserveString(int chars)
+    {
+        int needed = _stringLength + chars;
+        if (needed > _strings.Length)
+            Array.Resize(ref _strings, Math.Max(needed, _strings.Length * 2));
+        return _strings.AsSpan(_stringLength, chars);
+    }
+
+    /// <summary>Keeps the first <paramref name="length"/> characters formatted into <see cref="ReserveString"/>'s span and writes their reference.</summary>
+    public void CommitStringRef(int length)
+    {
+        if (length <= 0)
+        {
+            WriteInt32(0);
+            WriteInt32(0);
+            return;
+        }
+
+        int offset = _stringLength;
+        _stringLength += length;
+        WriteInt32(offset);
+        WriteInt32(length);
+    }
+
     public void WriteBytes(ReadOnlySpan<byte> bytes)
     {
         WriteInt32(bytes.Length);

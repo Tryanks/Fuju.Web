@@ -21,10 +21,11 @@ internal enum FrameOp : byte
     PushTransform = 14,
     PopTransform = 15,
     DrawGlyphSpan = 16,
-    DrawGlyphCanvas = 17,
-    DefinePath = 18,
+    DrawGlyphImage = 17,
+    DefineGlyphImage = 18,
     DrawPath = 19,
     DrawImage = 20,
     ReleaseBitmap = 21,
     PlaceTextField = 22,
+    ReleaseGlyphImage = 23,
 }

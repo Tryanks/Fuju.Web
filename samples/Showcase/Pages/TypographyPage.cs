@@ -60,6 +60,12 @@ public sealed partial class TypographyPage : Component
                             .FontSize(15).TextDirection(TextDirection.RightToLeft).TestId("typo-rtl"),
                         Text("Fallback CJK: 你好世界 こんにちは 한국어 · Emoji 🎉")
                             .FontSize(15).Language("zh-Hans").TestId("typo-cjk"),
+                        Text("SemiBold office affinity: ffi ligatures")
+                            .FontSize(15).FontWeight(600).TestId("typo-semibold-ligatures"),
+                        Text("العربية: مرحبا بالعالم")
+                            .FontSize(15).FontWeight(600).TextDirection(TextDirection.RightToLeft).TestId("typo-arabic"),
+                        Text("Tab\tseparated\tcolumns")
+                            .FontSize(14).TestId("typo-tabs"),
                         Text("Selectable text paragraph preserved as real DOM spans for clipboard copy and inspection.")
                             .Wrap().Selectable().TestId("typo-static")
                     ).Gap(8),

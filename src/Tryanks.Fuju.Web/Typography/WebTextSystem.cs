@@ -1,6 +1,7 @@
 using Tryanks.Fuju.Web.HarfRust;
 using Fuju.Imaging;
 using Fuju.Typography;
+using Tryanks.Fuju.Web.Presentation;
 
 namespace Tryanks.Fuju.Web.Typography;
 
@@ -9,10 +10,11 @@ namespace Tryanks.Fuju.Web.Typography;
 /// <see cref="ITextSystem.AddFont"/> and rasterises glyph outlines and colour glyphs in C#; text none of those fonts
 /// covers is measured and drawn by the browser in the user's own fonts (<see cref="BrowserFallbackGlyphs"/>).
 /// </summary>
-public sealed class WebTextSystem : ITextSystem, IDisposable
+public sealed class WebTextSystem : ITextSystem, IDomGlyphSource, IDisposable
 {
     private readonly HarfRustTextSystem _inner;
 
+    private readonly List<FontFaceRegistration> _added = [];
     private Action<FontFaceRegistration>? _onFontAdded;
 
     /// <summary>Creates a browser text system backed by an in-memory <see cref="WebFontCatalog"/>.</summary>
@@ -21,6 +23,10 @@ public sealed class WebTextSystem : ITextSystem, IDisposable
         _inner = new HarfRustTextSystem(new WebFontCatalog(), unavailableReason: null, new BrowserFallbackGlyphs());
     }
 
+    /// <summary>
+    /// Sets what receives each face added from now on, to register it with the page; faces added before a handler is set
+    /// wait in <see cref="DrainPendingRegistrations"/>.
+    /// </summary>
     internal void SetRegistrationHandler(Action<FontFaceRegistration>? handler) => _onFontAdded = handler;
 
     /// <summary>Overrides the default interface font family if a matching font has been loaded.</summary>
@@ -33,20 +39,23 @@ public sealed class WebTextSystem : ITextSystem, IDisposable
         SvgFontFamilies.AddFontData(data);
         if (_onFontAdded is { } handler)
         {
-            foreach (ref readonly FontFaceRegistration reg in _inner.DrainPendingRegistrations())
+            _inner.DrainPendingRegistrations(_added);
+            foreach (FontFaceRegistration reg in _added)
                 handler(reg);
+            _added.Clear();
         }
     }
 
-    internal ReadOnlySpan<FontFaceRegistration> DrainPendingRegistrations() => _inner.DrainPendingRegistrations();
+    /// <summary>Moves the faces added and not yet registered into <paramref name="destination"/>.</summary>
+    internal void DrainPendingRegistrations(List<FontFaceRegistration> destination) => _inner.DrainPendingRegistrations(destination);
 
-    internal bool TryDescribeForDom(FontId font, out DomFontDescriptor descriptor) =>
+    bool IDomGlyphSource.TryDescribeForDom(FontId font, out DomFontDescriptor descriptor) =>
         _inner.TryDescribeForDom(font, out descriptor);
 
-    internal bool IsColorGlyph(FontId font, ushort glyph) =>
+    bool IDomGlyphSource.IsColorGlyph(FontId font, ushort glyph) =>
         _inner.IsColorGlyph(font, glyph);
 
-    internal float GlyphAdvance(FontId font, ushort glyph, float size) =>
+    float IDomGlyphSource.GlyphAdvance(FontId font, ushort glyph, float size) =>
         _inner.GlyphAdvance(font, glyph, size);
 
     /// <inheritdoc/>

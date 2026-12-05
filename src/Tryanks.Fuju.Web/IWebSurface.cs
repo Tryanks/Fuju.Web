@@ -24,6 +24,12 @@ internal interface IWebSurface
     void DeliverWheel(double x, double y, double deltaX, double deltaY, int deltaMode, bool notched, int modifiers);
 
     void DeliverCloseRequested();
+
+    /// <summary>
+    /// Drops what the page shows of this surface and has the core paint all of it afresh in the next frame: after the
+    /// page failed to apply a frame, or when a font arrived that text already shown should be laid out in.
+    /// </summary>
+    void RebuildPresentation();
 }
 
 /// <summary>A window or popup capable of owning child <see cref="WebPopup"/> surfaces.</summary>
@@ -51,4 +57,7 @@ internal interface IWebPopupOwner
     void UnregisterPopup(WebPopup popup);
 
     void ForwardPopupTextInput(WebPopup sourcePopup, in TextInputState state, Point surfaceOffsetInRoot);
+
+    /// <summary>The native text fields placed in this surface changed, so the root window's accessibility mirror is matched again.</summary>
+    void OnPlacedFieldsChanged();
 }

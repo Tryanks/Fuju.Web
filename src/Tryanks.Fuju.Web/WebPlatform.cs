@@ -49,6 +49,7 @@ public sealed class WebPlatform : IPlatform, IPlatformUriLauncher, IPlatformSett
     private bool _started;
     private bool _stopped;
     private bool _disposed;
+    private bool _rebuildPosted;
     private int _nextWindowId;
     private int _nextFetchId;
     private int _nextFontId;
@@ -207,6 +208,28 @@ public sealed class WebPlatform : IPlatform, IPlatformUriLauncher, IPlatformSett
 
     private async Task LoadBundledFontsAsync()
     {
+        ITextSystem textSystem = EnsureTextSystem();
+        try
+        {
+            await LoadManifestFontsAsync(textSystem).ConfigureAwait(false);
+        }
+        finally
+        {
+            // Every face added from now on (by the application, at any time) becomes a FontFace too, whether or not
+            // the page has a manifest. One that finishes loading after the windows opened repaints them.
+            if (textSystem is WebTextSystem webText)
+            {
+                var pending = new List<FontFaceRegistration>();
+                webText.DrainPendingRegistrations(pending);
+                foreach (FontFaceRegistration reg in pending)
+                    _ = RegisterLateFontAsync(reg);
+                webText.SetRegistrationHandler(reg => _ = RegisterLateFontAsync(reg));
+            }
+        }
+    }
+
+    private async Task LoadManifestFontsAsync(ITextSystem textSystem)
+    {
         (int status, byte[]? manifest) = await FetchBytesAsync("./fuju-fonts.json").ConfigureAwait(false);
         if (status == 404 || manifest is null || manifest.Length == 0)
             return;
@@ -220,12 +243,12 @@ public sealed class WebPlatform : IPlatform, IPlatformUriLauncher, IPlatformSett
         if (urls.Count == 0)
             return;
 
-        ITextSystem textSystem = EnsureTextSystem();
         var tasks = new Task<(int Status, byte[]? Bytes)>[urls.Count];
         for (int i = 0; i < urls.Count; i++)
             tasks[i] = FetchBytesAsync(urls[i]);
         (int Status, byte[]? Bytes)[] results = await Task.WhenAll(tasks).ConfigureAwait(false);
         List<Task<int>>? registerTasks = null;
+        var pending = new List<FontFaceRegistration>();
         for (int i = 0; i < results.Length; i++)
         {
             (int fontStatus, byte[]? bytes) = results[i];
@@ -236,13 +259,15 @@ public sealed class WebPlatform : IPlatform, IPlatformUriLauncher, IPlatformSett
             }
 
             textSystem.AddFont(bytes);
-            if (textSystem is WebTextSystem nativeText)
+            if (textSystem is WebTextSystem webText)
             {
-                foreach (ref readonly FontFaceRegistration reg in nativeText.DrainPendingRegistrations())
+                webText.DrainPendingRegistrations(pending);
+                foreach (FontFaceRegistration reg in pending)
                 {
                     registerTasks ??= [];
                     registerTasks.Add(RegisterFontAsync(reg));
                 }
+                pending.Clear();
             }
             else
             {
@@ -251,14 +276,41 @@ public sealed class WebPlatform : IPlatform, IPlatformUriLauncher, IPlatformSett
         }
 
         if (registerTasks is { Count: > 0 })
-        {
             await Task.WhenAll(registerTasks).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Registers a face added after start-up and, once the page has it, repaints every surface from scratch: text drawn
+    /// before the face arrived was laid out on the page in another font.
+    /// </summary>
+    private async Task RegisterLateFontAsync(FontFaceRegistration reg)
+    {
+        int status;
+        try
+        {
+            status = await RegisterFontAsync(reg).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
         }
 
-        if (textSystem is WebTextSystem nwts)
+        if (status == 0 && !_rebuildPosted)
         {
-            nwts.SetRegistrationHandler(reg => _ = RegisterFontAsync(reg));
+            _rebuildPosted = true;
+            Post(RebuildSurfaces);
         }
+    }
+
+    private void RebuildSurfaces()
+    {
+        _rebuildPosted = false;
+        if (_disposed || _stopped || _surfaces.Count == 0)
+            return;
+        var surfaces = new IWebSurface[_surfaces.Count];
+        _surfaces.Values.CopyTo(surfaces, 0);
+        foreach (IWebSurface surface in surfaces)
+            surface.RebuildPresentation();
     }
 
     private unsafe Task<int> RegisterFontAsync(in FontFaceRegistration reg)

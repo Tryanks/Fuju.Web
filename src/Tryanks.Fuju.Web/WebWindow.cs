@@ -32,6 +32,9 @@ internal sealed unsafe partial class WebWindow : IPlatformWindow, IPlatformNativ
     private Edges _keyboardInsets;
     private WindowState _state;
     private WebAccessibility? _accessibility;
+    private readonly Action _resetRenderer;
+    private readonly Action _resyncAccessibility;
+    private bool _accessibilityResyncPosted;
 
     public WebWindow(WebPlatform platform, int id, in WindowOptions options, IWindowEvents events, bool isMain)
     {
@@ -40,6 +43,10 @@ internal sealed unsafe partial class WebWindow : IPlatformWindow, IPlatformNativ
         Id = id;
         IsMain = isMain;
         _paintSink = new DomPaintSink(id, platform.TextSystem);
+        _resetRenderer = ResetRenderer;
+        _resyncAccessibility = ResyncAccessibility;
+        _paintSink.RebuildRequested = () => _platform.Post(_resetRenderer);
+        _paintSink.PlacedFieldsChanged = OnPlacedFieldsChanged;
 
         string title = options.Title ?? "";
         double* metrics = stackalloc double[6];
@@ -92,6 +99,9 @@ internal sealed unsafe partial class WebWindow : IPlatformWindow, IPlatformNativ
 
     /// <inheritdoc />
     public IPaintSink PaintSink => _paintSink;
+
+    /// <summary>None: the window paints into <see cref="PaintSink"/>.</summary>
+    IRenderer IPlatformWindow.Renderer => throw new NotSupportedException("A browser DOM window paints into a sink and has no renderer.");
 
     /// <inheritdoc />
     public nint NativeHandle => _closed ? 0 : (nint)Id;
@@ -278,6 +288,39 @@ internal sealed unsafe partial class WebWindow : IPlatformWindow, IPlatformNativ
         _disposed = true;
         if (!_closed)
             Close();
+    }
+
+    /// <inheritdoc />
+    public void RebuildPresentation()
+    {
+        if (_closed)
+            return;
+        _paintSink.RequireRebuild();
+        _events.OnRendererReset();
+    }
+
+    private void ResetRenderer()
+    {
+        if (!_closed)
+            _events.OnRendererReset();
+    }
+
+    /// <summary>
+    /// The native text fields placed in this window or one of its popups changed: the accessibility mirror is matched
+    /// to them again, once the current frame is done.
+    /// </summary>
+    public void OnPlacedFieldsChanged()
+    {
+        if (_accessibility is null || _accessibilityResyncPosted)
+            return;
+        _accessibilityResyncPosted = true;
+        _platform.Post(_resyncAccessibility);
+    }
+
+    private void ResyncAccessibility()
+    {
+        _accessibilityResyncPosted = false;
+        _accessibility?.TreeChanged();
     }
 
     // ---- From the page ----

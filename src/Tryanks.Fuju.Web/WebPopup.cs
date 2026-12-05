@@ -28,6 +28,7 @@ internal sealed unsafe class WebPopup : IPlatformPopup, IPlatformNativeTextField
     private Point _pointer;
     private TapCounter _clicks;
     private CursorShape _cursor;
+    private readonly Action _resetRenderer;
 
     public WebPopup(WebPlatform platform, IWebPopupOwner owner, int id, in PopupRequest request, IWindowEvents events)
     {
@@ -37,6 +38,9 @@ internal sealed unsafe class WebPopup : IPlatformPopup, IPlatformNativeTextField
         Id = id;
         ZIndex = owner.ZIndex + 10;
         _paintSink = new DomPaintSink(id, platform.TextSystem);
+        _resetRenderer = ResetRenderer;
+        _paintSink.RebuildRequested = () => _platform.Post(_resetRenderer);
+        _paintSink.PlacedFieldsChanged = OnPlacedFieldsChanged;
 
         Resolve(request, out double left, out double top, out double width, out double height);
         double* metrics = stackalloc double[6];
@@ -79,6 +83,9 @@ internal sealed unsafe class WebPopup : IPlatformPopup, IPlatformNativeTextField
     public PixelSize PixelSize => _pixelSize;
 
     public IPaintSink PaintSink => _paintSink;
+
+    /// <summary>None: the popup paints into <see cref="PaintSink"/>.</summary>
+    IRenderer IPlatformWindow.Renderer => throw new NotSupportedException("A browser DOM popup paints into a sink and has no renderer.");
 
     public bool IsFocused => false;
 
@@ -179,6 +186,27 @@ internal sealed unsafe class WebPopup : IPlatformPopup, IPlatformNativeTextField
         _disposed = true;
         if (!_closed)
             Close();
+    }
+
+    /// <inheritdoc />
+    public void RebuildPresentation()
+    {
+        if (_closed)
+            return;
+        _paintSink.RequireRebuild();
+        _events.OnRendererReset();
+    }
+
+    private void ResetRenderer()
+    {
+        if (!_closed)
+            _events.OnRendererReset();
+    }
+
+    public void OnPlacedFieldsChanged()
+    {
+        if (!_closed)
+            _owner.OnPlacedFieldsChanged();
     }
 
     public void DeliverFrame(TimeSpan time)

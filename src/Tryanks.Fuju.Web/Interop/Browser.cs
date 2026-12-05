@@ -53,7 +53,7 @@ internal static unsafe class Browser
     public static extern void fuju_domweb_popup_destroy(int id);
 
     [DllImport(Libraries.Browser)]
-    public static extern void fuju_domweb_apply_frame(int surfaceId, byte* ops, int opsLength, char* strings, int stringChars);
+    public static extern int fuju_domweb_apply_frame(int surfaceId, byte* ops, int opsLength, char* strings, int stringChars);
 
     [DllImport(Libraries.Browser)]
     public static extern void fuju_domweb_bitmap_upload(int surfaceId, int bitmapId, int width, int height, byte* pixels, int byteLength);

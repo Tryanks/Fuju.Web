@@ -11,29 +11,55 @@ namespace Tryanks.Fuju.Web.Presentation;
 /// Semantic paint sink that maintains the retained node skeleton in C# and streams one binary frame buffer per
 /// painted frame to the browser DOM reconciler (or an injected receiver in unit tests).
 /// </summary>
+/// <remarks>
+/// When the reconciler cannot apply a frame, or a frame was left unfinished, the sink treats what the page holds as
+/// gone: the next frame it writes starts with a reset and paints every node afresh, whatever the core asks it to retain.
+/// Bitmap and glyph image ids released in a frame are given out again only after that frame was submitted, so that no
+/// id is both released and assigned in one frame.
+/// </remarks>
 internal sealed unsafe class DomPaintSink : IPaintSink
 {
-    internal delegate void FrameSubmitter(ReadOnlySpan<byte> ops, ReadOnlySpan<char> strings);
+    /// <summary>Applies one frame; returns false when the receiver could not apply it.</summary>
+    internal delegate bool FrameSubmitter(ReadOnlySpan<byte> ops, ReadOnlySpan<char> strings);
+
+    private const byte SpanRightToLeft = 1;
+    private const byte SpanItalic = 2;
+    private const byte SpanSyntheticBold = 4;
+    private const byte SpanSyntheticItalic = 8;
+    private const byte SpanLetterSpacingSafe = 16;
+
+    private static readonly DomFontDescriptor s_defaultFont = new("sans-serif", 400, false, false, false, false, null);
 
     private readonly int _surfaceId;
     private readonly ITextSystem? _textSystem;
+    private readonly IDomGlyphSource? _glyphSource;
     private readonly FrameSubmitter? _submitter;
     private readonly FrameWriter _writer = new();
     private readonly Dictionary<Node, NodeRecord> _nodes = [];
     private readonly Stack<int> _freeIds = new();
     private readonly Stack<NodeRecord> _recordPool = new();
     private readonly NodeRecord _rootRecord = new();
-    private readonly HashSet<int> _definedPaths = [];
-    private readonly Dictionary<Bitmap, BitmapSlot> _bitmaps = [];
-    private readonly Stack<int> _freeBitmapIds = new();
-    private readonly List<Bitmap> _releaseScratch = [];
+    private readonly Dictionary<Bitmap, ResourceSlot> _bitmaps = [];
+    private readonly Dictionary<ulong, ResourceSlot> _glyphImages = [];
+    private readonly ResourceIds _bitmapIds = new();
+    private readonly ResourceIds _glyphImageIds = new();
+    private readonly List<ResourceSlot> _releaseScratch = [];
+    private readonly Dictionary<WebTextField, NodeRecord> _fieldOwners = [];
     private NodeRecord[] _stack = new NodeRecord[32];
     private int _stackDepth;
     private int _nextId = 1;
-    private int _nextBitmapId = 1;
     private int _frameEpoch;
     private float _frameScale = 1f;
     private bool _frameIsFull;
+    private bool _frameOpen;
+    private bool _rebuild;
+    private bool _fieldsChanged;
+
+    // Reused while rasterising a run that has no text.
+    private int[] _glyphOrigins = new int[64];
+    private GlyphBitmap[] _masks = new GlyphBitmap[32];
+    private ColorGlyphBitmap[] _colorGlyphs = new ColorGlyphBitmap[32];
+    private byte[] _pixels = new byte[4096];
 
     public DomPaintSink(int surfaceId, ITextSystem? textSystem = null)
         : this(surfaceId, textSystem, null)
@@ -44,18 +70,40 @@ internal sealed unsafe class DomPaintSink : IPaintSink
     {
         _surfaceId = surfaceId;
         _textSystem = textSystem;
+        _glyphSource = textSystem as IDomGlyphSource;
         _submitter = submitter;
     }
+
+    /// <summary>
+    /// Called once when the page could not apply a frame. The next frame is written in full whatever happens; the
+    /// receiver asks the core for that frame (and for it to repaint every node).
+    /// </summary>
+    internal Action? RebuildRequested { get; set; }
+
+    /// <summary>Called after a frame in which the set of placed native text fields, or the nodes that place them, changed.</summary>
+    internal Action? PlacedFieldsChanged { get; set; }
+
+    /// <summary>Whether the next frame is written in full, because the page's copy of the retained state is gone.</summary>
+    internal bool IsRebuildPending => _rebuild;
 
     public int MaxImageSize => 8192;
 
     public bool SupportsEffect(EffectShader shader) => false;
 
+    /// <summary>Writes the next frame in full, starting with a reset, whether or not the core asks for a full frame.</summary>
+    internal void RequireRebuild() => _rebuild = true;
+
     public void BeginFrame(in PaintFrame frame)
     {
+        // A frame begun before the last one ended was cut short by an exception: what was written of it never reached
+        // the page, and the skeleton here holds half of it.
+        if (_frameOpen)
+            _rebuild = true;
+        _frameOpen = true;
+
         _writer.Reset();
         _frameScale = frame.Scale > 0f ? frame.Scale : 1f;
-        _frameIsFull = frame.IsFull;
+        _frameIsFull = frame.IsFull || _rebuild;
         _frameEpoch++;
         if (_frameEpoch == 0)
             _frameEpoch = 1;
@@ -63,12 +111,19 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         _rootRecord.NextChildren.Clear();
         PushRecord(_rootRecord);
 
-        if (frame.IsFull)
+        if (_frameIsFull)
         {
             ClearSkeleton();
-            foreach (BitmapSlot slot in _bitmaps.Values)
+            foreach (ResourceSlot slot in _bitmaps.Values)
+            {
                 slot.RefCount = 0;
-            _definedPaths.Clear();
+                if (_rebuild)
+                    slot.UploadedVersion = -1;
+            }
+
+            // A reset clears every glyph image on the page.
+            _glyphImages.Clear();
+            _glyphImageIds.Clear();
             _writer.WriteOp(FrameOp.Reset);
         }
 
@@ -87,40 +142,58 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         if (_frameIsFull && _bitmaps.Count > 0)
         {
             _releaseScratch.Clear();
-            foreach (KeyValuePair<Bitmap, BitmapSlot> pair in _bitmaps)
+            foreach (KeyValuePair<Bitmap, ResourceSlot> pair in _bitmaps)
             {
                 if (pair.Value.RefCount <= 0 || pair.Key.IsDisposed)
-                    _releaseScratch.Add(pair.Key);
+                    _releaseScratch.Add(pair.Value);
             }
+
             for (int i = 0; i < _releaseScratch.Count; i++)
-            {
-                Bitmap bmp = _releaseScratch[i];
-                if (_bitmaps.Remove(bmp, out BitmapSlot? dropped))
-                {
-                    _freeBitmapIds.Push(dropped.Id);
-                    _writer.WriteOp(FrameOp.ReleaseBitmap);
-                    _writer.WriteInt32(dropped.Id);
-                }
-            }
+                ReleaseSlot(_releaseScratch[i]);
             _releaseScratch.Clear();
         }
-        _frameIsFull = false;
 
-        if (_submitter is not null)
+        bool wasFull = _frameIsFull;
+        _frameIsFull = false;
+        _frameOpen = false;
+
+        bool applied = Submit();
+        _bitmapIds.CommitReleased();
+        _glyphImageIds.CommitReleased();
+
+        if (!applied)
         {
-            _submitter(_writer.Ops, _writer.Strings);
-            return;
+            bool first = !_rebuild;
+            _rebuild = true;
+            if (first)
+                RebuildRequested?.Invoke();
         }
+        else if (wasFull)
+        {
+            _rebuild = false;
+        }
+
+        if (_fieldsChanged)
+        {
+            _fieldsChanged = false;
+            PlacedFieldsChanged?.Invoke();
+        }
+    }
+
+    private bool Submit()
+    {
+        if (_submitter is not null)
+            return _submitter(_writer.Ops, _writer.Strings);
 
         fixed (byte* opsPtr = _writer.Ops)
         fixed (char* stringsPtr = _writer.Strings)
         {
-            Browser.fuju_domweb_apply_frame(
+            return Browser.fuju_domweb_apply_frame(
                 _surfaceId,
                 opsPtr,
                 _writer.OpLength,
                 stringsPtr,
-                _writer.StringLength);
+                _writer.StringLength) != 0;
         }
     }
 
@@ -139,8 +212,8 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         record.Origin = origin;
         record.VisitedEpoch = _frameEpoch;
         record.NextChildren.Clear();
-        record.NextBitmaps?.Clear();
-        record.PlacedFields?.Clear();
+        record.NextResources?.Clear();
+        record.NextFields?.Clear();
         parent.NextChildren.Add(record);
         PushRecord(record);
 
@@ -156,10 +229,9 @@ internal sealed unsafe class DomPaintSink : IPaintSink
     public void EndNode()
     {
         NodeRecord record = _stack[--_stackDepth];
-        ReleaseBitmaps(record.PrevBitmaps);
-        List<BitmapSlot>? prevBitmaps = record.PrevBitmaps;
-        record.PrevBitmaps = record.NextBitmaps;
-        record.NextBitmaps = prevBitmaps;
+        ReleaseResources(record.Resources);
+        (record.Resources, record.NextResources) = (record.NextResources, record.Resources);
+        UpdateFieldOwners(record);
         PopAndPruneChildren(record);
         _writer.WriteOp(FrameOp.EndNode);
     }
@@ -237,122 +309,48 @@ internal sealed unsafe class DomPaintSink : IPaintSink
             return;
         }
 
-        WebTextSystem? nwts = _textSystem as WebTextSystem;
         ReadOnlySpan<char> text = run.Text;
-        int count = glyphs.Length;
-        bool rtl = run.IsRightToLeft;
-        bool isSingleUnbroken = false;
-
-        // First count whether the entire run forms a single clean segment (so we can forward run.Advance verbatim).
         int index = 0;
-        while (index < count && ShouldSkipGlyph(in glyphs[index], run.DrawsColorGlyphs, nwts))
-            index++;
-        if (index >= count)
-            return;
-
-        while (index < count)
+        while (GlyphSegmenter.TryNext(
+            glyphs, text, run.TextStart, run.IsRightToLeft, run.Advance, run.FontSize, run.DrawsColorGlyphs, _glyphSource,
+            ref index, out GlyphSegment segment))
         {
-            int segStart = index;
-            FontId segFont = glyphs[segStart].Font;
-            float segY = glyphs[segStart].Y;
-            float prevX = glyphs[segStart].X;
-            float prevAdv = nwts is not null ? nwts.GlyphAdvance(segFont, glyphs[segStart].Glyph, run.FontSize) : 0f;
-            int prevCluster = glyphs[segStart].Cluster;
-            index++;
+            if (segment.TextEnd <= segment.TextStart)
+                continue;
 
-            while (index < count)
-            {
-                ref readonly ShapedGlyph g = ref glyphs[index];
-                if (ShouldSkipGlyph(in g, run.DrawsColorGlyphs, nwts))
-                    break;
-                if (g.Font != segFont)
-                    break;
-                if (g.Cluster != prevCluster)
-                {
-                    if (MathF.Abs(g.Y - segY) > 0.05f)
-                        break;
-                    if (nwts is not null && (g.X - (prevX + prevAdv)) > 0.5f)
-                        break;
-                }
+            DomFontDescriptor desc = _glyphSource is not null && _glyphSource.TryDescribeForDom(segment.Font, out DomFontDescriptor resolved)
+                ? resolved
+                : s_defaultFont;
 
-                prevX = g.X;
-                prevAdv = nwts is not null ? nwts.GlyphAdvance(segFont, g.Glyph, run.FontSize) : 0f;
-                prevCluster = g.Cluster;
-                index++;
-            }
+            byte flags = 0;
+            if (run.IsRightToLeft)
+                flags |= SpanRightToLeft;
+            if (desc.Italic)
+                flags |= SpanItalic;
+            if (desc.SyntheticBold)
+                flags |= SpanSyntheticBold;
+            if (desc.SyntheticItalic)
+                flags |= SpanSyntheticItalic;
+            if (segment.LetterSpacingSafe)
+                flags |= SpanLetterSpacingSafe;
 
-            int segEnd = index;
-            int tStart;
-            int tEnd;
-            if (!rtl)
-            {
-                tStart = glyphs[segStart].Cluster - run.TextStart;
-                tEnd = segEnd < count ? glyphs[segEnd].Cluster - run.TextStart : text.Length;
-            }
-            else
-            {
-                tStart = glyphs[segEnd - 1].Cluster - run.TextStart;
-                tEnd = segStart > 0 ? glyphs[segStart - 1].Cluster - run.TextStart : text.Length;
-            }
-
-            tStart = Math.Clamp(tStart, 0, text.Length);
-            tEnd = Math.Clamp(tEnd, tStart, text.Length);
-            ReadOnlySpan<char> slice = text[tStart..tEnd];
-
-            if (slice.Length > 0)
-            {
-                isSingleUnbroken = segStart == 0 && segEnd == count;
-                float expectedAdvance;
-                if (isSingleUnbroken && float.IsFinite(run.Advance))
-                {
-                    expectedAdvance = run.Advance;
-                }
-                else if (nwts is not null)
-                {
-                    expectedAdvance = 0f;
-                    for (int k = segStart; k < segEnd; k++)
-                        expectedAdvance += nwts.GlyphAdvance(segFont, glyphs[k].Glyph, run.FontSize);
-                }
-                else
-                {
-                    expectedAdvance = float.NaN;
-                }
-
-                DomFontDescriptor desc = nwts is not null && nwts.TryDescribeForDom(segFont, out DomFontDescriptor resolved)
-                    ? resolved
-                    : new DomFontDescriptor("sans-serif", 400, false, false, false, false, null);
-
-                byte flags = 0;
-                if (rtl)
-                    flags |= 1;
-                if (desc.Italic)
-                    flags |= 2;
-                if (desc.SyntheticBold)
-                    flags |= 4;
-                if (desc.SyntheticItalic)
-                    flags |= 8;
-
-                _writer.WriteOp(FrameOp.DrawGlyphSpan);
-                _writer.WriteSingle(run.BaselineOrigin.X + glyphs[segStart].X);
-                _writer.WriteSingle(run.BaselineOrigin.Y + segY);
-                _writer.WriteSingle(run.FontSize);
-                _writer.WriteSingle(expectedAdvance);
-                _writer.WriteColor(run.Color, run.Opacity);
-                _writer.WriteByte(flags);
-                _writer.WriteInt32(desc.Weight);
-                _writer.WriteStringRef(desc.CssFamily);
-                _writer.WriteStringRef(desc.Language);
-                _writer.WriteStringRef(slice);
-            }
-
-            while (index < count && ShouldSkipGlyph(in glyphs[index], run.DrawsColorGlyphs, nwts))
-                index++;
+            ref readonly ShapedGlyph first = ref glyphs[segment.GlyphStart];
+            _writer.WriteOp(FrameOp.DrawGlyphSpan);
+            _writer.WriteSingle(run.BaselineOrigin.X + first.X);
+            _writer.WriteSingle(run.BaselineOrigin.Y + first.Y);
+            _writer.WriteSingle(run.FontSize);
+            _writer.WriteSingle(segment.ExpectedAdvance);
+            _writer.WriteColor(run.Color, run.Opacity);
+            _writer.WriteByte(flags);
+            _writer.WriteInt32(desc.Weight);
+            _writer.WriteStringRef(desc.CssFamily);
+            _writer.WriteStringRef(desc.Language);
+            _writer.WriteStringRef(text[segment.TextStart..segment.TextEnd]);
         }
     }
 
-    private static bool ShouldSkipGlyph(in ShapedGlyph glyph, bool drawsColorGlyphs, WebTextSystem? nwts) =>
-        !drawsColorGlyphs && nwts is not null && nwts.IsColorGlyph(glyph.Font, glyph.Glyph);
-
+    // A run without text (glyphs drawn by id, such as an icon font's) is rasterised here into one image, kept on the page
+    // under a key of everything that decides its pixels: drawn again with the same key, it is not rasterised or sent again.
     private void DrawRasterizedGlyphRun(in PaintGlyphRun run)
     {
         if (_textSystem is null)
@@ -360,40 +358,77 @@ internal sealed unsafe class DomPaintSink : IPaintSink
 
         float scale = _frameScale;
         ReadOnlySpan<ShapedGlyph> glyphs = run.Glyphs;
-        int minX = int.MaxValue, minY = int.MaxValue, maxX = int.MinValue, maxY = int.MinValue;
         Color fgColor = new(run.Color.R, run.Color.G, run.Color.B, run.Color.A * run.Opacity);
+        int count = glyphs.Length;
+        if (_glyphOrigins.Length < count * 2)
+            _glyphOrigins = new int[Math.Max(count * 2, _glyphOrigins.Length * 2)];
+        Span<int> origins = _glyphOrigins.AsSpan(0, count * 2);
 
-        Span<int> glyphOriginX = glyphs.Length <= 64 ? stackalloc int[glyphs.Length] : new int[glyphs.Length];
-        Span<int> glyphOriginY = glyphs.Length <= 64 ? stackalloc int[glyphs.Length] : new int[glyphs.Length];
-        var masks = new GlyphBitmap[glyphs.Length];
-        var colors = new ColorGlyphBitmap[glyphs.Length];
-
-        for (int i = 0; i < glyphs.Length; i++)
+        ulong key = GlyphImageKey.Start(run.FontSize, scale, fgColor, run.DrawsColorGlyphs);
+        for (int i = 0; i < count; i++)
         {
             ref readonly ShapedGlyph g = ref glyphs[i];
             int gx = (int)MathF.Round((run.BaselineOrigin.X + g.X) * scale);
             int gy = (int)MathF.Round((run.BaselineOrigin.Y + g.Y) * scale);
-            glyphOriginX[i] = gx;
-            glyphOriginY[i] = gy;
+            origins[i * 2] = gx;
+            origins[i * 2 + 1] = gy;
+            key = GlyphImageKey.Add(key, g.Font.Value, g.Glyph, gx - origins[0], gy - origins[1]);
+        }
 
-            GlyphBitmap mask = _textSystem.RasterizeGlyph(g.Font, g.Glyph, run.FontSize, scale, 0f);
+        if (!_glyphImages.TryGetValue(key, out ResourceSlot? slot))
+        {
+            slot = RasterizeGlyphImage(in run, origins, fgColor, key);
+            if (slot is null)
+                return;
+        }
+
+        UseSlot(slot);
+        _writer.WriteOp(FrameOp.DrawGlyphImage);
+        _writer.WriteInt32(slot.Id);
+        _writer.WriteSingle((origins[0] + slot.Left) / scale);
+        _writer.WriteSingle((origins[1] + slot.Top) / scale);
+        _writer.WriteSingle(slot.Width / scale);
+        _writer.WriteSingle(slot.Height / scale);
+    }
+
+    private ResourceSlot? RasterizeGlyphImage(in PaintGlyphRun run, ReadOnlySpan<int> origins, Color fgColor, ulong key)
+    {
+        ITextSystem textSystem = _textSystem!;
+        float scale = _frameScale;
+        ReadOnlySpan<ShapedGlyph> glyphs = run.Glyphs;
+        int count = glyphs.Length;
+        if (_masks.Length < count)
+        {
+            _masks = new GlyphBitmap[Math.Max(count, _masks.Length * 2)];
+            _colorGlyphs = new ColorGlyphBitmap[_masks.Length];
+        }
+
+        int minX = int.MaxValue, minY = int.MaxValue, maxX = int.MinValue, maxY = int.MinValue;
+        for (int i = 0; i < count; i++)
+        {
+            ref readonly ShapedGlyph g = ref glyphs[i];
+            int gx = origins[i * 2];
+            int gy = origins[i * 2 + 1];
+            _masks[i] = default;
+            _colorGlyphs[i] = default;
+
+            GlyphBitmap mask = textSystem.RasterizeGlyph(g.Font, g.Glyph, run.FontSize, scale, 0f);
             if (mask.IsColor)
             {
                 if (!run.DrawsColorGlyphs)
                     continue;
-                ColorGlyphBitmap colorBmp = _textSystem.RasterizeColorGlyph(g.Font, g.Glyph, run.FontSize, scale, 0f, fgColor);
-                colors[i] = colorBmp;
-                if (colorBmp.Width > 0 && colorBmp.Height > 0)
-                {
-                    minX = Math.Min(minX, gx + colorBmp.Left);
-                    minY = Math.Min(minY, gy + colorBmp.Top);
-                    maxX = Math.Max(maxX, gx + colorBmp.Left + colorBmp.Width);
-                    maxY = Math.Max(maxY, gy + colorBmp.Top + colorBmp.Height);
-                }
+                ColorGlyphBitmap colorBmp = textSystem.RasterizeColorGlyph(g.Font, g.Glyph, run.FontSize, scale, 0f, fgColor);
+                if (colorBmp.Width <= 0 || colorBmp.Height <= 0)
+                    continue;
+                _colorGlyphs[i] = colorBmp;
+                minX = Math.Min(minX, gx + colorBmp.Left);
+                minY = Math.Min(minY, gy + colorBmp.Top);
+                maxX = Math.Max(maxX, gx + colorBmp.Left + colorBmp.Width);
+                maxY = Math.Max(maxY, gy + colorBmp.Top + colorBmp.Height);
             }
             else if (mask.Width > 0 && mask.Height > 0)
             {
-                masks[i] = mask;
+                _masks[i] = mask;
                 minX = Math.Min(minX, gx + mask.Left);
                 minY = Math.Min(minY, gy + mask.Top);
                 maxX = Math.Max(maxX, gx + mask.Left + mask.Width);
@@ -402,20 +437,28 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         }
 
         if (minX >= maxX || minY >= maxY)
-            return;
+        {
+            Array.Clear(_masks, 0, count);
+            Array.Clear(_colorGlyphs, 0, count);
+            return null;
+        }
 
         int width = maxX - minX;
         int height = maxY - minY;
-        byte[] rgba = new byte[width * height * 4];
+        int byteCount = width * height * 4;
+        if (_pixels.Length < byteCount)
+            _pixels = new byte[Math.Max(byteCount, _pixels.Length * 2)];
+        Span<byte> rgba = _pixels.AsSpan(0, byteCount);
+        rgba.Clear();
         byte fgR = ToByte(fgColor.R), fgG = ToByte(fgColor.G), fgB = ToByte(fgColor.B), fgA = ToByte(fgColor.A);
 
-        for (int i = 0; i < glyphs.Length; i++)
+        for (int i = 0; i < count; i++)
         {
-            GlyphBitmap mask = masks[i];
+            GlyphBitmap mask = _masks[i];
             if (mask.Width > 0 && mask.Height > 0)
             {
-                int ox = glyphOriginX[i] + mask.Left - minX;
-                int oy = glyphOriginY[i] + mask.Top - minY;
+                int ox = origins[i * 2] + mask.Left - minX;
+                int oy = origins[i * 2 + 1] + mask.Top - minY;
                 for (int row = 0; row < mask.Height; row++)
                 {
                     int srcRow = row * mask.Width;
@@ -434,11 +477,11 @@ internal sealed unsafe class DomPaintSink : IPaintSink
                 }
             }
 
-            ColorGlyphBitmap colBmp = colors[i];
+            ColorGlyphBitmap colBmp = _colorGlyphs[i];
             if (colBmp.Pixels is { } colPixels && colBmp.Width > 0 && colBmp.Height > 0)
             {
-                int ox = glyphOriginX[i] + colBmp.Left - minX;
-                int oy = glyphOriginY[i] + colBmp.Top - minY;
+                int ox = origins[i * 2] + colBmp.Left - minX;
+                int oy = origins[i * 2 + 1] + colBmp.Top - minY;
                 for (int row = 0; row < colBmp.Height; row++)
                 {
                     int srcRow = row * colBmp.Width * 4;
@@ -452,6 +495,9 @@ internal sealed unsafe class DomPaintSink : IPaintSink
             }
         }
 
+        Array.Clear(_masks, 0, count);
+        Array.Clear(_colorGlyphs, 0, count);
+
         // Unpremultiply for HTML 2D Canvas ImageData.
         for (int idx = 0; idx < rgba.Length; idx += 4)
         {
@@ -464,17 +510,25 @@ internal sealed unsafe class DomPaintSink : IPaintSink
             }
         }
 
-        _writer.WriteOp(FrameOp.DrawGlyphCanvas);
-        _writer.WriteSingle(minX / scale);
-        _writer.WriteSingle(minY / scale);
-        _writer.WriteSingle(width / scale);
-        _writer.WriteSingle(height / scale);
+        var slot = new ResourceSlot(_glyphImageIds.Take(), ResourceKind.GlyphImage)
+        {
+            Key = key,
+            Left = minX - origins[0],
+            Top = minY - origins[1],
+            Width = width,
+            Height = height,
+        };
+        _glyphImages.Add(key, slot);
+
+        _writer.WriteOp(FrameOp.DefineGlyphImage);
+        _writer.WriteInt32(slot.Id);
         _writer.WriteInt32(width);
         _writer.WriteInt32(height);
         _writer.WriteBytes(rgba);
+        return slot;
     }
 
-    private static void BlendPremul(byte[] dst, int idx, int srcR, int srcG, int srcB, int srcA)
+    private static void BlendPremul(Span<byte> dst, int idx, int srcR, int srcG, int srcB, int srcA)
     {
         if (srcA <= 0)
             return;
@@ -492,10 +546,9 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         if (bitmap.IsDisposed || bitmap.Width <= 0 || bitmap.Height <= 0 || bounds.Width <= 0f || bounds.Height <= 0f || tint.A <= 0f)
             return;
 
-        if (!_bitmaps.TryGetValue(bitmap, out BitmapSlot? slot))
+        if (!_bitmaps.TryGetValue(bitmap, out ResourceSlot? slot))
         {
-            int id = _freeBitmapIds.Count > 0 ? _freeBitmapIds.Pop() : _nextBitmapId++;
-            slot = new BitmapSlot(id, bitmap);
+            slot = new ResourceSlot(_bitmapIds.Take(), ResourceKind.Bitmap) { Bitmap = bitmap };
             _bitmaps.Add(bitmap, slot);
         }
 
@@ -511,13 +564,7 @@ internal sealed unsafe class DomPaintSink : IPaintSink
             slot.UploadedVersion = version;
         }
 
-        NodeRecord current = _stack[_stackDepth - 1];
-        if (!current.ContainsNextBitmap(slot))
-        {
-            current.AddNextBitmap(slot);
-            slot.RefCount++;
-        }
-
+        UseSlot(slot);
         _writer.WriteOp(FrameOp.DrawImage);
         _writer.WriteInt32(slot.Id);
         _writer.WriteInt32(version);
@@ -528,6 +575,8 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         _writer.WriteByte(nearest ? (byte)1 : (byte)0);
     }
 
+    // The path data goes with every draw: a path from an immutable VectorPath also carries its key, by which the page
+    // skips reading the data when the element already shows that path.
     public void DrawPath(in PaintPath path, in PaintBrush brush)
     {
         if (brush.Opacity <= 0f || path.Commands.IsEmpty || !(path.Scale > 0f))
@@ -535,21 +584,21 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         if (!brush.IsStroke && brush.Kind == PaintBrushKind.Solid && brush.Color.A <= 0f)
             return;
 
-        PathSvgBuilder.Resolve(in path, out int pathKey, out string svgD);
-        if (string.IsNullOrEmpty(svgD))
-            return;
-
-        if (pathKey > 0 && _definedPaths.Add(pathKey))
+        _writer.WriteOp(FrameOp.DrawPath);
+        if (path.Source is { } source)
         {
-            _writer.WriteOp(FrameOp.DefinePath);
+            PathSvgBuilder.Resolve(source, path.Commands, path.Coordinates, out int pathKey, out string svgD);
             _writer.WriteInt32(pathKey);
             _writer.WriteStringRef(svgD);
         }
+        else
+        {
+            Span<char> destination = _writer.ReserveString(PathSvgBuilder.MaxChars(path.Commands, path.Coordinates));
+            int length = PathSvgBuilder.Format(path.Commands, path.Coordinates, destination);
+            _writer.WriteInt32(0);
+            _writer.CommitStringRef(length);
+        }
 
-        _writer.WriteOp(FrameOp.DrawPath);
-        _writer.WriteInt32(pathKey);
-        if (pathKey == 0)
-            _writer.WriteStringRef(svgD);
         _writer.WriteByte((byte)path.FillRule);
         _writer.WriteSingle(path.Origin.X);
         _writer.WriteSingle(path.Origin.Y);
@@ -688,23 +737,27 @@ internal sealed unsafe class DomPaintSink : IPaintSink
             return;
 
         NodeRecord current = _stack[_stackDepth - 1];
-        current.PlacedFields ??= new List<PlacedTextField>(1);
-        current.PlacedFields.Add(new PlacedTextField(nativeField, bounds));
+        current.NextFields ??= new List<PlacedTextField>(1);
+        current.NextFields.Add(new PlacedTextField(nativeField, bounds));
 
         _writer.WriteOp(FrameOp.PlaceTextField);
         _writer.WriteInt32(nativeField.Id);
         _writer.WriteRect(bounds);
     }
 
-    internal void CollectPlacedTextFields(List<(WebTextField Field, Rect WindowBounds)> destination, Point surfaceOrigin)
+    /// <summary>
+    /// Adds the native text fields placed in the last frame, with their bounds in the window (the surface's at
+    /// <paramref name="surfaceOrigin"/>) and the node that placed each.
+    /// </summary>
+    internal void CollectPlacedTextFields(List<PlacedField> destination, Point surfaceOrigin)
     {
         CollectPlacedRecursive(_rootRecord, surfaceOrigin, destination);
     }
 
-    private static void CollectPlacedRecursive(NodeRecord record, Point parentOrigin, List<(WebTextField Field, Rect WindowBounds)> destination)
+    private static void CollectPlacedRecursive(NodeRecord record, Point parentOrigin, List<PlacedField> destination)
     {
         var origin = new Point(parentOrigin.X + record.Origin.X, parentOrigin.Y + record.Origin.Y);
-        if (record.PlacedFields is { Count: > 0 } placed)
+        if (record.Fields is { Count: > 0 } placed)
         {
             for (int i = 0; i < placed.Count; i++)
             {
@@ -714,7 +767,7 @@ internal sealed unsafe class DomPaintSink : IPaintSink
                     origin.Y + item.LocalBounds.Y,
                     item.LocalBounds.Width,
                     item.LocalBounds.Height);
-                destination.Add((item.Field, rect));
+                destination.Add(new PlacedField(item.Field, rect, record.Node));
             }
         }
 
@@ -761,28 +814,116 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         record.NextChildren = prev;
     }
 
-    private void ReleaseBitmaps(List<BitmapSlot>? list)
+    private void UseSlot(ResourceSlot slot)
+    {
+        NodeRecord current = _stack[_stackDepth - 1];
+        current.NextResources ??= new List<ResourceSlot>(2);
+        if (current.NextResources.Contains(slot))
+            return;
+        current.NextResources.Add(slot);
+        slot.RefCount++;
+    }
+
+    private void ReleaseResources(List<ResourceSlot>? list)
     {
         if (list is null || list.Count == 0)
             return;
         for (int i = 0; i < list.Count; i++)
         {
-            BitmapSlot slot = list[i];
+            ResourceSlot slot = list[i];
             slot.RefCount--;
-            if (slot.RefCount <= 0 && _bitmaps.Remove(slot.Bitmap))
-            {
-                _freeBitmapIds.Push(slot.Id);
-                _writer.WriteOp(FrameOp.ReleaseBitmap);
-                _writer.WriteInt32(slot.Id);
-            }
+            if (slot.RefCount <= 0)
+                ReleaseSlot(slot);
         }
         list.Clear();
     }
 
+    private void ReleaseSlot(ResourceSlot slot)
+    {
+        if (slot.Kind == ResourceKind.Bitmap)
+        {
+            if (slot.Bitmap is null || !_bitmaps.Remove(slot.Bitmap))
+                return;
+            _bitmapIds.Release(slot.Id);
+            _writer.WriteOp(FrameOp.ReleaseBitmap);
+        }
+        else
+        {
+            if (!_glyphImages.Remove(slot.Key))
+                return;
+            _glyphImageIds.Release(slot.Id);
+            _writer.WriteOp(FrameOp.ReleaseGlyphImage);
+        }
+
+        _writer.WriteInt32(slot.Id);
+    }
+
+    private void UpdateFieldOwners(NodeRecord record)
+    {
+        List<PlacedTextField>? previous = record.Fields;
+        List<PlacedTextField>? next = record.NextFields;
+        if (previous is { Count: > 0 })
+        {
+            for (int i = 0; i < previous.Count; i++)
+            {
+                WebTextField field = previous[i].Field;
+                if (!Contains(next, field) && _fieldOwners.TryGetValue(field, out NodeRecord? owner) && ReferenceEquals(owner, record))
+                {
+                    _fieldOwners.Remove(field);
+                    _fieldsChanged = true;
+                }
+            }
+        }
+
+        if (next is { Count: > 0 })
+        {
+            for (int i = 0; i < next.Count; i++)
+            {
+                WebTextField field = next[i].Field;
+                if (!_fieldOwners.TryGetValue(field, out NodeRecord? owner) || !ReferenceEquals(owner, record))
+                {
+                    _fieldOwners[field] = record;
+                    _fieldsChanged = true;
+                }
+            }
+        }
+
+        (record.Fields, record.NextFields) = (next, previous);
+        record.NextFields?.Clear();
+
+        static bool Contains(List<PlacedTextField>? list, WebTextField field)
+        {
+            if (list is null)
+                return false;
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (ReferenceEquals(list[i].Field, field))
+                    return true;
+            }
+            return false;
+        }
+    }
+
+    private void ForgetFields(NodeRecord record)
+    {
+        if (record.Fields is not { Count: > 0 } fields)
+            return;
+        for (int i = 0; i < fields.Count; i++)
+        {
+            if (_fieldOwners.TryGetValue(fields[i].Field, out NodeRecord? owner) && ReferenceEquals(owner, record))
+            {
+                _fieldOwners.Remove(fields[i].Field);
+                _fieldsChanged = true;
+            }
+        }
+        fields.Clear();
+    }
+
     private void DropSubtree(NodeRecord record)
     {
-        ReleaseBitmaps(record.PrevBitmaps);
-        ReleaseBitmaps(record.NextBitmaps);
+        ReleaseResources(record.Resources);
+        ReleaseResources(record.NextResources);
+        ForgetFields(record);
         if (record.Node is { } node && _nodes.TryGetValue(node, out NodeRecord? active) && ReferenceEquals(active, record))
         {
             _nodes.Remove(node);
@@ -797,33 +938,18 @@ internal sealed unsafe class DomPaintSink : IPaintSink
                 DropSubtree(child);
         }
 
-        children.Clear();
-        record.NextChildren.Clear();
-        record.PlacedFields?.Clear();
-        record.Origin = default;
-        record.Node = null;
-        record.Parent = null;
-        record.Id = 0;
-        record.VisitedEpoch = 0;
-        _recordPool.Push(record);
+        ResetRecord(record);
     }
 
     private void ClearSkeleton()
     {
         foreach (KeyValuePair<Node, NodeRecord> pair in _nodes)
+            ResetRecord(pair.Value);
+
+        if (_fieldOwners.Count > 0)
         {
-            NodeRecord rec = pair.Value;
-            rec.Children.Clear();
-            rec.NextChildren.Clear();
-            rec.PrevBitmaps?.Clear();
-            rec.NextBitmaps?.Clear();
-            rec.PlacedFields?.Clear();
-            rec.Origin = default;
-            rec.Node = null;
-            rec.Parent = null;
-            rec.Id = 0;
-            rec.VisitedEpoch = 0;
-            _recordPool.Push(rec);
+            _fieldOwners.Clear();
+            _fieldsChanged = true;
         }
 
         _nodes.Clear();
@@ -832,14 +958,69 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         _nextId = 1;
     }
 
+    private void ResetRecord(NodeRecord record)
+    {
+        record.Children.Clear();
+        record.NextChildren.Clear();
+        record.Resources?.Clear();
+        record.NextResources?.Clear();
+        record.Fields?.Clear();
+        record.NextFields?.Clear();
+        record.Origin = default;
+        record.Node = null;
+        record.Parent = null;
+        record.Id = 0;
+        record.VisitedEpoch = 0;
+        _recordPool.Push(record);
+    }
+
     private NodeRecord RentRecord() => _recordPool.Count > 0 ? _recordPool.Pop() : new NodeRecord();
 
-    private sealed class BitmapSlot(int id, Bitmap bitmap)
+    private enum ResourceKind : byte
+    {
+        Bitmap,
+        GlyphImage,
+    }
+
+    // A bitmap or glyph image on the page, counted by the nodes that draw it.
+    private sealed class ResourceSlot(int id, ResourceKind kind)
     {
         public int Id { get; } = id;
-        public Bitmap Bitmap { get; } = bitmap;
+        public ResourceKind Kind { get; } = kind;
+        public Bitmap? Bitmap;
+        public ulong Key;
         public int UploadedVersion = -1;
         public int RefCount;
+        public int Left;
+        public int Top;
+        public int Width;
+        public int Height;
+    }
+
+    // Ids of one kind of resource. An id released in a frame is held back until that frame has been submitted.
+    private sealed class ResourceIds
+    {
+        private readonly Stack<int> _free = new();
+        private readonly List<int> _released = [];
+        private int _next = 1;
+
+        public int Take() => _free.Count > 0 ? _free.Pop() : _next++;
+
+        public void Release(int id) => _released.Add(id);
+
+        public void CommitReleased()
+        {
+            for (int i = 0; i < _released.Count; i++)
+                _free.Push(_released[i]);
+            _released.Clear();
+        }
+
+        public void Clear()
+        {
+            _free.Clear();
+            _released.Clear();
+            _next = 1;
+        }
     }
 
     private readonly struct PlacedTextField(WebTextField field, Rect localBounds)
@@ -857,26 +1038,59 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         public int VisitedEpoch;
         public List<NodeRecord> Children = [];
         public List<NodeRecord> NextChildren = [];
-        public List<BitmapSlot>? PrevBitmaps;
-        public List<BitmapSlot>? NextBitmaps;
-        public List<PlacedTextField>? PlacedFields;
+        public List<ResourceSlot>? Resources;
+        public List<ResourceSlot>? NextResources;
+        public List<PlacedTextField>? Fields;
+        public List<PlacedTextField>? NextFields;
+    }
+}
 
-        public bool ContainsNextBitmap(BitmapSlot slot)
-        {
-            if (NextBitmaps is null)
-                return false;
-            for (int i = 0; i < NextBitmaps.Count; i++)
-            {
-                if (ReferenceEquals(NextBitmaps[i], slot))
-                    return true;
-            }
-            return false;
-        }
+/// <summary>A native text field placed in a frame: its bounds in the window and the node that placed it.</summary>
+internal readonly struct PlacedField(WebTextField field, Rect bounds, Node? owner)
+{
+    /// <summary>The field.</summary>
+    public WebTextField Field { get; } = field;
 
-        public void AddNextBitmap(BitmapSlot slot)
+    /// <summary>Where the field is, in the window.</summary>
+    public Rect Bounds { get; } = bounds;
+
+    /// <summary>The node in whose painting the field was placed.</summary>
+    public Node? Owner { get; } = owner;
+}
+
+/// <summary>A 64-bit FNV-1a key of what decides a rasterised glyph run's pixels.</summary>
+internal static class GlyphImageKey
+{
+    private const ulong Offset = 14695981039346656037UL;
+    private const ulong Prime = 1099511628211UL;
+
+    public static ulong Start(float fontSize, float scale, Color color, bool drawsColorGlyphs)
+    {
+        ulong key = Offset;
+        key = Mix(key, BitConverter.SingleToUInt32Bits(fontSize));
+        key = Mix(key, BitConverter.SingleToUInt32Bits(scale));
+        key = Mix(key, BitConverter.SingleToUInt32Bits(color.R));
+        key = Mix(key, BitConverter.SingleToUInt32Bits(color.G));
+        key = Mix(key, BitConverter.SingleToUInt32Bits(color.B));
+        key = Mix(key, BitConverter.SingleToUInt32Bits(color.A));
+        return Mix(key, drawsColorGlyphs ? 1u : 0u);
+    }
+
+    public static ulong Add(ulong key, int font, ushort glyph, int dx, int dy)
+    {
+        key = Mix(key, (uint)font);
+        key = Mix(key, glyph);
+        key = Mix(key, (uint)dx);
+        return Mix(key, (uint)dy);
+    }
+
+    private static ulong Mix(ulong key, uint value)
+    {
+        for (int i = 0; i < 4; i++)
         {
-            NextBitmaps ??= new List<BitmapSlot>(2);
-            NextBitmaps.Add(slot);
+            key ^= (byte)(value >> (i * 8));
+            key *= Prime;
         }
+        return key;
     }
 }

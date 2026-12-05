@@ -2,9 +2,11 @@ using System.Buffers;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using Fuju;
 using Fuju.Accessibility;
 using Fuju.Platform;
 using Tryanks.Fuju.Web.Interop;
+using Tryanks.Fuju.Web.Presentation;
 using Tryanks.Fuju.Web.TextFields;
 
 namespace Tryanks.Fuju.Web;
@@ -17,7 +19,7 @@ internal sealed unsafe class WebAccessibility : IPlatformAccessibility
 {
     private readonly WebWindow _window;
     private readonly AccessibilityTree _tree;
-    private readonly List<(WebTextField Field, Rect Bounds)> _placedFields = [];
+    private readonly List<PlacedField> _placedFields = [];
     private readonly List<bool> _matchedFlags = [];
     private string _lastJson = "";
     private bool _disposed;
@@ -63,7 +65,7 @@ internal sealed unsafe class WebAccessibility : IPlatformAccessibility
 
     private static void CollectPopupFields(
         IReadOnlyList<WebPopup> popups,
-        List<(WebTextField Field, Rect Bounds)> destination)
+        List<PlacedField> destination)
     {
         for (int i = 0; i < popups.Count; i++)
         {
@@ -295,7 +297,7 @@ internal sealed unsafe class WebAccessibility : IPlatformAccessibility
                     WriteChildren(writer, child.Children, focusedElementId, origin, context);
                 continue;
             }
-            if (context is not null && IsTextFieldRole(child.Role) && context.TryMatch(child.Bounds, out WebTextField? nativeField))
+            if (context is not null && IsTextFieldRole(child.Role) && context.TryMatch(child, out WebTextField? nativeField))
             {
                 nativeField.SetAccessibility(
                     child.TestId,
@@ -320,49 +322,74 @@ internal sealed unsafe class WebAccessibility : IPlatformAccessibility
         SemanticRole.SearchInput or
         SemanticRole.EditableComboBox;
 
+    // Pairs a text field element of the semantic tree with the native field that edits it: the field placed by the
+    // element's node or a node inside it. Geometry decides only for an element that names no node.
     private sealed class NativeFieldMatcher(
-        List<(WebTextField Field, Rect Bounds)> fields,
+        List<PlacedField> fields,
         List<bool> matched)
     {
-        public bool TryMatch(Rect bounds, out WebTextField field)
+        public bool TryMatch(AccessibleElement element, out WebTextField field)
         {
             field = null!;
-            if (fields.Count == 0 || bounds.Width <= 0f || bounds.Height <= 0f)
+            if (fields.Count == 0)
                 return false;
+
+            int index = element.Node is { } node ? MatchByNode(node) : MatchByBounds(element.Bounds);
+            if (index < 0)
+                return false;
+            matched[index] = true;
+            field = fields[index].Field;
+            return true;
+        }
+
+        private int MatchByNode(Node node)
+        {
+            int best = -1;
+            int bestDepth = int.MaxValue;
+            for (int i = 0; i < fields.Count; i++)
+            {
+                if (matched[i])
+                    continue;
+                int depth = 0;
+                for (Node? n = fields[i].Owner; n is not null; n = n.Parent, depth++)
+                {
+                    if (ReferenceEquals(n, node))
+                    {
+                        if (depth < bestDepth)
+                        {
+                            best = i;
+                            bestDepth = depth;
+                        }
+                        break;
+                    }
+                }
+            }
+
+            return best;
+        }
+
+        private int MatchByBounds(Rect bounds)
+        {
+            if (bounds.Width <= 0f || bounds.Height <= 0f)
+                return -1;
 
             int bestIndex = -1;
             float bestArea = 0f;
             for (int i = 0; i < fields.Count; i++)
             {
-                if (matched[i])
+                if (matched[i] || fields[i].Owner is not null)
                     continue;
                 Rect fb = fields[i].Bounds;
-                float cx = fb.X + fb.Width * 0.5f;
-                float cy = fb.Y + fb.Height * 0.5f;
-                if (cx >= bounds.X - 1f && cx <= bounds.Right + 1f && cy >= bounds.Y - 1f && cy <= bounds.Bottom + 1f)
-                {
-                    bestIndex = i;
-                    break;
-                }
-
                 float ox = MathF.Min(bounds.Right, fb.Right) - MathF.Max(bounds.X, fb.X);
                 float oy = MathF.Min(bounds.Bottom, fb.Bottom) - MathF.Max(bounds.Y, fb.Y);
-                if (ox > 0f && oy > 0f)
+                if (ox > 0f && oy > 0f && ox * oy > bestArea)
                 {
-                    float area = ox * oy;
-                    if (area > bestArea)
-                    {
-                        bestArea = area;
-                        bestIndex = i;
-                    }
+                    bestArea = ox * oy;
+                    bestIndex = i;
                 }
             }
 
-            if (bestIndex < 0)
-                return false;
-            matched[bestIndex] = true;
-            field = fields[bestIndex].Field;
-            return true;
+            return bestIndex;
         }
     }
 }

@@ -142,7 +142,6 @@ public sealed class DomPaintSinkTests
                 .Padding(8).Gap(4).TestId("root");
         });
 
-        Assert.IsGreaterThanOrEqualTo(1, ui.Decoder.LastCounts.DefinePath);
         Assert.IsGreaterThanOrEqualTo(2, ui.Decoder.LastCounts.DrawPath);
         Assert.IsGreaterThanOrEqualTo(1, ui.Decoder.LastCounts.PushLayer);
         Assert.IsGreaterThanOrEqualTo(1, ui.Decoder.LastCounts.DrawGlyphSpan);
@@ -229,6 +228,174 @@ public sealed class DomPaintSinkTests
         ui.Settle();
         Assert.IsGreaterThanOrEqualTo(1, ui.Decoder.LastCounts.DropNode);
         AssertSameAsFullRepaint(ui, "switch back to first");
+    }
+
+    [TestMethod]
+    public void BitmapIdsReleasedInAFrameAreNotGivenOutInThatFrame()
+    {
+        var decoder = new FrameDecoder();
+        var sink = new DomPaintSink(surfaceId: 1, textSystem: new TestTextSystem(), (ops, strings) => decoder.ApplyFrame(ops, strings));
+        using var first = new Bitmap(1, 1, [255, 0, 0, 255]);
+        using var second = new Bitmap(1, 1, [0, 255, 0, 255]);
+        using var third = new Bitmap(1, 1, [0, 0, 255, 255]);
+        var root = UI.Stack();
+        var a = UI.Stack();
+        var c = UI.Stack();
+
+        void Frame(Bitmap? inA, Bitmap? inC)
+        {
+            sink.BeginFrame(new PaintFrame(new Size(100, 100), 1f, White, isFull: false));
+            sink.BeginNode(root, default, new Size(100, 100));
+            sink.BeginNode(a, default, new Size(10, 10));
+            if (inA is not null)
+                sink.DrawImage(inA, new Rect(0, 0, 1, 1), new Rect(0, 0, 10, 10), default, White, nearest: false);
+            sink.EndNode();
+            sink.BeginNode(c, default, new Size(10, 10));
+            if (inC is not null)
+                sink.DrawImage(inC, new Rect(0, 0, 1, 1), new Rect(0, 0, 10, 10), default, White, nearest: false);
+            sink.EndNode();
+            sink.EndNode();
+            sink.EndFrame();
+        }
+
+        Frame(first, null);
+        // A swaps its bitmap, which releases the first one's id before C draws a bitmap new to the page.
+        Frame(second, third);
+        Assert.AreEqual(1, decoder.LastCounts.ReleaseBitmap);
+        foreach (int released in decoder.LastCounts.ReleasedBitmaps)
+            Assert.DoesNotContain(released, decoder.LastCounts.DrawnBitmaps, $"bitmap id {released} was released and drawn in one frame");
+
+        // The next frame may give the id out again.
+        Frame(second, first);
+        Assert.AreEqual(1, decoder.LastCounts.DrawnBitmaps[^1], "the released id is given out in a later frame");
+    }
+
+    [TestMethod]
+    public void AFrameThePageCouldNotApplyIsFollowedByAFullRebuild()
+    {
+        var decoder = new FrameDecoder();
+        var sink = new DomPaintSink(surfaceId: 1, textSystem: new TestTextSystem(), (ops, strings) => decoder.ApplyFrame(ops, strings));
+        int rebuilds = 0;
+        sink.RebuildRequested = () => rebuilds++;
+        var root = UI.Stack();
+        var child = UI.Stack();
+
+        void Frame(bool full, bool retainChild)
+        {
+            sink.BeginFrame(new PaintFrame(new Size(100, 100), 1f, White, isFull: full));
+            sink.BeginNode(root, default, new Size(100, 100));
+            if (!retainChild || !sink.RetainNode(child, default))
+            {
+                sink.BeginNode(child, default, new Size(10, 10));
+                sink.FillQuad(new Rect(0, 0, 10, 10), Red, default, default, default);
+                sink.EndNode();
+            }
+            sink.EndNode();
+            sink.EndFrame();
+        }
+
+        Frame(full: true, retainChild: false);
+        decoder.FailNext = true;
+        Frame(full: false, retainChild: true);
+        Assert.AreEqual(1, rebuilds, "the receiver is asked once for a full frame");
+        Assert.IsTrue(sink.IsRebuildPending);
+
+        // Without the core asking for one, the next frame is full: a reset, and nothing retained.
+        Frame(full: false, retainChild: true);
+        Assert.AreEqual(1, decoder.LastCounts.Reset);
+        Assert.AreEqual(0, decoder.LastCounts.RetainNode);
+        Assert.AreEqual(2, decoder.LastCounts.BeginNode);
+        Assert.IsFalse(sink.IsRebuildPending);
+        Assert.AreEqual(1, rebuilds);
+
+        // A frame cut short by an exception leaves the next one to rebuild as well.
+        sink.BeginFrame(new PaintFrame(new Size(100, 100), 1f, White, isFull: false));
+        sink.BeginNode(root, default, new Size(100, 100));
+        Frame(full: false, retainChild: true);
+        Assert.AreEqual(1, decoder.LastCounts.Reset);
+        Assert.AreEqual(0, decoder.LastCounts.RetainNode);
+    }
+
+    [TestMethod]
+    public void TheCoreRepaintsInFullAfterARefusedFrame()
+    {
+        StackLayout box = null!;
+        using var ui = DomSinkHarness.Open(() =>
+        {
+            box = UI.Stack().Width(20).Height(20).Background(Red);
+            return UI.Column(box, UI.Text("Label"));
+        });
+
+        ui.Decoder.FailNext = true;
+        box.Background(Blue);
+        ui.Settle();
+        Assert.AreEqual(1, ui.Decoder.LastCounts.Reset, "the frame after the refused one starts again");
+        Assert.AreEqual(0, ui.Decoder.LastCounts.RetainNode);
+        AssertSameAsFullRepaint(ui, "after a refused frame");
+    }
+
+    [TestMethod]
+    public void SteadyFramesDoNotAllocate()
+    {
+        SteadyPainter painter = null!;
+        TextNode label = null!;
+        using var ui = DomSinkHarness.Open(() =>
+        {
+            painter = new SteadyPainter();
+            label = UI.Text("Steady text");
+            return UI.Column(painter, label);
+        });
+        Assert.IsGreaterThan(0, ui.Decoder.LastCounts.DefineGlyphImage + ui.Decoder.LastCounts.DrawGlyphImage, "the painter draws a run without text");
+
+        ui.Decoder.Enabled = false;
+        long bytes = 0;
+        for (int pass = 0; pass < 2; pass++)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 50; i++)
+            {
+                painter.InvalidatePaint();
+                label.InvalidatePaint();
+                ui.AdvanceTime(TimeSpan.FromMilliseconds(16));
+            }
+            bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        }
+
+        ui.Decoder.Enabled = true;
+        painter.InvalidatePaint();
+        ui.AdvanceTime(TimeSpan.FromMilliseconds(16));
+        Assert.AreEqual(0, ui.Decoder.LastCounts.DefineGlyphImage, "a glyph image is sent once");
+        Assert.AreEqual(1, ui.Decoder.LastCounts.DrawGlyphImage);
+        Assert.AreEqual(2, ui.Decoder.LastCounts.DrawPath);
+        Assert.AreEqual(0, bytes);
+    }
+
+    // Paints the sink's costlier primitives: a glyph run without text, a path built while painting, an immutable path
+    // and an image.
+    private sealed class SteadyPainter : global::Fuju.Layout
+    {
+        private readonly ShapedGlyph[] _glyphs =
+        [
+            new ShapedGlyph { Font = new FontId(0), Glyph = 36, X = 0 },
+            new ShapedGlyph { Font = new FontId(0), Glyph = 37, X = 9 },
+        ];
+
+        private readonly PathBuilder _builder = new();
+        private readonly VectorPath _path = new PathBuilder().MoveTo(0, 0).LineTo(8, 0).LineTo(4, 8).Close().ToPath();
+        private readonly Bitmap _bitmap = new(2, 2, [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]);
+        private float _phase;
+
+        protected override Size Arrange(LayoutChildren children, Constraints constraints) => new(80, 40);
+
+        protected override void PaintContent(PaintContext context)
+        {
+            _phase = _phase >= 10 ? 0 : _phase + 1;
+            context.DrawGlyphs(_glyphs, new Point(4, 20), 14, Blue);
+            _builder.Clear().MoveTo(_phase, 0).LineTo(_phase + 10, 0).LineTo(_phase + 5, 10.5f).Close();
+            context.FillPath(_builder, new Point(30, 0), 1, Red);
+            context.FillPath(_path, new Point(50, 0), 1, Green);
+            context.DrawImage(_bitmap, new Rect(60, 0, 10, 10));
+        }
     }
 
     private static void AssertSameAsFullRepaint(DomSinkHarness ui, string label)
@@ -415,7 +582,7 @@ public sealed class DomPaintSinkTests
             public ITextSystem TextSystem { get; } = new TestTextSystem();
 
             public IPlatformWindow CreateWindow(in WindowOptions options, IWindowEvents events) =>
-                Window = new StubWindow(options.Size, events, TextSystem, Decoder);
+                Window = new StubWindow(options.Size, events, TextSystem, Decoder, this);
 
             public void Run(Action onReady) => onReady();
             public void Quit() { }
@@ -433,11 +600,12 @@ public sealed class DomPaintSinkTests
             private readonly DomPaintSink _sink;
             private bool _frameRequested;
 
-            public StubWindow(Size size, IWindowEvents events, ITextSystem textSystem, FrameDecoder decoder)
+            public StubWindow(Size size, IWindowEvents events, ITextSystem textSystem, FrameDecoder decoder, IPlatform platform)
             {
                 Size = size;
                 Events = events;
                 _sink = new DomPaintSink(1, textSystem, (ops, strings) => decoder.ApplyFrame(ops, strings));
+                _sink.RebuildRequested = () => platform.Post(events.OnRendererReset);
             }
 
             public IWindowEvents Events { get; }
@@ -477,12 +645,15 @@ public sealed class DomPaintSinkTests
         public int PushTransform;
         public int PopTransform;
         public int DrawGlyphSpan;
-        public int DrawGlyphCanvas;
-        public int DefinePath;
+        public int DrawGlyphImage;
+        public int DefineGlyphImage;
+        public int ReleaseGlyphImage;
         public int DrawPath;
         public int DrawImage;
         public int ReleaseBitmap;
         public int PlaceTextField;
+        public readonly List<int> ReleasedBitmaps = [];
+        public readonly List<int> DrawnBitmaps = [];
     }
 
     private sealed class FrameDecoder
@@ -502,14 +673,28 @@ public sealed class DomPaintSinkTests
 
         private readonly Dictionary<int, DecodedNode> _nodes = [];
         private readonly DecodedNode _root = new(0);
-        private readonly Dictionary<int, string> _definedPaths = [];
+        private readonly HashSet<int> _glyphImages = [];
         private readonly List<DecodedNode> _stack = [];
         private string _clear = "";
 
         public FrameOpCounts LastCounts { get; private set; } = new();
 
-        public void ApplyFrame(ReadOnlySpan<byte> ops, ReadOnlySpan<char> strings)
+        /// <summary>Whether frames are decoded; when false they are accepted unread.</summary>
+        public bool Enabled { get; set; } = true;
+
+        /// <summary>Whether the next frame is refused, as the page refuses one it could not apply.</summary>
+        public bool FailNext { get; set; }
+
+        public bool ApplyFrame(ReadOnlySpan<byte> ops, ReadOnlySpan<char> strings)
         {
+            if (FailNext)
+            {
+                FailNext = false;
+                return false;
+            }
+            if (!Enabled)
+                return true;
+
             var counts = new FrameOpCounts();
             _root.NextChildren.Clear();
             _stack.Clear();
@@ -525,7 +710,7 @@ public sealed class DomPaintSinkTests
                     case FrameOp.Reset:
                         counts.Reset++;
                         _nodes.Clear();
-                        _definedPaths.Clear();
+                        _glyphImages.Clear();
                         _root.Children.Clear();
                         _root.NextChildren.Clear();
                         _stack.Clear();
@@ -694,32 +879,39 @@ public sealed class DomPaintSinkTests
                         break;
                     }
 
-                    case FrameOp.DrawGlyphCanvas:
+                    case FrameOp.DefineGlyphImage:
                     {
-                        counts.DrawGlyphCanvas++;
-                        string r = ReadRect(ops, ref pos);
+                        counts.DefineGlyphImage++;
+                        int id = ReadInt32(ops, ref pos);
                         int pxW = ReadInt32(ops, ref pos);
                         int pxH = ReadInt32(ops, ref pos);
                         int len = ReadInt32(ops, ref pos);
+                        Assert.AreEqual(pxW * pxH * 4, len, "glyph image size");
+                        Assert.IsTrue(_glyphImages.Add(id), $"glyph image {id} defined twice");
                         pos += len;
-                        current.Commands.Add($"DrawGlyphCanvas {r} {pxW}x{pxH} bytes={len}");
                         break;
                     }
 
-                    case FrameOp.DefinePath:
+                    case FrameOp.DrawGlyphImage:
                     {
-                        counts.DefinePath++;
-                        int key = ReadInt32(ops, ref pos);
-                        string d = ReadStringRef(ops, strings, ref pos);
-                        _definedPaths[key] = d;
+                        counts.DrawGlyphImage++;
+                        int id = ReadInt32(ops, ref pos);
+                        string r = ReadRect(ops, ref pos);
+                        Assert.Contains(id, _glyphImages, $"glyph image {id} drawn before it was defined");
+                        current.Commands.Add($"DrawGlyphImage {r}");
                         break;
                     }
+
+                    case FrameOp.ReleaseGlyphImage:
+                        counts.ReleaseGlyphImage++;
+                        Assert.IsTrue(_glyphImages.Remove(ReadInt32(ops, ref pos)), "released glyph image was not defined");
+                        break;
 
                     case FrameOp.DrawPath:
                     {
                         counts.DrawPath++;
-                        int key = ReadInt32(ops, ref pos);
-                        string d = key == 0 ? ReadStringRef(ops, strings, ref pos) : _definedPaths[key];
+                        _ = ReadInt32(ops, ref pos);
+                        string d = ReadStringRef(ops, strings, ref pos);
                         byte fillRule = ops[pos++];
                         float ox = ReadSingle(ops, ref pos);
                         float oy = ReadSingle(ops, ref pos);
@@ -764,6 +956,7 @@ public sealed class DomPaintSinkTests
                         counts.DrawImage++;
                         int bmpId = ReadInt32(ops, ref pos);
                         int ver = ReadInt32(ops, ref pos);
+                        counts.DrawnBitmaps.Add(bmpId);
                         string src = ReadRect(ops, ref pos);
                         string dst = ReadRect(ops, ref pos);
                         string radii = ReadCornerRadii(ops, ref pos);
@@ -775,7 +968,7 @@ public sealed class DomPaintSinkTests
 
                     case FrameOp.ReleaseBitmap:
                         counts.ReleaseBitmap++;
-                        _ = ReadInt32(ops, ref pos);
+                        counts.ReleasedBitmaps.Add(ReadInt32(ops, ref pos));
                         break;
 
                     case FrameOp.PlaceTextField:
@@ -795,6 +988,7 @@ public sealed class DomPaintSinkTests
             _root.Children = new List<int>(_root.NextChildren);
             _root.NextChildren.Clear();
             LastCounts = counts;
+            return true;
         }
 
         public string DescribeTree()

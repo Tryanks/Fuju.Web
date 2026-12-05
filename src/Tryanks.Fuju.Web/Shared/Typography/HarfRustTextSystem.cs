@@ -27,7 +27,7 @@ internal sealed unsafe class HarfRustTextSystem : ITextSystem, IDisposable
     private readonly Dictionary<long, int> _fallbackByCodePoint = [];
     private readonly Dictionary<(string Path, int Index), string> _faceCssFamilies = [];
     private readonly List<Tryanks.Fuju.Web.Typography.FontFaceRegistration> _registrations = [];
-    private int _consumedRegistrations;
+    private readonly List<Tryanks.Fuju.Web.Typography.DomFontDescriptor?> _domDescriptors = [];
     private readonly OutlineRasterizer _rasterizer = new();
     private readonly OutlineSink _sink;
     private ColorGlyphPainter? _colorPainter;
@@ -110,7 +110,6 @@ internal sealed unsafe class HarfRustTextSystem : ITextSystem, IDisposable
         _appFaces ??= new AppFace[4];
         if (_appFaces.Length < _appFaceCount + infos.Length)
             Array.Resize(ref _appFaces, Math.Max(_appFaces.Length * 2, _appFaceCount + infos.Length));
-        byte[]? registrationBytes = infos.Length > 0 ? data.ToArray() : null;
         for (int i = 0; i < infos.Length; i++)
         {
             _faces[FaceKey(path, infos[i].Index)] = opened[i];
@@ -122,7 +121,7 @@ internal sealed unsafe class HarfRustTextSystem : ITextSystem, IDisposable
             _faceCssFamilies[(path, infos[i].Index)] = cssFamily;
             _registrations.Add(new Tryanks.Fuju.Web.Typography.FontFaceRegistration(
                 cssFamily,
-                registrationBytes!,
+                Tryanks.Fuju.Web.Typography.FontCollection.ExtractFace(data, infos[i].Index),
                 opened[i].HasWeightAxis,
                 opened[i].MinWeight,
                 opened[i].MaxWeight,
@@ -133,6 +132,7 @@ internal sealed unsafe class HarfRustTextSystem : ITextSystem, IDisposable
         if (OperatingSystem.IsBrowser() && infos.Length > 0 && !string.IsNullOrEmpty(infos[0].Family))
             global::Fuju.Imaging.SvgFontFamilies.SansSerif ??= infos[0].Family;
         _matchApp ??= MatchApp;
+        _domDescriptors.Clear();
         _byDescriptor.Clear();
         _chains.Clear();
         _fallbackByCodePoint.Clear();
@@ -259,17 +259,18 @@ internal sealed unsafe class HarfRustTextSystem : ITextSystem, IDisposable
     /// <summary>The family name behind a resolved font.</summary>
     public string FamilyOf(FontId font) => Entry(font).Family;
 
-    /// <summary>Returns any newly added font faces not yet returned to the caller.</summary>
-    internal ReadOnlySpan<Tryanks.Fuju.Web.Typography.FontFaceRegistration> DrainPendingRegistrations()
+    /// <summary>
+    /// Moves the font faces added since the last call into <paramref name="destination"/>. The text system keeps no
+    /// reference to their bytes afterwards.
+    /// </summary>
+    internal void DrainPendingRegistrations(List<Tryanks.Fuju.Web.Typography.FontFaceRegistration> destination)
     {
-        if (_consumedRegistrations >= _registrations.Count)
-            return default;
-        int start = _consumedRegistrations;
-        _consumedRegistrations = _registrations.Count;
-        return CollectionsMarshal.AsSpan(_registrations).Slice(start);
+        destination.AddRange(_registrations);
+        _registrations.Clear();
     }
 
     /// <summary>Resolves CSS typography attributes matching a HarfRust <see cref="FontId"/>.</summary>
+    /// <remarks>Each font's descriptor is built once and kept, so that painting a run allocates nothing.</remarks>
     internal bool TryDescribeForDom(FontId font, out Tryanks.Fuju.Web.Typography.DomFontDescriptor descriptor)
     {
         if ((uint)font.Value >= (uint)_fonts.Count)
@@ -278,6 +279,22 @@ internal sealed unsafe class HarfRustTextSystem : ITextSystem, IDisposable
             return false;
         }
 
+        while (_domDescriptors.Count <= font.Value)
+            _domDescriptors.Add(null);
+        if (_domDescriptors[font.Value] is { } cached)
+        {
+            descriptor = cached;
+            return true;
+        }
+
+        if (!DescribeForDom(font, out descriptor))
+            return false;
+        _domDescriptors[font.Value] = descriptor;
+        return true;
+    }
+
+    private bool DescribeForDom(FontId font, out Tryanks.Fuju.Web.Typography.DomFontDescriptor descriptor)
+    {
         FontEntry entry = _fonts[font.Value];
         if (entry.Fallback is { } fb)
         {

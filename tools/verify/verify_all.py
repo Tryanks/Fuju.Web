@@ -48,7 +48,7 @@ def main():
         struct = page.evaluate("""() => ({
             windowAttr: document.querySelector('[data-fuju-window-id]')?.getAttribute('data-fuju-window-id'),
             failed: !!document.querySelector('[data-fuju-failed]'),
-            sceneCanvases: document.querySelectorAll('.fuju-surface canvas:not(.fuju-image):not(.fuju-glyph-canvas)').length,
+            sceneCanvases: document.querySelectorAll('.fuju-surface canvas:not(.fuju-image):not(.fuju-glyph-image)').length,
             textSpans: document.querySelectorAll('.fuju-surface span.fuju-text').length,
         })""")
         print("STRUCTURE:", struct)

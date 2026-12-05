@@ -40,6 +40,7 @@ TEXT_SPANS_SCRIPT = """() => {
         const widthErr = Number.isFinite(adv) ? Math.abs(rect.width - adv) : NaN;
         const baselineErr = Number.isFinite(expBaseline) ? Math.abs(actualBaseline - expBaseline) : NaN;
         const info = { text, family: s.style.fontFamily, size: s.style.fontSize, weight: s.style.fontWeight,
+            letterSpacing: s.style.letterSpacing, transform: s.style.transform,
             adv, rectW: rect.width, widthErr, widthTol, expBaseline, actualBaseline, baselineErr };
         items.push(info);
         const problems = [];
@@ -58,7 +59,7 @@ def check_text_spans(page, minimum=10, verbose=False):
     if verbose:
         for it in res["items"]:
             print(f"  span={it['text']!r} fam={it['family']} size={it['size']} w={it['weight']} adv={it['adv']} "
-                  f"rectW={it['rectW']:.2f} wErr={it['widthErr']} bErr={it['baselineErr']}")
+                  f"rectW={it['rectW']:.2f} wErr={it['widthErr']} bErr={it['baselineErr']} ls={it['letterSpacing']} tr={it['transform']}")
     worst_w = max((it["widthErr"] for it in res["items"]), default=0)
     worst_b = max((it["baselineErr"] for it in res["items"]), default=0)
     print(f"TEXT_SPANS checked={res['count']} failures={len(res['failures'])} worstWidthErr={worst_w:.3f} worstBaselineErr={worst_b:.3f}")
