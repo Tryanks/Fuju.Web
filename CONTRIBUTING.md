@@ -37,6 +37,16 @@ artifacts/publish/Tryanks.Fuju.Web.Tests/release_linux-x64/Tryanks.Fuju.Web.Test
 The second and last lines run the unit tests under the JIT and as a Native AOT executable (use your system's RID). The
 frame reader check reads the frames the unit tests wrote with the page's own JavaScript, so it runs after them.
 
+The unit tests shape and draw text with HarfRust through Fuju's native library, which on macOS (and Windows) Fuju
+builds without HarfRust's drawing (`hr_draw_*`), so a test that paints text fails there to find it. Build the library
+from the Fuju sources of the pinned version with it, and point the tests at it:
+
+```sh
+FEATURES=accesskit,resvg,harfrust-paint OUT=<dir>/aarch64-apple-darwin sh native/build.sh aarch64-apple-darwin
+dotnet test --project tests/Tryanks.Fuju.Web.Tests/Tryanks.Fuju.Web.Tests.csproj -p:FujuNativeDir=<dir>/
+dotnet publish tests/Tryanks.Fuju.Web.Tests/Tryanks.Fuju.Web.Tests.csproj -c Release -r osx-arm64 -p:FujuNativeDir=<dir>/
+```
+
 ## Browser checks
 
 ```sh
@@ -44,6 +54,8 @@ dotnet publish samples/Showcase/Showcase.csproj -c Release
 python3 tools/verify/verify_all.py artifacts/publish/Showcase/release/wwwroot --browser chromium
 python3 tools/verify/verify_text.py artifacts/publish/Showcase/release/wwwroot --browser firefox
 python3 tools/verify/verify_textfields.py artifacts/publish/Showcase/release/wwwroot --browser webkit
+python3 tools/verify/verify_frames.py artifacts/publish/Showcase/release/wwwroot --browser chromium
+python3 tools/verify/verify_all.py artifacts/publish/Showcase/release/wwwroot --browser chromium --content-hint verify
 ```
 
 Each script runs in any of `chromium`, `firefox` and `webkit`; CI runs all three in each. `tools/verify/README.md`
