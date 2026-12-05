@@ -527,9 +527,14 @@ addToLibrary({
       }
     },
 
+    focusHiddenInput(input) {
+      input.removeAttribute('aria-hidden');
+      if (document.activeElement !== input) input.focus({ preventScroll: true });
+    },
+
     focusInput(w) {
       const input = w.textInput.active && w.textInput.purpose === 2 ? w.password : w.input;
-      if (document.activeElement !== input) input.focus({ preventScroll: true });
+      FujuNativeWeb.focusHiddenInput(input);
     },
 
     createInput(w, tag) {
@@ -624,10 +629,12 @@ addToLibrary({
         setTimeout(() => { w.compositionJustEnded = false; if (!w.composing) input.value = ''; }, 0);
       });
       on('focus', () => {
+        input.removeAttribute('aria-hidden');
         w.focusedReadOnly = input.readOnly;
         FujuNativeWeb.setFocus(w, document.hasFocus());
       });
       on('blur', () => queueMicrotask(() => {
+        if (document.activeElement !== input) input.setAttribute('aria-hidden', 'true');
         if (!FujuNativeWeb.windowOwnsFocus(w)) FujuNativeWeb.setFocus(w, false);
       }));
       on('paste', (e) => {
@@ -2448,7 +2455,7 @@ addToLibrary({
       w.input.blur();
       w.password.blur();
       w.composing = false;
-      if (hadFocus) target.focus({ preventScroll: true });
+      if (hadFocus) FujuNativeWeb.focusHiddenInput(target);
       w.discardComposition = false;
     }
     w.textInput = { active: !!active, purpose };
@@ -2462,7 +2469,7 @@ addToLibrary({
     const focused = document.activeElement;
     if (focused !== w.input && focused !== w.password) return;
     if (was.active && !active) focused.blur();
-    if (document.activeElement !== target) target.focus({ preventScroll: true });
+    FujuNativeWeb.focusHiddenInput(target);
   }),
 
   fuju_nativeweb_post_wake__deps: ['$FujuNativeWeb'],

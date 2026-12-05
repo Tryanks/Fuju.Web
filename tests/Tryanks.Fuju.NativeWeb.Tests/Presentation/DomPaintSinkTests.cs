@@ -1,0 +1,879 @@
+using System.Buffers.Binary;
+using System.Globalization;
+using System.Text;
+using Fuju;
+using Fuju.Accessibility;
+using Fuju.Animation;
+using Fuju.Graphics;
+using Fuju.Input;
+using Fuju.Platform;
+using Fuju.Styling;
+using Fuju.Testing;
+using Fuju.Theming;
+using Fuju.Typography;
+using Tryanks.Fuju.NativeWeb.Presentation;
+
+namespace Tryanks.Fuju.NativeWeb.Tests.Presentation;
+
+[TestClass]
+[DoNotParallelize]
+public sealed class DomPaintSinkTests
+{
+    private static readonly Color Red = Color.Rgb(255, 0, 0);
+    private static readonly Color Blue = Color.Rgb(0, 0, 255);
+    private static readonly Color Green = Color.Rgb(0, 160, 0);
+    private static readonly Color White = Color.Rgb(255, 255, 255);
+
+    [TestCleanup]
+    public void Cleanup() => AppTheme.Mode = ThemeMode.System;
+
+    [TestMethod]
+    public void DirectSinkEncodesAllPrimitivesAndRetainedSkeletonOps()
+    {
+        var decoder = new FrameDecoder();
+        var sink = new DomPaintSink(surfaceId: 1, textSystem: new TestTextSystem(), (ops, strings) => decoder.ApplyFrame(ops, strings));
+        var bitmap = new Bitmap(2, 2, [
+            255, 0, 0, 255, 0, 255, 0, 255,
+            0, 0, 255, 255, 255, 255, 255, 255,
+        ]);
+
+        try
+        {
+            var root = UI.Stack().TestId("root");
+            var child = UI.Stack().TestId("child");
+
+            // Frame 1: full frame with primitives + bitmap + child.
+            sink.BeginFrame(new PaintFrame(new Size(400, 300), scale: 1f, clear: White, isFull: true));
+            sink.BeginNode(root, new Point(0, 0), new Size(400, 300));
+            sink.FillQuad(new Rect(0, 0, 100, 50), Red, Blue, new Edges(2), new CornerRadii(6));
+            sink.DrawShadow(new Rect(10, 10, 60, 30), new CornerRadii(4), new BoxShadow(2, 3, 8, 1, Color.Rgba(0, 0, 0, 128), Inset: false));
+            sink.DrawUnderline(new Rect(10, 50, 40, 2), Blue, wavy: true);
+            sink.PushClip(new Rect(0, 0, 100, 100), new CornerRadii(4));
+            sink.PushTransform(new PaintTransform(new Point(4, 6), 1.5f, new Point(20, 20)));
+            sink.BeginNode(child, new Point(8, 12), new Size(40, 40));
+            sink.DrawImage(bitmap, new Rect(0, 0, 2, 2), new Rect(0, 0, 20, 20), new CornerRadii(2), White, nearest: true);
+            sink.EndNode();
+            sink.PopTransform();
+            sink.PopClip();
+            sink.EndNode();
+            sink.EndFrame();
+
+            Assert.AreEqual(1, decoder.LastCounts.Reset);
+            Assert.AreEqual(2, decoder.LastCounts.BeginNode);
+            Assert.AreEqual(1, decoder.LastCounts.FillQuad);
+            Assert.AreEqual(1, decoder.LastCounts.DrawShadow);
+            Assert.AreEqual(1, decoder.LastCounts.DrawUnderline);
+            Assert.AreEqual(1, decoder.LastCounts.PushClip);
+            Assert.AreEqual(1, decoder.LastCounts.PushTransform);
+            Assert.AreEqual(1, decoder.LastCounts.DrawImage);
+
+            // Frame 2: retain child while moving it, reuse defined path, no new bitmap release.
+            sink.BeginFrame(new PaintFrame(new Size(400, 300), scale: 1f, clear: White, isFull: false));
+            sink.BeginNode(root, new Point(0, 0), new Size(400, 300));
+            Assert.IsTrue(sink.RetainNode(child, new Point(24, 16)));
+            sink.EndNode();
+            sink.EndFrame();
+
+            Assert.AreEqual(0, decoder.LastCounts.Reset);
+            Assert.AreEqual(1, decoder.LastCounts.BeginNode);
+            Assert.AreEqual(1, decoder.LastCounts.RetainNode);
+            Assert.AreEqual(0, decoder.LastCounts.DropNode);
+            Assert.AreEqual(0, decoder.LastCounts.ReleaseBitmap);
+
+            // Frame 3: drop child -> DropNode + ReleaseBitmap emitted.
+            sink.BeginFrame(new PaintFrame(new Size(400, 300), scale: 1f, clear: White, isFull: false));
+            sink.BeginNode(root, new Point(0, 0), new Size(400, 300));
+            sink.EndNode();
+            sink.EndFrame();
+
+            Assert.AreEqual(1, decoder.LastCounts.DropNode);
+            Assert.AreEqual(1, decoder.LastCounts.ReleaseBitmap);
+            Assert.IsFalse(sink.RetainNode(child, default), "dropped child must not be retained afterward");
+        }
+        finally
+        {
+            bitmap.Dispose();
+        }
+    }
+
+    [TestMethod]
+    public void RetainedFramesMatchFullRepaintAcrossStateChanges()
+    {
+        AppTheme.Mode = ThemeMode.Light;
+        Color color = Red;
+        var items = new List<Node>();
+        var list = new EditableColumn();
+        var scroll = new ScrollBox();
+        TextNode label = null!;
+        StackLayout box = null!;
+        StackLayout extra = null!;
+        StackLayout hoverCard = null!;
+        var star = VectorPath.Parse("M 10 0 L 20 20 L 0 20 Z");
+
+        using var ui = DomSinkHarness.Open(() =>
+        {
+            box = UI.Stack(label = UI.Text("Initial")).Width(80).Height(30).Background(() => color).TestId("box");
+            extra = UI.Stack(UI.Canvas(ctx =>
+            {
+                ctx.PushLayer(new Rect(0, 0, 24, 16), new CornerRadii(3), 0.75f);
+                ctx.FillPath(star, Blue);
+                ctx.StrokePath(star, Red, 2f);
+                ctx.PopLayer();
+            }).Width(24).Height(16)).Width(30).Height(20).Background(Blue).TestId("extra");
+            hoverCard = UI.Stack(UI.Text("Hover"))
+                .Width(80).Height(30).Background(White)
+                .Hover(s => s.Background(Green).Scale(1.25f))
+                .Transition(StyleProperties.Scale, Motion.Milliseconds(64))
+                .TestId("hover");
+
+            for (int i = 0; i < 10; i++)
+            {
+                StackLayout item = UI.Stack().Width(60).Height(20).Background(Red).TestId($"item-{i}");
+                items.Add(item);
+                list.Add(item);
+            }
+
+            scroll.Add(list);
+            return UI.Column(
+                box,
+                extra,
+                hoverCard,
+                UI.Stack(scroll).Clip().Width(80).Height(60).TestId("viewport"))
+                .Padding(8).Gap(4).TestId("root");
+        });
+
+        Assert.IsGreaterThanOrEqualTo(1, ui.Decoder.LastCounts.DefinePath);
+        Assert.IsGreaterThanOrEqualTo(2, ui.Decoder.LastCounts.DrawPath);
+        Assert.IsGreaterThanOrEqualTo(1, ui.Decoder.LastCounts.PushLayer);
+        Assert.IsGreaterThanOrEqualTo(1, ui.Decoder.LastCounts.DrawGlyphSpan);
+        AssertSameAsFullRepaint(ui, "initial");
+
+        // Color change.
+        color = Green;
+        box.InvalidatePaint();
+        ui.Settle();
+        Assert.IsGreaterThan(0, ui.Decoder.LastCounts.RetainNode, "colour change must retain unaffected siblings");
+        AssertSameAsFullRepaint(ui, "colour change");
+
+        // Text change.
+        label.Content = "Updated text";
+        ui.Settle();
+        AssertSameAsFullRepaint(ui, "text change");
+
+        // Child remove & add.
+        list.Remove(items[^1]);
+        ui.Settle();
+        AssertSameAsFullRepaint(ui, "child removed");
+        list.Add(items[^1]);
+        ui.Settle();
+        AssertSameAsFullRepaint(ui, "child restored");
+
+        // Visibility hide & show.
+        extra.IsVisible = false;
+        ui.Settle();
+        Assert.AreEqual(1, ui.Decoder.LastCounts.DropNode);
+        AssertSameAsFullRepaint(ui, "visibility false");
+        extra.IsVisible = true;
+        ui.Settle();
+        AssertSameAsFullRepaint(ui, "visibility true");
+
+        // Scroll offset change.
+        scroll.Offset = 45;
+        ui.Settle();
+        AssertSameAsFullRepaint(ui, "scroll offset");
+
+        // Hover state + mid-flight transition + settled.
+        Point cardCenter = new(8 + 40, 8 + 30 + 4 + 20 + 4 + 15);
+        ui.MovePointer(cardCenter);
+        ui.AdvanceTime(TimeSpan.FromMilliseconds(16));
+        AssertSameAsFullRepaint(ui, "hover mid-flight");
+        ui.SettleAnimations();
+        AssertSameAsFullRepaint(ui, "hover settled");
+
+        // Theme switch.
+        AppTheme.Mode = ThemeMode.Dark;
+        ui.Settle();
+        AssertSameAsFullRepaint(ui, "dark theme");
+    }
+
+    [TestMethod]
+    public void DeepLeafChangeRetainsSiblingsAndSkippedChildDropsCleanly()
+    {
+        var tab0 = UI.Stack(UI.Text("Tab A")).Width(80).Height(30).Background(Red).TestId("tab0");
+        var tab1 = UI.Stack(UI.Text("Tab B")).Width(80).Height(30).Background(Blue).TestId("tab1");
+        var host = new ContentSwitchContainer(tab0, tab1);
+        StackLayout target = null!;
+        StackLayout sibling1 = null!;
+        StackLayout sibling2 = null!;
+
+        using var ui = DomSinkHarness.Open(() =>
+        {
+            target = UI.Stack().Width(20).Height(20).Background(Red).TestId("target");
+            sibling1 = UI.Stack().Width(20).Height(20).Background(Blue).TestId("sibling1");
+            sibling2 = UI.Stack().Width(20).Height(20).Background(Green).TestId("sibling2");
+            return UI.Column(UI.Column(target, sibling1).TestId("parent"), sibling2, host).TestId("root");
+        });
+
+        target.Background(White);
+        ui.Settle();
+        Assert.AreEqual(3, ui.Decoder.LastCounts.BeginNode, "root, parent and target");
+        Assert.AreEqual(3, ui.Decoder.LastCounts.RetainNode, "sibling1, sibling2 and switcher are retained");
+        AssertSameAsFullRepaint(ui, "deep leaf");
+
+        host.ShowSecond = true;
+        ui.Settle();
+        Assert.IsGreaterThanOrEqualTo(1, ui.Decoder.LastCounts.DropNode);
+        AssertSameAsFullRepaint(ui, "switch to second");
+
+        host.ShowSecond = false;
+        ui.Settle();
+        Assert.IsGreaterThanOrEqualTo(1, ui.Decoder.LastCounts.DropNode);
+        AssertSameAsFullRepaint(ui, "switch back to first");
+    }
+
+    private static void AssertSameAsFullRepaint(DomSinkHarness ui, string label)
+    {
+        string retained = ui.Decoder.DescribeTree();
+        ui.ForceFullRepaint();
+        Assert.AreEqual(0, ui.Decoder.LastCounts.RetainNode, $"{label}: full repaint must not retain nodes");
+        Assert.AreEqual(retained, ui.Decoder.DescribeTree(), $"{label}: retained DomPaintSink frame differed from full repaint");
+    }
+
+    private sealed class EditableColumn : global::Fuju.Layout
+    {
+        public void Add(Node child) => AddChild(child);
+
+        public void Remove(Node child) => RemoveChildAt(IndexOfChild(child));
+
+        protected override Size Arrange(LayoutChildren children, Constraints constraints)
+        {
+            float y = 0;
+            float maxW = 0;
+            for (int i = 0; i < children.Count; i++)
+            {
+                Size s = children[i].Measure(new Constraints(0, constraints.MaxWidth, 0, float.PositiveInfinity));
+                children[i].Place(0, y);
+                y += s.Height + 4;
+                maxW = MathF.Max(maxW, s.Width);
+            }
+            return new Size(maxW, MathF.Max(0, y - 4));
+        }
+    }
+
+    private sealed class ScrollBox : global::Fuju.Layout
+    {
+        private float _offset;
+
+        public void Add(Node child) => AddChild(child);
+
+        public float Offset
+        {
+            get => _offset;
+            set
+            {
+                if (value == _offset)
+                    return;
+                _offset = value;
+                InvalidateLayout();
+            }
+        }
+
+        protected override Size Arrange(LayoutChildren children, Constraints constraints)
+        {
+            float h = 0;
+            float w = 0;
+            for (int i = 0; i < children.Count; i++)
+            {
+                Size s = children[i].Measure(new Constraints(0, constraints.MaxWidth, 0, float.PositiveInfinity));
+                children[i].Place(0, h - _offset);
+                h += s.Height;
+                w = MathF.Max(w, s.Width);
+            }
+            return new Size(w, MathF.Min(60, h));
+        }
+    }
+
+    private sealed class ContentSwitchContainer : global::Fuju.Layout
+    {
+        private readonly Node _first;
+        private readonly Node _second;
+        private bool _showSecond;
+
+        public ContentSwitchContainer(Node first, Node second)
+        {
+            _first = first;
+            _second = second;
+            AddChild(_first);
+        }
+
+        public bool ShowSecond
+        {
+            get => _showSecond;
+            set
+            {
+                if (_showSecond == value)
+                    return;
+                _showSecond = value;
+                RemoveChildAt(0);
+                AddChild(_showSecond ? _second : _first);
+                InvalidateLayout();
+                InvalidatePaint();
+            }
+        }
+
+        protected override Size Arrange(LayoutChildren children, Constraints constraints)
+        {
+            if (children.Count == 0)
+                return Size.Zero;
+            Size s = children[0].Measure(constraints);
+            children[0].Place(0, 0);
+            return s;
+        }
+    }
+
+    private sealed class DomSinkHarness : IDisposable
+    {
+        private readonly StubPlatform _platform;
+        private readonly AppSession _session;
+        private TimeSpan _now;
+
+        private DomSinkHarness(StubPlatform platform, AppSession session)
+        {
+            _platform = platform;
+            _session = session;
+            Settle();
+        }
+
+        public FrameDecoder Decoder => _platform.Decoder;
+
+        public static DomSinkHarness Open(Func<Node> content)
+        {
+            var platform = new StubPlatform();
+            var session = App.Start(new HarnessApp(content), platform);
+            session.OpenMainWindow();
+            platform.Window!.Events.OnFrame(TimeSpan.Zero);
+            return new DomSinkHarness(platform, session);
+        }
+
+        public void Settle()
+        {
+            for (int i = 0; i < 16; i++)
+            {
+                _platform.Drain();
+                if (!_platform.Window!.ConsumeFrameRequest())
+                    break;
+                _now += TimeSpan.FromMilliseconds(16);
+                _platform.Window!.Events.OnFrame(_now);
+            }
+            _platform.Drain();
+        }
+
+        public void AdvanceTime(TimeSpan delta)
+        {
+            _now += delta;
+            _platform.Window!.Events.OnFrame(_now);
+            _platform.Drain();
+        }
+
+        public void SettleAnimations()
+        {
+            for (int i = 0; i < 32; i++)
+            {
+                _platform.Drain();
+                if (!_platform.Window!.ConsumeFrameRequest())
+                    break;
+                _now += TimeSpan.FromMilliseconds(16);
+                _platform.Window!.Events.OnFrame(_now);
+            }
+            _platform.Drain();
+        }
+
+        public void MovePointer(Point point) =>
+            _platform.Window!.Events.OnPointer(new PointerEvent(PointerEventKind.Move, point, PointerButton.None));
+
+        public void ForceFullRepaint()
+        {
+            _platform.Window!.Events.OnEffectSupportChanged();
+            _platform.Drain();
+            _platform.Window!.ConsumeFrameRequest();
+            _platform.Window!.Events.OnFrame(_now);
+            _platform.Drain();
+        }
+
+        public void Dispose() => _session.Dispose();
+
+        private sealed class HarnessApp(Func<Node> content) : App
+        {
+            protected override Window MainWindow() => Window("DomSinkHarness", new Size(400, 400), content);
+        }
+
+        private sealed class StubPlatform : IPlatform
+        {
+            private readonly Queue<Action> _posted = new();
+            public FrameDecoder Decoder { get; } = new();
+            public StubWindow? Window { get; private set; }
+            public ITextSystem TextSystem { get; } = new TestTextSystem();
+
+            public IPlatformWindow CreateWindow(in WindowOptions options, IWindowEvents events) =>
+                Window = new StubWindow(options.Size, events, TextSystem, Decoder);
+
+            public void Run(Action onReady) => onReady();
+            public void Quit() { }
+            public void Post(Action action) => _posted.Enqueue(action);
+
+            public void Drain()
+            {
+                while (_posted.Count > 0)
+                    _posted.Dequeue().Invoke();
+            }
+        }
+
+        private sealed class StubWindow : IPlatformWindow
+        {
+            private readonly DomPaintSink _sink;
+            private bool _frameRequested;
+
+            public StubWindow(Size size, IWindowEvents events, ITextSystem textSystem, FrameDecoder decoder)
+            {
+                Size = size;
+                Events = events;
+                _sink = new DomPaintSink(1, textSystem, (ops, strings) => decoder.ApplyFrame(ops, strings));
+            }
+
+            public IWindowEvents Events { get; }
+            public Size Size { get; }
+            public float Scale => 1f;
+            public PixelSize PixelSize => new((int)Size.Width, (int)Size.Height);
+            public IPaintSink PaintSink => _sink;
+
+            public void RequestFrame() => _frameRequested = true;
+            public bool ConsumeFrameRequest()
+            {
+                bool v = _frameRequested;
+                _frameRequested = false;
+                return v;
+            }
+
+            public void Close() => Events.OnClosed();
+            public void Dispose() { }
+        }
+    }
+
+    private sealed class FrameOpCounts
+    {
+        public int Reset;
+        public int FrameClear;
+        public int BeginNode;
+        public int EndNode;
+        public int RetainNode;
+        public int DropNode;
+        public int FillQuad;
+        public int DrawShadow;
+        public int DrawUnderline;
+        public int PushClip;
+        public int PopClip;
+        public int PushLayer;
+        public int PopLayer;
+        public int PushTransform;
+        public int PopTransform;
+        public int DrawGlyphSpan;
+        public int DrawGlyphCanvas;
+        public int DefinePath;
+        public int DrawPath;
+        public int DrawImage;
+        public int ReleaseBitmap;
+        public int PlaceTextField;
+    }
+
+    private sealed class FrameDecoder
+    {
+        private sealed class DecodedNode(int id)
+        {
+            public int Id { get; } = id;
+            public float X;
+            public float Y;
+            public float W;
+            public float H;
+            public string TestId = "";
+            public readonly List<string> Commands = [];
+            public List<int> Children = [];
+            public List<int> NextChildren = [];
+        }
+
+        private readonly Dictionary<int, DecodedNode> _nodes = [];
+        private readonly DecodedNode _root = new(0);
+        private readonly Dictionary<int, string> _definedPaths = [];
+        private readonly List<DecodedNode> _stack = [];
+        private string _clear = "";
+
+        public FrameOpCounts LastCounts { get; private set; } = new();
+
+        public void ApplyFrame(ReadOnlySpan<byte> ops, ReadOnlySpan<char> strings)
+        {
+            var counts = new FrameOpCounts();
+            _root.NextChildren.Clear();
+            _stack.Clear();
+            _stack.Add(_root);
+
+            int pos = 0;
+            while (pos < ops.Length)
+            {
+                var op = (FrameOp)ops[pos++];
+                DecodedNode current = _stack[^1];
+                switch (op)
+                {
+                    case FrameOp.Reset:
+                        counts.Reset++;
+                        _nodes.Clear();
+                        _definedPaths.Clear();
+                        _root.Children.Clear();
+                        _root.NextChildren.Clear();
+                        _stack.Clear();
+                        _stack.Add(_root);
+                        break;
+
+                    case FrameOp.FrameClear:
+                        counts.FrameClear++;
+                        _clear = ReadColor(ops, ref pos);
+                        break;
+
+                    case FrameOp.BeginNode:
+                    {
+                        counts.BeginNode++;
+                        int id = ReadInt32(ops, ref pos);
+                        float x = ReadSingle(ops, ref pos);
+                        float y = ReadSingle(ops, ref pos);
+                        float w = ReadSingle(ops, ref pos);
+                        float h = ReadSingle(ops, ref pos);
+                        string testId = ReadStringRef(ops, strings, ref pos);
+                        if (!_nodes.TryGetValue(id, out DecodedNode? node))
+                        {
+                            node = new DecodedNode(id);
+                            _nodes[id] = node;
+                        }
+                        node.X = x;
+                        node.Y = y;
+                        node.W = w;
+                        node.H = h;
+                        node.TestId = testId;
+                        node.Commands.Clear();
+                        node.NextChildren.Clear();
+                        current.NextChildren.Add(id);
+                        _stack.Add(node);
+                        break;
+                    }
+
+                    case FrameOp.EndNode:
+                        counts.EndNode++;
+                        DecodedNode popped = _stack[^1];
+                        popped.Children = new List<int>(popped.NextChildren);
+                        popped.NextChildren.Clear();
+                        _stack.RemoveAt(_stack.Count - 1);
+                        break;
+
+                    case FrameOp.RetainNode:
+                    {
+                        counts.RetainNode++;
+                        int id = ReadInt32(ops, ref pos);
+                        float x = ReadSingle(ops, ref pos);
+                        float y = ReadSingle(ops, ref pos);
+                        DecodedNode node = _nodes[id];
+                        node.X = x;
+                        node.Y = y;
+                        current.NextChildren.Add(id);
+                        break;
+                    }
+
+                    case FrameOp.DropNode:
+                    {
+                        counts.DropNode++;
+                        int id = ReadInt32(ops, ref pos);
+                        DropSubtree(id);
+                        break;
+                    }
+
+                    case FrameOp.FillQuad:
+                    {
+                        counts.FillQuad++;
+                        string r = ReadRect(ops, ref pos);
+                        string bg = ReadColor(ops, ref pos);
+                        string border = ReadColor(ops, ref pos);
+                        string edges = ReadEdges(ops, ref pos);
+                        string radii = ReadCornerRadii(ops, ref pos);
+                        current.Commands.Add($"FillQuad {r} bg={bg} border={border} w={edges} r={radii}");
+                        break;
+                    }
+
+                    case FrameOp.DrawShadow:
+                    {
+                        counts.DrawShadow++;
+                        string r = ReadRect(ops, ref pos);
+                        string radii = ReadCornerRadii(ops, ref pos);
+                        float ox = ReadSingle(ops, ref pos);
+                        float oy = ReadSingle(ops, ref pos);
+                        float blur = ReadSingle(ops, ref pos);
+                        float spread = ReadSingle(ops, ref pos);
+                        string c = ReadColor(ops, ref pos);
+                        byte inset = ops[pos++];
+                        current.Commands.Add(string.Create(CultureInfo.InvariantCulture, $"DrawShadow {r} r={radii} ({ox:F2},{oy:F2},{blur:F2},{spread:F2}) c={c} inset={inset}"));
+                        break;
+                    }
+
+                    case FrameOp.DrawUnderline:
+                    {
+                        counts.DrawUnderline++;
+                        string r = ReadRect(ops, ref pos);
+                        string c = ReadColor(ops, ref pos);
+                        byte wavy = ops[pos++];
+                        current.Commands.Add($"DrawUnderline {r} c={c} wavy={wavy}");
+                        break;
+                    }
+
+                    case FrameOp.PushClip:
+                    {
+                        counts.PushClip++;
+                        string r = ReadRect(ops, ref pos);
+                        string radii = ReadCornerRadii(ops, ref pos);
+                        current.Commands.Add($"PushClip {r} r={radii}");
+                        break;
+                    }
+
+                    case FrameOp.PopClip:
+                        counts.PopClip++;
+                        current.Commands.Add("PopClip");
+                        break;
+
+                    case FrameOp.PushLayer:
+                    {
+                        counts.PushLayer++;
+                        byte flags = ops[pos++];
+                        float opacity = ReadSingle(ops, ref pos);
+                        string bounds = (flags & 1) != 0 ? $" bounds={ReadRect(ops, ref pos)} r={ReadCornerRadii(ops, ref pos)}" : "";
+                        string bBlur = (flags & 2) != 0 ? string.Create(CultureInfo.InvariantCulture, $" bBlur={ReadSingle(ops, ref pos):F2}") : "";
+                        string cBlur = (flags & 4) != 0 ? string.Create(CultureInfo.InvariantCulture, $" cBlur={ReadSingle(ops, ref pos):F2}") : "";
+                        current.Commands.Add(string.Create(CultureInfo.InvariantCulture, $"PushLayer op={opacity:F3}{bounds}{bBlur}{cBlur}"));
+                        break;
+                    }
+
+                    case FrameOp.PopLayer:
+                        counts.PopLayer++;
+                        current.Commands.Add("PopLayer");
+                        break;
+
+                    case FrameOp.PushTransform:
+                    {
+                        counts.PushTransform++;
+                        float tx = ReadSingle(ops, ref pos);
+                        float ty = ReadSingle(ops, ref pos);
+                        float scale = ReadSingle(ops, ref pos);
+                        float px = ReadSingle(ops, ref pos);
+                        float py = ReadSingle(ops, ref pos);
+                        current.Commands.Add(string.Create(CultureInfo.InvariantCulture, $"PushTransform ({tx:F2},{ty:F2}) scale={scale:F3} pivot=({px:F2},{py:F2})"));
+                        break;
+                    }
+
+                    case FrameOp.PopTransform:
+                        counts.PopTransform++;
+                        current.Commands.Add("PopTransform");
+                        break;
+
+                    case FrameOp.DrawGlyphSpan:
+                    {
+                        counts.DrawGlyphSpan++;
+                        float x = ReadSingle(ops, ref pos);
+                        float y = ReadSingle(ops, ref pos);
+                        float size = ReadSingle(ops, ref pos);
+                        float adv = ReadSingle(ops, ref pos);
+                        string c = ReadColor(ops, ref pos);
+                        byte flags = ops[pos++];
+                        int weight = ReadInt32(ops, ref pos);
+                        string fam = ReadStringRef(ops, strings, ref pos);
+                        string lang = ReadStringRef(ops, strings, ref pos);
+                        string text = ReadStringRef(ops, strings, ref pos);
+                        current.Commands.Add(string.Create(CultureInfo.InvariantCulture, $"DrawGlyphSpan ({x:F2},{y:F2}) sz={size:F1} adv={adv:F2} c={c} f={flags} w={weight} fam='{fam}' lang='{lang}' '{text}'"));
+                        break;
+                    }
+
+                    case FrameOp.DrawGlyphCanvas:
+                    {
+                        counts.DrawGlyphCanvas++;
+                        string r = ReadRect(ops, ref pos);
+                        int pxW = ReadInt32(ops, ref pos);
+                        int pxH = ReadInt32(ops, ref pos);
+                        int len = ReadInt32(ops, ref pos);
+                        pos += len;
+                        current.Commands.Add($"DrawGlyphCanvas {r} {pxW}x{pxH} bytes={len}");
+                        break;
+                    }
+
+                    case FrameOp.DefinePath:
+                    {
+                        counts.DefinePath++;
+                        int key = ReadInt32(ops, ref pos);
+                        string d = ReadStringRef(ops, strings, ref pos);
+                        _definedPaths[key] = d;
+                        break;
+                    }
+
+                    case FrameOp.DrawPath:
+                    {
+                        counts.DrawPath++;
+                        int key = ReadInt32(ops, ref pos);
+                        string d = key == 0 ? ReadStringRef(ops, strings, ref pos) : _definedPaths[key];
+                        byte fillRule = ops[pos++];
+                        float ox = ReadSingle(ops, ref pos);
+                        float oy = ReadSingle(ops, ref pos);
+                        float scale = ReadSingle(ops, ref pos);
+                        float mirror = ReadSingle(ops, ref pos);
+                        byte kind = ops[pos++];
+                        byte isStroke = ops[pos++];
+                        string stroke = isStroke != 0
+                            ? string.Create(CultureInfo.InvariantCulture, $" stroke({ReadSingle(ops, ref pos):F2},{ops[pos++]},{ops[pos++]},{ReadSingle(ops, ref pos):F2})")
+                            : " fill";
+                        string paint;
+                        if (kind == 0)
+                        {
+                            paint = $"solid({ReadColor(ops, ref pos)})";
+                        }
+                        else if (kind == 1)
+                        {
+                            float x1 = ReadSingle(ops, ref pos);
+                            float y1 = ReadSingle(ops, ref pos);
+                            float x2 = ReadSingle(ops, ref pos);
+                            float y2 = ReadSingle(ops, ref pos);
+                            string stops = ReadStops(ops, ref pos);
+                            paint = string.Create(CultureInfo.InvariantCulture, $"lin(({x1:F2},{y1:F2})->({x2:F2},{y2:F2}) [{stops}])");
+                        }
+                        else
+                        {
+                            float a = ReadSingle(ops, ref pos);
+                            float b = ReadSingle(ops, ref pos);
+                            float c = ReadSingle(ops, ref pos);
+                            float dd = ReadSingle(ops, ref pos);
+                            float e = ReadSingle(ops, ref pos);
+                            float f = ReadSingle(ops, ref pos);
+                            string stops = ReadStops(ops, ref pos);
+                            paint = string.Create(CultureInfo.InvariantCulture, $"rad({a:F2},{b:F2},{c:F2},{dd:F2},{e:F2},{f:F2} [{stops}])");
+                        }
+                        current.Commands.Add(string.Create(CultureInfo.InvariantCulture, $"DrawPath '{d}' rule={fillRule} ({ox:F2},{oy:F2}) s={scale:F2} m={mirror:F2}{stroke} {paint}"));
+                        break;
+                    }
+
+                    case FrameOp.DrawImage:
+                    {
+                        counts.DrawImage++;
+                        int bmpId = ReadInt32(ops, ref pos);
+                        int ver = ReadInt32(ops, ref pos);
+                        string src = ReadRect(ops, ref pos);
+                        string dst = ReadRect(ops, ref pos);
+                        string radii = ReadCornerRadii(ops, ref pos);
+                        string tint = ReadColor(ops, ref pos);
+                        byte nearest = ops[pos++];
+                        current.Commands.Add($"DrawImage #{bmpId}v{ver} {src}->{dst} r={radii} tint={tint} nearest={nearest}");
+                        break;
+                    }
+
+                    case FrameOp.ReleaseBitmap:
+                        counts.ReleaseBitmap++;
+                        _ = ReadInt32(ops, ref pos);
+                        break;
+
+                    case FrameOp.PlaceTextField:
+                    {
+                        counts.PlaceTextField++;
+                        int fid = ReadInt32(ops, ref pos);
+                        string r = ReadRect(ops, ref pos);
+                        current.Commands.Add($"PlaceTextField #{fid} {r}");
+                        break;
+                    }
+
+                    default:
+                        throw new InvalidOperationException($"Unknown FrameOp {(int)op}");
+                }
+            }
+
+            _root.Children = new List<int>(_root.NextChildren);
+            _root.NextChildren.Clear();
+            LastCounts = counts;
+        }
+
+        public string DescribeTree()
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine($"Clear={_clear}");
+            for (int i = 0; i < _root.Children.Count; i++)
+                AppendNode(sb, _nodes[_root.Children[i]], 0);
+            return sb.ToString();
+        }
+
+        private void AppendNode(StringBuilder sb, DecodedNode node, int depth)
+        {
+            string indent = new(' ', depth * 2);
+            sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"{indent}Node({node.TestId}) @({node.X:F2},{node.Y:F2}) {node.W:F2}x{node.H:F2}"));
+            foreach (string cmd in node.Commands)
+                sb.AppendLine($"{indent}  {cmd}");
+            foreach (int childId in node.Children)
+                AppendNode(sb, _nodes[childId], depth + 1);
+        }
+
+        private void DropSubtree(int id)
+        {
+            if (!_nodes.Remove(id, out DecodedNode? node))
+                return;
+            foreach (int childId in node.Children)
+                DropSubtree(childId);
+        }
+
+        private static string ReadStops(ReadOnlySpan<byte> ops, ref int pos)
+        {
+            int count = ReadInt32(ops, ref pos);
+            var sb = new StringBuilder();
+            for (int i = 0; i < count; i++)
+            {
+                if (i > 0)
+                    sb.Append(',');
+                float offset = ReadSingle(ops, ref pos);
+                string color = ReadColor(ops, ref pos);
+                sb.Append(string.Create(CultureInfo.InvariantCulture, $"{offset:F3}:{color}"));
+            }
+            return sb.ToString();
+        }
+
+        private static int ReadInt32(ReadOnlySpan<byte> ops, ref int pos)
+        {
+            int v = BinaryPrimitives.ReadInt32LittleEndian(ops.Slice(pos, 4));
+            pos += 4;
+            return v;
+        }
+
+        private static float ReadSingle(ReadOnlySpan<byte> ops, ref int pos)
+        {
+            float v = BinaryPrimitives.ReadSingleLittleEndian(ops.Slice(pos, 4));
+            pos += 4;
+            return v;
+        }
+
+        private static string ReadColor(ReadOnlySpan<byte> ops, ref int pos)
+        {
+            string s = $"#{ops[pos]:X2}{ops[pos + 1]:X2}{ops[pos + 2]:X2}{ops[pos + 3]:X2}";
+            pos += 4;
+            return s;
+        }
+
+        private static string ReadRect(ReadOnlySpan<byte> ops, ref int pos) =>
+            string.Create(CultureInfo.InvariantCulture, $"[{ReadSingle(ops, ref pos):F2},{ReadSingle(ops, ref pos):F2},{ReadSingle(ops, ref pos):F2},{ReadSingle(ops, ref pos):F2}]");
+
+        private static string ReadCornerRadii(ReadOnlySpan<byte> ops, ref int pos) =>
+            string.Create(CultureInfo.InvariantCulture, $"({ReadSingle(ops, ref pos):F1},{ReadSingle(ops, ref pos):F1},{ReadSingle(ops, ref pos):F1},{ReadSingle(ops, ref pos):F1})");
+
+        private static string ReadEdges(ReadOnlySpan<byte> ops, ref int pos) =>
+            string.Create(CultureInfo.InvariantCulture, $"({ReadSingle(ops, ref pos):F1},{ReadSingle(ops, ref pos):F1},{ReadSingle(ops, ref pos):F1},{ReadSingle(ops, ref pos):F1})");
+
+        private static string ReadStringRef(ReadOnlySpan<byte> ops, ReadOnlySpan<char> strings, ref int pos)
+        {
+            int offset = ReadInt32(ops, ref pos);
+            int length = ReadInt32(ops, ref pos);
+            return length == 0 ? "" : new string(strings.Slice(offset, length));
+        }
+    }
+}

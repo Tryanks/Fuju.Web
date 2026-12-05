@@ -8,7 +8,7 @@ from harness import open_app
 def main():
     site_dir = sys.argv[1]
     with open_app(site_dir) as (page, console_logs, console_errors, page_errors, failed_requests):
-        page.locator('[data-fuju-testid="cjk-text"]').wait_for(state="attached", timeout=15000)
+        page.locator('[data-fuju-testid="typo-cjk"]').wait_for(state="attached", timeout=15000)
 
         results = page.evaluate("""() => {
             const surf = document.querySelector('.fuju-surface');

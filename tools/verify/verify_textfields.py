@@ -18,6 +18,7 @@ def main():
     site_dir = sys.argv[1]
     with open_app(site_dir) as (page, console_logs, console_errors, page_errors, failed_requests):
         cdp = page.context.new_cdp_session(page)
+        click_center(page, '[data-fuju-testid="tab-textfields"]')
         page.locator('input[data-fuju-field][data-testid="tf-primary"]').wait_for(state="attached", timeout=15000)
         page.locator('input[data-fuju-field][data-testid="tf-second"]').wait_for(state="attached", timeout=15000)
         page.locator('input[data-fuju-field][data-testid="tf-password"]').wait_for(state="attached", timeout=15000)
