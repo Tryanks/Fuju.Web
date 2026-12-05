@@ -1,11 +1,19 @@
+"""Serves a published wwwroot and opens it in a Playwright browser.
+
+The browser is chosen with --browser (chromium, firefox or webkit) or the FUJU_BROWSER environment variable; the
+default is chromium. Checks that need the Chrome DevTools Protocol run only in Chromium and print that they were not
+run elsewhere.
+"""
+
+import argparse
 import functools
-import glob
 import http.server
 import mimetypes
 import os
 import socketserver
 import threading
 from contextlib import contextmanager
+
 from playwright.sync_api import sync_playwright
 
 mimetypes.add_type("application/wasm", ".wasm")
@@ -13,21 +21,14 @@ mimetypes.add_type("application/javascript", ".js")
 mimetypes.add_type("application/json", ".json")
 mimetypes.add_type("font/ttf", ".ttf")
 
+BROWSERS = ("chromium", "firefox", "webkit")
 
-def find_chromium():
-    override = os.environ.get("FUJU_CHROMIUM_BIN")
-    if override and os.path.exists(override):
-        return override
-    cache = os.path.expanduser("~/.cache/ms-playwright")
-    for pattern in (
-        "chromium-*/chrome-linux*/chrome",
-        "chromium_headless_shell-*/chrome-linux*/headless_shell",
-    ):
-        matches = sorted(glob.glob(os.path.join(cache, pattern)), reverse=True)
-        for m in matches:
-            if os.access(m, os.X_OK):
-                return m
-    return None
+
+def argument_parser():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("site_dir")
+    parser.add_argument("--browser", default=os.environ.get("FUJU_BROWSER", "chromium"), choices=BROWSERS)
+    return parser
 
 
 class _QuietHandler(http.server.SimpleHTTPRequestHandler):
@@ -35,66 +36,91 @@ class _QuietHandler(http.server.SimpleHTTPRequestHandler):
         pass
 
 
+class App:
+    """The page under test and what it reported."""
+
+    def __init__(self, page, browser_name):
+        self.page = page
+        self.browser_name = browser_name
+        self.console_logs = []
+        self.console_errors = []
+        self.page_errors = []
+        self.failed_requests = []
+        page.on("pageerror", lambda err: self.page_errors.append(str(err)))
+        page.on("console", self._on_console)
+        page.on("response", lambda resp: self.failed_requests.append(f"{resp.status} {resp.url}") if resp.status >= 400 else None)
+
+    def _on_console(self, msg):
+        self.console_logs.append(f"[{msg.type}] {msg.text}")
+        if msg.type == "error":
+            self.console_errors.append(msg.text)
+
+    @property
+    def is_chromium(self):
+        return self.browser_name == "chromium"
+
+    def cdp(self):
+        return self.page.context.new_cdp_session(self.page) if self.is_chromium else None
+
+    def assert_clean(self):
+        aria_warnings = [line for line in self.console_logs if "aria-hidden" in line.lower()]
+        assert not aria_warnings, f"aria-hidden console warnings: {aria_warnings}"
+        assert not self.failed_requests, f"Failed requests: {self.failed_requests}"
+        assert not self.page_errors, f"Page errors: {self.page_errors}"
+        assert not self.console_errors, f"Console errors: {self.console_errors}"
+
+
 @contextmanager
-def open_app(site_dir, viewport=(960, 680)):
+def open_app(site_dir, browser_name="chromium", viewport=(960, 680)):
     handler = functools.partial(_QuietHandler, directory=site_dir)
-    chrome_bin = find_chromium()
     with socketserver.TCPServer(("127.0.0.1", 0), handler) as httpd:
         port = httpd.server_address[1]
         thread = threading.Thread(target=httpd.serve_forever, daemon=True)
         thread.start()
         try:
             with sync_playwright() as p:
-                launch_kwargs = {
-                    "headless": True,
-                    "args": ["--enable-unsafe-swiftshader", "--use-gl=angle", "--no-sandbox"],
-                }
-                if chrome_bin:
-                    launch_kwargs["executable_path"] = chrome_bin
-                browser = p.chromium.launch(**launch_kwargs)
-                page = browser.new_page(viewport={"width": viewport[0], "height": viewport[1]})
-                page_errors = []
-                console_errors = []
-                console_logs = []
-                failed_requests = []
-                page.on("pageerror", lambda err: page_errors.append(str(err)))
-                page.on("console", lambda msg: (
-                    console_logs.append(f"[{msg.type}] {msg.text}"),
-                    console_errors.append(msg.text) if msg.type == "error" else None,
-                ))
-                page.on("response", lambda resp: failed_requests.append(f"{resp.status} {resp.url}") if resp.status >= 400 else None)
-                page.add_init_script("""
-                    window.__fujuFirstFrameSeen = false;
-                    window.__fujuErrorSeen = null;
-                    window.__fujuExitSeen = null;
-                    window.addEventListener('fuju:first-frame', (e) => { window.__fujuFirstFrameSeen = e.detail || true; });
-                    window.addEventListener('fuju:error', (e) => { window.__fujuErrorSeen = e.detail; });
-                    window.addEventListener('fuju:exit', (e) => { window.__fujuExitSeen = e.detail; });
-                """)
-                page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="domcontentloaded", timeout=60000)
+                launcher = getattr(p, browser_name)
+                launch_kwargs = {"headless": True}
+                if browser_name == "chromium":
+                    launch_kwargs["args"] = ["--no-sandbox"]
+                browser = launcher.launch(**launch_kwargs)
                 try:
-                    page.wait_for_function(
-                        "() => Boolean(window.__fujuFirstFrameSeen) || Boolean(document.querySelector('[data-fuju-failed]')) || Boolean(document.querySelector('[data-fuju-exited]'))",
-                        timeout=25000,
-                    )
-                except Exception:
-                    state = page.evaluate("""() => {
-                        const host = document.getElementById('fuju') || document.body;
-                        return {
-                            attrs: Array.from(host.attributes || []).map(a => `${a.name}=${a.value}`),
-                            failedText: document.querySelector('.fuju-failed')?.textContent || '',
-                            innerHtml: document.body.innerHTML.slice(0, 1500),
-                            firstFrame: window.__fujuFirstFrameSeen,
-                            errorSeen: window.__fujuErrorSeen,
-                            exitSeen: window.__fujuExitSeen,
-                        };
-                    }""")
-                    print("DIAG_TIMEOUT STATE:", state)
-                    print("DIAG_LOGS:", console_logs)
-                    print("DIAG_PAGE_ERRORS:", page_errors)
-                    print("DIAG_FAILED_HTTP:", failed_requests)
-                    raise
-                yield page, console_logs, console_errors, page_errors, failed_requests
-                browser.close()
+                    page = browser.new_page(viewport={"width": viewport[0], "height": viewport[1]})
+                    app = App(page, browser_name)
+                    page.add_init_script("""
+                        window.__fujuFirstFrameSeen = false;
+                        window.__fujuErrorSeen = null;
+                        window.__fujuExitSeen = null;
+                        window.addEventListener('fuju:first-frame', (e) => { window.__fujuFirstFrameSeen = e.detail || true; });
+                        window.addEventListener('fuju:error', (e) => { window.__fujuErrorSeen = e.detail; });
+                        window.addEventListener('fuju:exit', (e) => { window.__fujuExitSeen = e.detail; });
+                    """)
+                    page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="domcontentloaded", timeout=60000)
+                    try:
+                        page.wait_for_function(
+                            "() => Boolean(window.__fujuFirstFrameSeen) || Boolean(document.querySelector('[data-fuju-failed]')) || Boolean(document.querySelector('[data-fuju-exited]'))",
+                            timeout=25000,
+                        )
+                    except Exception:
+                        state = page.evaluate("""() => {
+                            const host = document.getElementById('fuju') || document.body;
+                            return {
+                                attrs: Array.from(host.attributes || []).map(a => `${a.name}=${a.value}`),
+                                failedText: document.querySelector('.fuju-failed')?.textContent || '',
+                                firstFrame: window.__fujuFirstFrameSeen,
+                                errorSeen: window.__fujuErrorSeen,
+                                exitSeen: window.__fujuExitSeen,
+                            };
+                        }""")
+                        print("DIAG_TIMEOUT STATE:", state)
+                        print("DIAG_LOGS:", app.console_logs)
+                        print("DIAG_PAGE_ERRORS:", app.page_errors)
+                        print("DIAG_FAILED_HTTP:", app.failed_requests)
+                        raise
+                    failed = page.evaluate("() => document.querySelector('.fuju-failed')?.textContent || ''")
+                    assert not page.evaluate("() => Boolean(document.querySelector('[data-fuju-failed]'))"), f"The application failed: {failed}"
+                    yield app
+                finally:
+                    browser.close()
         finally:
             httpd.shutdown()

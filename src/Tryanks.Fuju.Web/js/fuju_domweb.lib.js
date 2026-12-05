@@ -653,6 +653,8 @@ addToLibrary({
     setFocus(w, focused) {
       if (w.closed || w.focused === focused) return;
       w.focused = focused;
+      // Counts the focus changes reported to Fuju; the verification scripts read it.
+      w.element.__fujuFocusReports = (w.element.__fujuFocusReports || 0) + 1;
       if (!focused && w.composing) w.composing = false;
       FujuDomWeb.deliver(() => FujuDomWeb.call(FujuDomWeb.FOCUS, w.id, focused ? 1 : 0));
     },

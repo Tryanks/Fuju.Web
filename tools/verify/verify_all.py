@@ -1,24 +1,12 @@
-import argparse
+"""End-to-end check of every Showcase tab in one browser (see README.md)."""
+
 import json
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from harness import open_app
-
-
-def get_box(page, selector):
-    loc = page.locator(selector).first
-    loc.wait_for(state="attached", timeout=15000)
-    box = loc.bounding_box()
-    assert box and box["width"] > 0 and box["height"] > 0, f"Zero box for {selector}: {box}"
-    return box
-
-
-def click_center(page, selector, x_ratio=0.5, y_ratio=0.5):
-    box = get_box(page, selector)
-    page.mouse.click(box["x"] + box["width"] * x_ratio, box["y"] + box["height"] * y_ratio)
-    return box
+from checks import check_text_spans, click_center, get_box, verify_text_fields_tab
+from harness import argument_parser, open_app
 
 
 def wait_settled(page, selector):
@@ -42,192 +30,15 @@ def save_shot(page, shots_dir, name):
     print(f"SHOT_SAVED: {path}")
 
 
-def check_typography_spans(page):
-    res = page.evaluate("""() => {
-        const surf = document.querySelector('.fuju-surface');
-        const spans = Array.from(surf.querySelectorAll('span.fuju-text'));
-        const canvas = document.createElement('canvas');
-        const ctx = canvas.getContext('2d');
-        const surfRect = surf.getBoundingClientRect();
-
-        const widthFailures = [];
-        const baselineFailures = [];
-        let checked = 0;
-
-        for (const s of spans) {
-            const text = s.textContent || '';
-            const adv = s.__fujuAdvance;
-            const expBaseline = s.__fujuBaselineY;
-            const rect = s.getBoundingClientRect();
-            if (rect.width <= 0) continue;
-            checked++;
-            const nodeEl = s.closest('.fuju-node');
-            const nodeRect = nodeEl ? nodeEl.getBoundingClientRect() : surfRect;
-            const fontSize = parseFloat(s.style.fontSize) || 14;
-
-            const range = document.createRange();
-            range.selectNodeContents(s);
-            const tRect = range.getBoundingClientRect();
-
-            ctx.font = (s.style.fontStyle === 'italic' ? 'italic ' : '') + s.style.fontWeight + ' ' + s.style.fontSize + ' ' + s.style.fontFamily;
-            const m = ctx.measureText('Hg');
-            const ascent = Number.isFinite(m.fontBoundingBoxAscent) ? m.fontBoundingBoxAscent : fontSize * 0.8;
-            const actualBaseline = (tRect.top - nodeRect.top) + ascent;
-            const baselineErr = Number.isFinite(expBaseline) && tRect.height > 0 ? Math.abs(actualBaseline - expBaseline) : 0;
-
-            const widthTol = Math.max(0.5, (adv || 0) * 0.01);
-            const widthErr = Number.isFinite(adv) && adv > 0 ? Math.abs(rect.width - adv) : 0;
-
-            if (Number.isFinite(adv) && adv > 0 && widthErr > widthTol) {
-                widthFailures.push({ text, adv, rectW: rect.width, widthErr, widthTol });
-            }
-            if (Number.isFinite(expBaseline) && tRect.height > 0 && baselineErr > 0.5) {
-                baselineFailures.push({ text, expBaseline, actualBaseline, baselineErr });
-            }
-        }
-        return { checked, widthFailures, baselineFailures };
-    }""")
-    print(f"TYPOGRAPHY_SPANS_CHECKED={res['checked']} widthFails={len(res['widthFailures'])} baselineFails={len(res['baselineFailures'])}")
-    assert res["checked"] > 10, f"Too few DOM text spans checked: {res}"
-    assert not res["widthFailures"], f"Text width failures: {res['widthFailures'][:5]}"
-    assert not res["baselineFailures"], f"Text baseline failures: {res['baselineFailures'][:5]}"
-
-
-def verify_textfields_tab(page, cdp):
-    primary_sel = 'input[data-fuju-field][data-testid="tf-primary"]'
-    second_sel = 'input[data-fuju-field][data-testid="tf-second"]'
-    pw_sel = 'input[data-fuju-field][data-testid="tf-password"]'
-    multi_sel = 'textarea[data-fuju-field][data-testid="tf-multiline"]'
-
-    counts = page.evaluate("""() => ({
-        primary: document.querySelectorAll('[data-testid="tf-primary"]').length,
-        second: document.querySelectorAll('[data-testid="tf-second"]').length,
-        password: document.querySelectorAll('[data-testid="tf-password"]').length,
-        multiline: document.querySelectorAll('[data-testid="tf-multiline"]').length,
-        a11yInputs: document.querySelectorAll('.fuju-a11y input[data-testid], .fuju-a11y textarea[data-testid]').length,
-    })""")
-    assert counts == {"primary": 1, "second": 1, "password": 1, "multiline": 1, "a11yInputs": 0}, f"Unexpected field counts: {counts}"
-
-    click_center(page, primary_sel)
-    page.wait_for_function(f"() => document.activeElement === document.querySelector({primary_sel!r})", timeout=5000)
-    page.keyboard.type("Hello World")
-    for _ in range(5):
-        page.keyboard.press("Backspace")
-    page.wait_for_function(
-        f"() => document.querySelector({primary_sel!r}).value === 'Hello ' && document.querySelector('[data-fuju-testid=\"tf-mirror\"]').textContent.includes('Mirror=[Hello ]')",
-        timeout=5000,
-    )
-
-    page.keyboard.press("Control+a")
-    page.evaluate("""(pasteText) => {
-        const el = document.querySelector('input[data-fuju-field][data-testid="tf-primary"]');
-        el.setRangeText(pasteText, el.selectionStart, el.selectionEnd, 'end');
-        el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste', data: pasteText }));
-    }""", "Web!")
-    page.wait_for_function(
-        f"() => document.querySelector({primary_sel!r}).value === 'Web!' && document.querySelector('[data-fuju-testid=\"tf-mirror\"]').textContent.includes('Mirror=[Web!]')",
-        timeout=5000,
-    )
-
-    edits_before = page.evaluate("""() => {
-        const el = document.querySelector('input[data-fuju-field][data-testid="tf-primary"]');
-        window.__domInputCount = 0;
-        window.__onDomInput = () => { window.__domInputCount++; };
-        el.addEventListener('input', window.__onDomInput);
-        const m = document.querySelector('[data-fuju-testid="tf-mirror"]').textContent;
-        return Number(/Edits=(\\d+)/.exec(m)[1]);
-    }""")
-    assert edits_before > 0
-
-    click_center(page, '[data-fuju-testid="tf-set-btn"]')
-    page.wait_for_function(
-        f"() => document.querySelector({primary_sel!r}).value === 'Programmatic 42' && document.querySelector('[data-fuju-testid=\"tf-mirror\"]').textContent.includes('Mirror=[Programmatic 42]')",
-        timeout=5000,
-    )
-    page.wait_for_timeout(100)
-    assert page.evaluate("() => window.__domInputCount") == 0, "Programmatic SetText echoed DOM input"
-    edits_after_set = page.evaluate("() => Number(/Edits=(\\d+)/.exec(document.querySelector('[data-fuju-testid=\"tf-mirror\"]').textContent)[1])")
-    assert edits_after_set <= edits_before + 1, f"SetText echoed: {edits_before} -> {edits_after_set}"
-
-    click_center(page, '[data-fuju-testid="tf-clear-btn"]')
-    page.wait_for_function(
-        f"() => document.querySelector({primary_sel!r}).value === '' && document.querySelector('[data-fuju-testid=\"tf-mirror\"]').textContent.includes('Mirror=[]')",
-        timeout=5000,
-    )
-    page.wait_for_timeout(100)
-    assert page.evaluate("() => window.__domInputCount") == 0, "Programmatic Clear echoed DOM input"
-
-    # Tab traversal
-    click_center(page, primary_sel)
-    page.wait_for_function(f"() => document.activeElement === document.querySelector({primary_sel!r})", timeout=5000)
-    page.keyboard.press("Tab")
-    page.wait_for_function(f"() => document.activeElement === document.querySelector({second_sel!r})", timeout=5000)
-    page.keyboard.type("Second")
-    page.wait_for_function(
-        f"() => document.querySelector({second_sel!r}).value === 'Second' && document.querySelector('[data-fuju-testid=\"tf-mirror\"]').textContent.includes('Second=[Second]')",
-        timeout=5000,
-    )
-
-    # Password reveal
-    click_center(page, pw_sel)
-    page.wait_for_function(f"() => document.activeElement === document.querySelector({pw_sel!r})", timeout=5000)
-    assert page.evaluate(f"() => document.querySelector({pw_sel!r}).type") == "password"
-    page.keyboard.type("secret123")
-    page.wait_for_function(
-        """() => {
-            const host = document.querySelector('[data-fuju-testid="tf-password"]');
-            const svgs = host ? Array.from(host.querySelectorAll('svg.fuju-svg')) : [];
-            return svgs.some(s => s.getBoundingClientRect().width > 0);
-        }""",
-        timeout=5000,
-    )
-    reveal_box = page.evaluate("""() => {
-        const host = document.querySelector('[data-fuju-testid="tf-password"]');
-        const svg = Array.from(host.querySelectorAll('svg.fuju-svg')).find(s => s.getBoundingClientRect().width > 0);
-        const r = svg.closest('.fuju-node').getBoundingClientRect();
-        return { x: r.left, y: r.top, w: r.width, h: r.height };
-    }""")
-    page.mouse.move(reveal_box["x"] + reveal_box["w"] / 2, reveal_box["y"] + reveal_box["h"] / 2)
-    page.mouse.down()
-    try:
-        page.wait_for_function(f"() => document.querySelector({pw_sel!r}).type === 'text'", timeout=5000)
-    finally:
-        page.mouse.up()
-    page.wait_for_function(f"() => document.querySelector({pw_sel!r}).type === 'password'", timeout=5000)
-
-    # Multiline
-    click_center(page, multi_sel)
-    page.wait_for_function(f"() => document.activeElement === document.querySelector({multi_sel!r})", timeout=5000)
-    page.keyboard.type("Line 1")
-    page.keyboard.press("Enter")
-    page.keyboard.type("Line 2")
-    page.wait_for_function(
-        f"() => document.querySelector({multi_sel!r}).value === 'Line 1\\nLine 2' && document.querySelector('[data-fuju-testid=\"tf-mirror\"]').textContent.includes('Multi=[Line 1\\\\nLine 2]')",
-        timeout=5000,
-    )
-
-    ax = cdp.send("Accessibility.getFullAXTree")
-    nodes = [n for n in ax.get("nodes", []) if not n.get("ignored")]
-    for name in ("Primary Input", "Second Input", "Password", "Multiline"):
-        count = sum(
-            1
-            for n in nodes
-            if (n.get("role") or {}).get("value") == "textbox"
-            and ((n.get("name") or {}).get("value") or "").strip() == name
-        )
-        assert count == 1, f"Expected exactly 1 AX textbox for {name}, got {count}"
-
-
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("site_dir")
+    parser = argument_parser()
     parser.add_argument("--screenshots-dir", default="")
     parser.add_argument("--nav-boxes-out", default="")
     args = parser.parse_args()
 
-    with open_app(args.site_dir) as (page, console_logs, console_errors, page_errors, failed_requests):
-        page.set_viewport_size({"width": 1280, "height": 720})
-        cdp = page.context.new_cdp_session(page)
+    with open_app(args.site_dir, args.browser, viewport=(1280, 720)) as app:
+        page = app.page
+        print("BROWSER:", args.browser)
 
         # Wait for first DOM text spans on Tab 1
         page.locator('[data-fuju-testid="typo-cjk"]').wait_for(state="attached", timeout=15000)
@@ -257,7 +68,7 @@ def main():
                 json.dump(nav_boxes, f, indent=2)
 
         # 1. Typography tab
-        check_typography_spans(page)
+        check_text_spans(page)
         assert page.evaluate("""() => {
             const st = document.querySelector('[data-fuju-testid="typo-static"]');
             const rtl = document.querySelector('[data-fuju-testid="typo-rtl"]');
@@ -326,7 +137,7 @@ def main():
         page.locator('input[data-fuju-field][data-testid="tf-primary"]').wait_for(state="attached", timeout=10000)
         page.wait_for_timeout(120)
         save_shot(page, args.screenshots_dir, "03-textfields.png")
-        verify_textfields_tab(page, cdp)
+        verify_text_fields_tab(app)
 
         # 4. List tab (250-item virtualized ListView)
         click_center(page, '[data-fuju-testid="tab-list"]')
@@ -460,12 +271,8 @@ def main():
         print(f"THEME_SWITCH: light={gfx['lightBg']} dark={dark_bg}")
         save_shot(page, args.screenshots_dir, "07-graphics-dark.png")
 
-        aria_warns = [l for l in console_logs if "aria-hidden" in l.lower()]
-        assert not aria_warns, f"aria-hidden warnings: {aria_warns}"
-        assert not console_errors, f"Console errors: {console_errors}"
-        assert not page_errors, f"Page errors: {page_errors}"
-        assert not failed_requests, f"Failed requests: {failed_requests}"
-        print("SHOWCASE_PASS tabs=6 theme=dark graphics=ok list_virtualized=ok textfields=ok typography=ok")
+        app.assert_clean()
+        print(f"SHOWCASE_PASS browser={args.browser} tabs=6 theme=dark graphics=ok list_virtualized=ok textfields=ok typography=ok")
 
 
 if __name__ == "__main__":
