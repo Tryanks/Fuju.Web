@@ -107,7 +107,9 @@ def main():
             f.write('  <packageSources>\n    <clear />\n')
             for key, value in sources:
                 f.write(f'    <add key="{key}" value="{escape(value)}" />\n')
-            f.write("  </packageSources>\n</configuration>\n")
+            f.write("  </packageSources>\n")
+            # A configuration above the temporary directory may map packages to sources this one does not have.
+            f.write("  <packageSourceMapping>\n    <clear />\n  </packageSourceMapping>\n</configuration>\n")
         # NUGET_PACKAGES would override the configuration's packages directory.
         os.environ.pop("NUGET_PACKAGES", None)
         shutil.copy(config, os.path.join(app, "nuget.config"))
