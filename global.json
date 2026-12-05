@@ -4,7 +4,7 @@
     "rollForward": "latestFeature"
   },
   "msbuild-sdks": {
-    "Fuju.Sdk": "0.1.0-nativeweb.2",
+    "Fuju.Sdk": "0.1.0-nativeweb.3",
     "MSTest.Sdk": "4.5.3"
   },
   "test": {

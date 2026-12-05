@@ -28,4 +28,23 @@ internal enum FrameOp : byte
     ReleaseBitmap = 21,
     PlaceTextField = 22,
     ReleaseGlyphImage = 23,
+
+    /// <summary>
+    /// A node whose own content the page keeps as it is: only the children painted afresh inside it follow, as
+    /// <see cref="BeginNode"/>s, up to its <see cref="EndNode"/>.
+    /// </summary>
+    KeepNode = 24,
+}
+
+/// <summary>What <see cref="DomPaintSink"/> does with the core's <c>contentChanged</c> hint.</summary>
+internal enum ContentHintMode
+{
+    /// <summary>A node begun unchanged that the sink holds keeps its content: nothing of it is encoded or sent.</summary>
+    Use,
+
+    /// <summary>As <see cref="Use"/>, and the content of each kept node is still encoded and compared with what it sent.</summary>
+    Verify,
+
+    /// <summary>Every node is sent in full, as if the hint were always true.</summary>
+    Ignore,
 }

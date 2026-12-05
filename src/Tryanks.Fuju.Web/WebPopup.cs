@@ -37,7 +37,7 @@ internal sealed unsafe class WebPopup : IPlatformPopup, IPlatformNativeTextField
         _events = events;
         Id = id;
         ZIndex = owner.ZIndex + 10;
-        _paintSink = new DomPaintSink(id, platform.TextSystem);
+        _paintSink = platform.CreatePaintSink(id);
         _resetRenderer = ResetRenderer;
         _paintSink.RebuildRequested = () => _platform.Post(_resetRenderer);
         _paintSink.PlacedFieldsChanged = OnPlacedFieldsChanged;

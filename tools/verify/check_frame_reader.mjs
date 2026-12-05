@@ -138,6 +138,7 @@ const context = {
   window: { devicePixelRatio: 1 },
   navigator: { language: 'en' },
   CSS: { supports: () => true },
+  getComputedStyle: () => ({ width: '0px' }),
   ImageData,
   console,
   queueMicrotask,
@@ -191,14 +192,17 @@ if (frames.length < 3 || frames[0].ops[0] !== FujuDomWeb.OP_RESET || frames[1].o
   fail('expected a full frame, then one that is not');
 }
 
-// Every frame reads to its end.
+// Every frame reads to its end, in order, and one of them keeps the content of nodes that only hold a change.
+let keptFrames = 0;
 for (const frame of frames) {
   try {
     FujuDomWeb.readFrame(w, ...place(frame, frame.ops.length));
   } catch (e) {
     fail('frame ' + frame.name + ': ' + (e && e.stack ? e.stack : e));
   }
+  if (surface.__fujuFrameStats.kept > 0) keptFrames++;
 }
+if (keptFrames === 0) fail('no frame kept a node');
 
 // A frame cut short fails once, is logged once, and leaves every frame refused until one that starts with a reset.
 if (apply(frames[0]) !== true) fail('the full frame was refused');
@@ -230,4 +234,4 @@ const found = {
 for (const [key, value] of Object.entries(found)) {
   if (value !== expect[key]) fail(key + ': the page has ' + value + ' elements, the sink drew ' + expect[key]);
 }
-console.log('FRAME_READER_PASS frames=' + expect.frames + ' failure-recovery=ok ' + JSON.stringify(found));
+console.log('FRAME_READER_PASS frames=' + expect.frames + ' kept-frames=' + keptFrames + ' failure-recovery=ok ' + JSON.stringify(found));

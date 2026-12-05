@@ -120,6 +120,7 @@ public sealed class WebAccessibilityTests
         public float Scale => 1f;
         public PixelSize PixelSize => new((int)size.Width, (int)size.Height);
         public IPaintSink PaintSink { get; } = new RecordingPaintSink();
+        public IRenderer Renderer => throw new NotSupportedException("The stub window paints into a sink.");
         public void RequestFrame() { }
         public IPlatformAccessibility? ConnectAccessibility(AccessibilityTree tree) => Accessibility = new StubAccessibility(tree);
         public void Close() => events.OnClosed();

@@ -12,15 +12,31 @@ namespace Tryanks.Fuju.Web.Presentation;
 /// painted frame to the browser DOM reconciler (or an injected receiver in unit tests).
 /// </summary>
 /// <remarks>
+/// <para>
+/// A node the core begins with <c>contentChanged</c> false, which the sink holds, is kept: nothing of its own content
+/// is encoded or sent (its draw commands, clips, layers, transforms, placed fields and retained children), only a
+/// <see cref="FrameOp.KeepNode"/> and the children painted afresh inside it, and the page keeps the node's elements as
+/// they are. In <see cref="ContentHintMode.Verify"/> the sink still encodes a kept node's content, without sending it,
+/// and compares it with what the node last sent.
+/// </para>
+/// <para>
+/// A bitmap's pixels are sent when a node first draws it and again whenever, at the end of a frame,
+/// <see cref="Bitmap.Version"/> differs from the version sent: the page redraws every element showing it.
+/// </para>
+/// <para>
 /// When the reconciler cannot apply a frame, or a frame was left unfinished, the sink treats what the page holds as
 /// gone: the next frame it writes starts with a reset and paints every node afresh, whatever the core asks it to retain.
 /// Bitmap and glyph image ids released in a frame are given out again only after that frame was submitted, so that no
 /// id is both released and assigned in one frame.
+/// </para>
 /// </remarks>
 internal sealed unsafe class DomPaintSink : IPaintSink
 {
     /// <summary>Applies one frame; returns false when the receiver could not apply it.</summary>
     internal delegate bool FrameSubmitter(ReadOnlySpan<byte> ops, ReadOnlySpan<char> strings);
+
+    /// <summary>Receives a bitmap's pixels in place of the page, in tests.</summary>
+    internal delegate void BitmapUploader(int bitmapId, Bitmap bitmap);
 
     private const byte SpanRightToLeft = 1;
     private const byte SpanItalic = 2;
@@ -55,6 +71,11 @@ internal sealed unsafe class DomPaintSink : IPaintSink
     private bool _frameOpen;
     private bool _rebuild;
     private bool _fieldsChanged;
+    private ContentHintMode _contentHint = ContentHintMode.Use;
+    private bool _verify;
+
+    // Whether the innermost node is kept and its own content is neither encoded nor sent.
+    private bool _skipOwn;
 
     // Reused while rasterising a run that has no text.
     private int[] _glyphOrigins = new int[64];
@@ -80,6 +101,33 @@ internal sealed unsafe class DomPaintSink : IPaintSink
     /// receiver asks the core for that frame (and for it to repaint every node).
     /// </summary>
     internal Action? RebuildRequested { get; set; }
+
+    /// <summary>
+    /// What the sink does with <c>contentChanged</c>: keeps the content of an unchanged node (the default), keeps it
+    /// and checks that what the node would send is what it sent, or ignores it and sends every node in full. Set before
+    /// the first frame.
+    /// </summary>
+    internal ContentHintMode ContentHint
+    {
+        get => _contentHint;
+        set
+        {
+            _contentHint = value;
+            _verify = value == ContentHintMode.Verify;
+        }
+    }
+
+    /// <summary>
+    /// In <see cref="ContentHintMode.Verify"/>, called with each node begun as unchanged whose content differs from what
+    /// it sent before; the next frame is then written in full.
+    /// </summary>
+    internal Action<Node>? ContentMismatch { get; set; }
+
+    /// <summary>How many kept nodes <see cref="ContentHintMode.Verify"/> found changed.</summary>
+    internal int ContentMismatches { get; private set; }
+
+    /// <summary>Takes bitmap uploads in place of the page (tests).</summary>
+    internal BitmapUploader? Uploader { get; set; }
 
     /// <summary>Called after a frame in which the set of placed native text fields, or the nodes that place them, changed.</summary>
     internal Action? PlacedFieldsChanged { get; set; }
@@ -111,6 +159,9 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         _stackDepth = 0;
         _rootRecord.NextChildren.Clear();
         PushRecord(_rootRecord);
+        _writer.Hashing = false;
+        _writer.Muted = false;
+        _skipOwn = false;
 
         if (_frameIsFull)
         {
@@ -154,9 +205,14 @@ internal sealed unsafe class DomPaintSink : IPaintSink
             _releaseScratch.Clear();
         }
 
+        UploadChangedBitmaps();
+
         bool wasFull = _frameIsFull;
         _frameIsFull = false;
         _frameOpen = false;
+        _writer.Hashing = false;
+        _writer.Muted = false;
+        _skipOwn = false;
 
         bool applied = Submit();
         _bitmapIds.CommitReleased();
@@ -181,6 +237,29 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         }
     }
 
+    // The pixels of every bitmap a node holds whose version is not the one on the page: drawn for the first time, or
+    // updated since (Bitmap.Update paints no node again, so this is where an update is found).
+    private void UploadChangedBitmaps()
+    {
+        foreach (ResourceSlot slot in _bitmaps.Values)
+        {
+            if (slot.Bitmap is not { IsDisposed: false } bitmap || slot.UploadedVersion == bitmap.Version)
+                continue;
+            slot.UploadedVersion = bitmap.Version;
+            if (Uploader is { } uploader)
+            {
+                uploader(slot.Id, bitmap);
+                continue;
+            }
+
+            if (_submitter is not null)
+                continue;
+            ReadOnlySpan<byte> pixels = bitmap.Pixels;
+            fixed (byte* ptr = pixels)
+                Browser.fuju_domweb_bitmap_upload(_surfaceId, slot.Id, bitmap.Width, bitmap.Height, ptr, pixels.Length);
+        }
+    }
+
     private bool Submit()
     {
         if (_submitter is not null)
@@ -198,9 +277,13 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         }
     }
 
-    public void BeginNode(Node node, Point origin, Size size)
+    public void BeginNode(Node node, Point origin, Size size, bool contentChanged)
     {
-        if (!_nodes.TryGetValue(node, out NodeRecord? record))
+        // A node is kept only when the sink holds what it last sent: a node it does not hold is sent in full whatever the
+        // core says, and so is every node of a full frame.
+        bool held = _nodes.TryGetValue(node, out NodeRecord? record);
+        bool keep = held && !contentChanged && !_frameIsFull && _contentHint != ContentHintMode.Ignore;
+        if (!held)
         {
             record = RentRecord();
             record.Node = node;
@@ -209,32 +292,80 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         }
 
         NodeRecord parent = _stack[_stackDepth - 1];
-        record.Parent = parent;
+        record!.Parent = parent;
         record.Origin = origin;
         record.VisitedEpoch = _frameEpoch;
+        record.Kept = keep;
         record.NextChildren.Clear();
-        record.NextResources?.Clear();
-        record.NextFields?.Clear();
+        if (!keep)
+        {
+            record.NextResources?.Clear();
+            record.NextFields?.Clear();
+        }
+
         parent.NextChildren.Add(record);
+
+        // The child's place is part of its parent's content (hashed when the child ends); its size and everything
+        // inside are its own.
+        parent.RunningHash = _writer.Hash;
         PushRecord(record);
 
-        _writer.WriteOp(FrameOp.BeginNode);
-        _writer.WriteInt32(record.Id);
-        _writer.WriteSingle(origin.X);
-        _writer.WriteSingle(origin.Y);
-        _writer.WriteSingle(size.Width);
-        _writer.WriteSingle(size.Height);
-        _writer.WriteStringRef(node.TestIdentifier);
+        BeginStructure();
+        if (keep)
+        {
+            _writer.WriteOp(FrameOp.KeepNode);
+            _writer.WriteInt32(record.Id);
+            _writer.WriteSingle(origin.X);
+            _writer.WriteSingle(origin.Y);
+        }
+        else
+        {
+            _writer.WriteOp(FrameOp.BeginNode);
+            _writer.WriteInt32(record.Id);
+            _writer.WriteSingle(origin.X);
+            _writer.WriteSingle(origin.Y);
+            _writer.WriteSingle(size.Width);
+            _writer.WriteSingle(size.Height);
+            _writer.WriteStringRef(node.TestIdentifier);
+        }
+
+        EnterOwnContent(record);
+        if (_verify)
+        {
+            _writer.Hash = FrameWriter.HashSeed;
+            _writer.HashValue(BitConverter.SingleToUInt32Bits(size.Width));
+            _writer.HashValue(BitConverter.SingleToUInt32Bits(size.Height));
+        }
     }
 
     public void EndNode()
     {
         NodeRecord record = _stack[--_stackDepth];
-        ReleaseResources(record.Resources);
-        (record.Resources, record.NextResources) = (record.NextResources, record.Resources);
-        UpdateFieldOwners(record);
+        NodeRecord parent = _stack[_stackDepth - 1];
+        if (_verify)
+        {
+            ulong hash = _writer.Hash;
+            if (record.Kept && hash != record.Hash)
+                ReportMismatch(record);
+            record.Hash = hash;
+        }
+
+        if (!record.Kept)
+        {
+            ReleaseResources(record.Resources);
+            (record.Resources, record.NextResources) = (record.NextResources, record.Resources);
+            UpdateFieldOwners(record);
+        }
+
+        BeginStructure();
         PopAndPruneChildren(record);
         _writer.WriteOp(FrameOp.EndNode);
+        record.Kept = false;
+
+        EnterOwnContent(parent);
+        _writer.Hash = parent.RunningHash;
+        if (_verify)
+            HashChild(record.Id, record.Origin);
     }
 
     public bool RetainNode(Node node, Point origin)
@@ -248,15 +379,60 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         record.VisitedEpoch = _frameEpoch;
         parent.NextChildren.Add(record);
 
-        _writer.WriteOp(FrameOp.RetainNode);
-        _writer.WriteInt32(record.Id);
-        _writer.WriteSingle(origin.X);
-        _writer.WriteSingle(origin.Y);
+        // Inside a kept node a retained child is where it was: nothing is sent.
+        if (!parent.Kept)
+        {
+            BeginStructure();
+            _writer.WriteOp(FrameOp.RetainNode);
+            _writer.WriteInt32(record.Id);
+            _writer.WriteSingle(origin.X);
+            _writer.WriteSingle(origin.Y);
+            EnterOwnContent(parent);
+        }
+
+        if (_verify)
+            HashChild(record.Id, origin);
         return true;
+    }
+
+    // The ops that bracket and place nodes are always sent and are not part of any node's own content.
+    private void BeginStructure()
+    {
+        _writer.Hashing = false;
+        _writer.Muted = false;
+    }
+
+    private void HashChild(int id, Point origin)
+    {
+        _writer.HashValue(0xC41D0000u);
+        _writer.HashValue((uint)id);
+        _writer.HashValue(BitConverter.SingleToUInt32Bits(origin.X));
+        _writer.HashValue(BitConverter.SingleToUInt32Bits(origin.Y));
+    }
+
+    // Sets up the writer for the own content of the innermost node: dropped unread when the node is kept, encoded only
+    // to be hashed when it is kept under Verify, written otherwise.
+    private void EnterOwnContent(NodeRecord record)
+    {
+        bool kept = record.Kept;
+        _skipOwn = kept && !_verify;
+        _writer.Muted = kept;
+        _writer.Hashing = _verify && !ReferenceEquals(record, _rootRecord);
+    }
+
+    private void ReportMismatch(NodeRecord record)
+    {
+        ContentMismatches++;
+        _rebuild = true;
+        if (record.Node is { } node)
+            ContentMismatch?.Invoke(node);
     }
 
     public void FillQuad(Rect bounds, Color background, Color borderColor, Edges borderWidths, CornerRadii cornerRadii)
     {
+        if (_skipOwn)
+            return;
+
         bool hasBg = background.A > 0f;
         bool hasBorder = borderColor.A > 0f &&
             (borderWidths.Left > 0f || borderWidths.Top > 0f || borderWidths.Right > 0f || borderWidths.Bottom > 0f);
@@ -273,6 +449,9 @@ internal sealed unsafe class DomPaintSink : IPaintSink
 
     public void DrawShadow(Rect bounds, CornerRadii cornerRadii, in BoxShadow shadow)
     {
+        if (_skipOwn)
+            return;
+
         if (shadow.Color.A <= 0f)
             return;
 
@@ -289,6 +468,9 @@ internal sealed unsafe class DomPaintSink : IPaintSink
 
     public void DrawUnderline(Rect bounds, Color color, bool wavy)
     {
+        if (_skipOwn)
+            return;
+
         if (color.A <= 0f || bounds.Width <= 0f || bounds.Height <= 0f)
             return;
 
@@ -300,6 +482,9 @@ internal sealed unsafe class DomPaintSink : IPaintSink
 
     public void DrawGlyphs(in PaintGlyphRun run)
     {
+        if (_skipOwn)
+            return;
+
         ReadOnlySpan<ShapedGlyph> glyphs = run.Glyphs;
         if (glyphs.IsEmpty || run.Color.A <= 0f || run.Opacity <= 0f)
             return;
@@ -378,14 +563,23 @@ internal sealed unsafe class DomPaintSink : IPaintSink
             key = GlyphImageKey.Add(key, g.Font.Value, g.Glyph, gx - origins[0], gy - origins[1]);
         }
 
+        bool kept = _stack[_stackDepth - 1].Kept;
         if (!_glyphImages.TryGetValue(key, out ResourceSlot? slot))
         {
+            // A kept node (checked under Verify) holds its images: one it does not is a change.
+            if (kept)
+            {
+                ReportMismatch(_stack[_stackDepth - 1]);
+                return;
+            }
+
             slot = RasterizeGlyphImage(in run, origins, fgColor, key);
             if (slot is null)
                 return;
         }
 
-        UseSlot(slot);
+        if (!kept)
+            UseSlot(slot);
         _writer.WriteOp(FrameOp.DrawGlyphImage);
         _writer.WriteInt32(slot.Id);
         _writer.WriteSingle((origins[0] + slot.Left) / scale);
@@ -546,31 +740,30 @@ internal sealed unsafe class DomPaintSink : IPaintSink
 
     public void DrawImage(Bitmap bitmap, Rect source, Rect bounds, CornerRadii cornerRadii, Color tint, bool nearest)
     {
+        if (_skipOwn)
+            return;
+
         if (bitmap.IsDisposed || bitmap.Width <= 0 || bitmap.Height <= 0 || bounds.Width <= 0f || bounds.Height <= 0f || tint.A <= 0f)
             return;
 
+        bool kept = _stack[_stackDepth - 1].Kept;
         if (!_bitmaps.TryGetValue(bitmap, out ResourceSlot? slot))
         {
+            if (kept)
+            {
+                ReportMismatch(_stack[_stackDepth - 1]);
+                return;
+            }
+
+            // Its pixels are sent at the end of the frame, before the frame itself.
             slot = new ResourceSlot(_bitmapIds.Take(), ResourceKind.Bitmap) { Bitmap = bitmap };
             _bitmaps.Add(bitmap, slot);
         }
 
-        int version = bitmap.Version;
-        if (slot.UploadedVersion != version)
-        {
-            ReadOnlySpan<byte> pixels = bitmap.Pixels;
-            if (_submitter is null)
-            {
-                fixed (byte* ptr = pixels)
-                    Browser.fuju_domweb_bitmap_upload(_surfaceId, slot.Id, bitmap.Width, bitmap.Height, ptr, pixels.Length);
-            }
-            slot.UploadedVersion = version;
-        }
-
-        UseSlot(slot);
+        if (!kept)
+            UseSlot(slot);
         _writer.WriteOp(FrameOp.DrawImage);
         _writer.WriteInt32(slot.Id);
-        _writer.WriteInt32(version);
         _writer.WriteRect(source);
         _writer.WriteRect(bounds);
         _writer.WriteCornerRadii(cornerRadii);
@@ -582,6 +775,9 @@ internal sealed unsafe class DomPaintSink : IPaintSink
     // skips reading the data when the element already shows that path.
     public void DrawPath(in PaintPath path, in PaintBrush brush)
     {
+        if (_skipOwn)
+            return;
+
         if (brush.Opacity <= 0f || path.Commands.IsEmpty || !(path.Scale > 0f))
             return;
         if (!brush.IsStroke && brush.Kind == PaintBrushKind.Solid && brush.Color.A <= 0f)
@@ -632,12 +828,13 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         }
         else
         {
-            _writer.WriteSingle(brush.RadialA);
-            _writer.WriteSingle(brush.RadialB);
-            _writer.WriteSingle(brush.RadialC);
-            _writer.WriteSingle(brush.RadialD);
-            _writer.WriteSingle(brush.RadialE);
-            _writer.WriteSingle(brush.RadialF);
+            AffineTransform map = brush.RadialTransform;
+            _writer.WriteSingle(map.M11);
+            _writer.WriteSingle(map.M12);
+            _writer.WriteSingle(map.M21);
+            _writer.WriteSingle(map.M22);
+            _writer.WriteSingle(map.OffsetX);
+            _writer.WriteSingle(map.OffsetY);
             WriteGradientStops(brush.Stops, brush.Opacity);
         }
     }
@@ -654,6 +851,9 @@ internal sealed unsafe class DomPaintSink : IPaintSink
 
     public void PushClip(Rect bounds, CornerRadii cornerRadii)
     {
+        if (_skipOwn)
+            return;
+
         _writer.WriteOp(FrameOp.PushClip);
         _writer.WriteRect(bounds);
         _writer.WriteCornerRadii(cornerRadii);
@@ -661,11 +861,17 @@ internal sealed unsafe class DomPaintSink : IPaintSink
 
     public void PopClip()
     {
+        if (_skipOwn)
+            return;
+
         _writer.WriteOp(FrameOp.PopClip);
     }
 
     public void PushLayer(in PaintLayer layer)
     {
+        if (_skipOwn)
+            return;
+
         float backdropBlur = 0f;
         float contentBlur = 0f;
         ReadOnlySpan<EffectPass> passes = layer.Passes;
@@ -716,11 +922,17 @@ internal sealed unsafe class DomPaintSink : IPaintSink
 
     public void PopLayer()
     {
+        if (_skipOwn)
+            return;
+
         _writer.WriteOp(FrameOp.PopLayer);
     }
 
     public void PushTransform(in PaintTransform transform)
     {
+        if (_skipOwn)
+            return;
+
         _writer.WriteOp(FrameOp.PushTransform);
         _writer.WriteSingle(transform.Translation.X);
         _writer.WriteSingle(transform.Translation.Y);
@@ -731,17 +943,26 @@ internal sealed unsafe class DomPaintSink : IPaintSink
 
     public void PopTransform()
     {
+        if (_skipOwn)
+            return;
+
         _writer.WriteOp(FrameOp.PopTransform);
     }
 
     public void PlaceTextField(IPlatformNativeTextField field, Rect bounds)
     {
+        if (_skipOwn)
+            return;
+
         if (field is not WebTextField nativeField || _stackDepth <= 0)
             return;
 
         NodeRecord current = _stack[_stackDepth - 1];
-        current.NextFields ??= new List<PlacedTextField>(1);
-        current.NextFields.Add(new PlacedTextField(nativeField, bounds));
+        if (!current.Kept)
+        {
+            current.NextFields ??= new List<PlacedTextField>(1);
+            current.NextFields.Add(new PlacedTextField(nativeField, bounds));
+        }
 
         _writer.WriteOp(FrameOp.PlaceTextField);
         _writer.WriteInt32(nativeField.Id);
@@ -974,6 +1195,8 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         record.Parent = null;
         record.Id = 0;
         record.VisitedEpoch = 0;
+        record.Kept = false;
+        record.Hash = 0;
         _recordPool.Push(record);
     }
 
@@ -1039,6 +1262,9 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         public Node? Node;
         public NodeRecord? Parent;
         public int VisitedEpoch;
+        public bool Kept;
+        public ulong Hash;
+        public ulong RunningHash;
         public List<NodeRecord> Children = [];
         public List<NodeRecord> NextChildren = [];
         public List<ResourceSlot>? Resources;

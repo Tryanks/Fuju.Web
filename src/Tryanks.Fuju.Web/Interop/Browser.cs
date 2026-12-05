@@ -18,6 +18,15 @@ internal static unsafe class Browser
 
         /// <summary>The user agent runs on an Apple system: shortcuts use Command.</summary>
         ApplePlatform = 2,
+
+        /// <summary>
+        /// The page asks the sinks to check every node kept as unchanged (<c>FujuDomWebDebug.contentHint = 'verify'</c>,
+        /// set before the application starts).
+        /// </summary>
+        VerifyContentHint = 4,
+
+        /// <summary>The page asks the sinks to send every node in full (<c>FujuDomWebDebug.contentHint = 'ignore'</c>).</summary>
+        IgnoreContentHint = 8,
     }
 
     [DllImport(Libraries.Browser)]

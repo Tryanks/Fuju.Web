@@ -45,16 +45,16 @@ public sealed class DomPaintSinkTests
 
             // Frame 1: full frame with primitives + bitmap + child.
             sink.BeginFrame(new PaintFrame(new Size(400, 300), scale: 1f, clear: White, isFull: true));
-            sink.BeginNode(root, new Point(0, 0), new Size(400, 300));
+            sink.BeginNode(root, new Point(0, 0), new Size(400, 300), contentChanged: true);
             sink.FillQuad(new Rect(0, 0, 100, 50), Red, Blue, new Edges(2), new CornerRadii(6));
             sink.DrawShadow(new Rect(10, 10, 60, 30), new CornerRadii(4), new BoxShadow(2, 3, 8, 1, Color.Rgba(0, 0, 0, 128), Inset: false));
             sink.DrawUnderline(new Rect(10, 50, 40, 2), Blue, wavy: true);
             sink.PushClip(new Rect(0, 0, 100, 100), new CornerRadii(4));
+            sink.BeginNode(child, new Point(8, 12), new Size(40, 40), contentChanged: true);
             sink.PushTransform(new PaintTransform(new Point(4, 6), 1.5f, new Point(20, 20)));
-            sink.BeginNode(child, new Point(8, 12), new Size(40, 40));
             sink.DrawImage(bitmap, new Rect(0, 0, 2, 2), new Rect(0, 0, 20, 20), new CornerRadii(2), White, nearest: true);
-            sink.EndNode();
             sink.PopTransform();
+            sink.EndNode();
             sink.PopClip();
             sink.EndNode();
             sink.EndFrame();
@@ -70,7 +70,7 @@ public sealed class DomPaintSinkTests
 
             // Frame 2: retain child while moving it, reuse defined path, no new bitmap release.
             sink.BeginFrame(new PaintFrame(new Size(400, 300), scale: 1f, clear: White, isFull: false));
-            sink.BeginNode(root, new Point(0, 0), new Size(400, 300));
+            sink.BeginNode(root, new Point(0, 0), new Size(400, 300), contentChanged: true);
             Assert.IsTrue(sink.RetainNode(child, new Point(24, 16)));
             sink.EndNode();
             sink.EndFrame();
@@ -83,7 +83,7 @@ public sealed class DomPaintSinkTests
 
             // Frame 3: drop child -> DropNode + ReleaseBitmap emitted.
             sink.BeginFrame(new PaintFrame(new Size(400, 300), scale: 1f, clear: White, isFull: false));
-            sink.BeginNode(root, new Point(0, 0), new Size(400, 300));
+            sink.BeginNode(root, new Point(0, 0), new Size(400, 300), contentChanged: true);
             sink.EndNode();
             sink.EndFrame();
 
@@ -216,8 +216,9 @@ public sealed class DomPaintSinkTests
 
         target.Background(White);
         ui.Settle();
-        Assert.AreEqual(3, ui.Decoder.LastCounts.BeginNode, "root, parent and target");
-        Assert.AreEqual(3, ui.Decoder.LastCounts.RetainNode, "sibling1, sibling2 and switcher are retained");
+        Assert.AreEqual(1, ui.Decoder.LastCounts.BeginNode, "the target is painted");
+        Assert.AreEqual(2, ui.Decoder.LastCounts.KeepNode, "root and parent keep their content");
+        Assert.AreEqual(0, ui.Decoder.LastCounts.RetainNode, "sibling1, sibling2 and the switcher stay inside kept nodes");
         AssertSameAsFullRepaint(ui, "deep leaf");
 
         host.ShowSecond = true;
@@ -229,6 +230,134 @@ public sealed class DomPaintSinkTests
         ui.Settle();
         Assert.IsGreaterThanOrEqualTo(1, ui.Decoder.LastCounts.DropNode);
         AssertSameAsFullRepaint(ui, "switch back to first");
+    }
+
+    [TestMethod]
+    public void TheAncestorsOfAnAnimatingNodeKeepTheirContent()
+    {
+        (int keptBytes, int keptNodes) = AnimateHoverCard(ContentHintMode.Verify);
+        (int fullBytes, int fullKept) = AnimateHoverCard(ContentHintMode.Ignore);
+        Assert.AreEqual(1, keptNodes, "the column keeps its content");
+        Assert.AreEqual(0, fullKept);
+        Assert.IsLessThan(fullBytes, keptBytes, "a kept ancestor sends none of its content");
+    }
+
+    // Hovers a card that scales while siblings with text and backgrounds stay; returns the size of a frame in the middle
+    // of the animation and how many nodes it kept. The decoder fails on any content inside a kept node.
+    private static (int Bytes, int Kept) AnimateHoverCard(ContentHintMode mode)
+    {
+        AppTheme.Mode = ThemeMode.Light;
+        using var ui = DomSinkHarness.Open(() => UI.Column(
+            UI.Text("A label beside the card"),
+            UI.Stack(UI.Text("Static")).Width(80).Height(30).Background(Blue).CornerRadius(4),
+            UI.Stack(UI.Text("Hover"))
+                .Width(80).Height(30).Background(White)
+                .Hover(s => s.Scale(1.25f))
+                .Transition(StyleProperties.Scale, Motion.Milliseconds(200))
+                .TestId("card"))
+            .Padding(8).Gap(4).Background(Green).TestId("column"), contentHint: mode);
+
+        ui.MovePointer(new Point(8 + 40, 8 + 20 + 4 + 30 + 4 + 15));
+        ui.AdvanceTime(TimeSpan.FromMilliseconds(16));
+        ui.AdvanceTime(TimeSpan.FromMilliseconds(16));
+        ui.AdvanceTime(TimeSpan.FromMilliseconds(16));
+        int bytes = ui.Decoder.LastOpBytes;
+        int kept = ui.Decoder.LastCounts.KeepNode;
+        Assert.AreEqual(1, ui.Decoder.LastCounts.PushTransform, "the card's transform is inside the card");
+        AssertSameAsFullRepaint(ui, $"hover mid-flight ({mode})");
+        return (bytes, kept);
+    }
+
+    [TestMethod]
+    public void AKeptNodeWhoseContentChangedIsFoundUnderVerify()
+    {
+        var decoder = new FrameDecoder();
+        var sink = new DomPaintSink(surfaceId: 1, textSystem: new TestTextSystem(), (ops, strings) => decoder.ApplyFrame(ops, strings))
+        {
+            ContentHint = ContentHintMode.Verify,
+        };
+        var root = UI.Stack();
+        var child = UI.Stack();
+        Node? reported = null;
+        sink.ContentMismatch = node => reported = node;
+
+        void Frame(Color color, bool full, bool changed)
+        {
+            sink.BeginFrame(new PaintFrame(new Size(100, 100), 1f, White, isFull: full));
+            sink.BeginNode(root, default, new Size(100, 100), changed);
+            sink.FillQuad(new Rect(0, 0, 100, 100), color, default, default, default);
+            sink.BeginNode(child, new Point(4, 4), new Size(10, 10), contentChanged: true);
+            sink.FillQuad(new Rect(0, 0, 10, 10), color, default, default, default);
+            sink.EndNode();
+            sink.EndNode();
+            sink.EndFrame();
+        }
+
+        Frame(Red, full: true, changed: true);
+        Frame(Red, full: false, changed: false);
+        Assert.AreEqual(1, decoder.LastCounts.KeepNode);
+        Assert.AreEqual(1, decoder.LastCounts.FillQuad, "only the child's content is sent");
+        Assert.AreEqual(0, sink.ContentMismatches);
+
+        // The core says the root did not change, but it draws another colour.
+        Frame(Blue, full: false, changed: false);
+        Assert.AreEqual(1, sink.ContentMismatches);
+        Assert.AreSame(root, reported);
+        Assert.IsTrue(sink.IsRebuildPending, "the page's copy is repainted in full");
+        Frame(Blue, full: false, changed: false);
+        Assert.AreEqual(1, decoder.LastCounts.Reset);
+        Assert.AreEqual(0, decoder.LastCounts.KeepNode);
+    }
+
+    [TestMethod]
+    public void ANodeTheSinkDoesNotHoldIsSentInFullWhateverTheHint()
+    {
+        var decoder = new FrameDecoder();
+        var sink = new DomPaintSink(surfaceId: 1, textSystem: new TestTextSystem(), (ops, strings) => decoder.ApplyFrame(ops, strings));
+        var root = UI.Stack();
+        var child = UI.Stack();
+
+        sink.BeginFrame(new PaintFrame(new Size(100, 100), 1f, White, isFull: true));
+        sink.BeginNode(root, default, new Size(100, 100), contentChanged: true);
+        sink.EndNode();
+        sink.EndFrame();
+
+        // A child new to the sink, begun as unchanged (as the core may after a RetainNode the sink refused).
+        sink.BeginFrame(new PaintFrame(new Size(100, 100), 1f, White, isFull: false));
+        sink.BeginNode(root, default, new Size(100, 100), contentChanged: true);
+        Assert.IsFalse(sink.RetainNode(child, default));
+        sink.BeginNode(child, default, new Size(10, 10), contentChanged: false);
+        sink.FillQuad(new Rect(0, 0, 10, 10), Red, default, default, default);
+        sink.EndNode();
+        sink.EndNode();
+        sink.EndFrame();
+
+        Assert.AreEqual(0, decoder.LastCounts.KeepNode);
+        Assert.AreEqual(2, decoder.LastCounts.BeginNode);
+        Assert.AreEqual(1, decoder.LastCounts.FillQuad);
+    }
+
+    [TestMethod]
+    public void AnUpdatedBitmapIsSentAgainInAFrameThatPaintsNoNode()
+    {
+        using var bitmap = new Bitmap(1, 1, [255, 0, 0, 255]);
+        using var ui = DomSinkHarness.Open(() => UI.Column(new BitmapPainter(bitmap), UI.Text("Beside")));
+        Assert.HasCount(1, ui.Uploads);
+        Assert.AreEqual(bitmap.Version, ui.Uploads[0].Version);
+
+        bitmap.Update([0, 0, 255, 255]);
+        ui.Settle();
+        Assert.AreEqual(0, ui.Decoder.LastCounts.DrawImage, "no node paints again");
+        Assert.HasCount(2, ui.Uploads);
+        Assert.AreEqual(ui.Uploads[0].Id, ui.Uploads[1].Id);
+        Assert.AreEqual(bitmap.Version, ui.Uploads[1].Version);
+    }
+
+    private sealed class BitmapPainter(Bitmap bitmap) : global::Fuju.Layout
+    {
+        protected override Size Arrange(LayoutChildren children, Constraints constraints) => new(20, 20);
+
+        protected override void PaintContent(PaintContext context) => context.DrawImage(bitmap, new Rect(0, 0, 20, 20));
     }
 
     [TestMethod]
@@ -246,12 +375,12 @@ public sealed class DomPaintSinkTests
         void Frame(Bitmap? inA, Bitmap? inC)
         {
             sink.BeginFrame(new PaintFrame(new Size(100, 100), 1f, White, isFull: false));
-            sink.BeginNode(root, default, new Size(100, 100));
-            sink.BeginNode(a, default, new Size(10, 10));
+            sink.BeginNode(root, default, new Size(100, 100), contentChanged: true);
+            sink.BeginNode(a, default, new Size(10, 10), contentChanged: true);
             if (inA is not null)
                 sink.DrawImage(inA, new Rect(0, 0, 1, 1), new Rect(0, 0, 10, 10), default, White, nearest: false);
             sink.EndNode();
-            sink.BeginNode(c, default, new Size(10, 10));
+            sink.BeginNode(c, default, new Size(10, 10), contentChanged: true);
             if (inC is not null)
                 sink.DrawImage(inC, new Rect(0, 0, 1, 1), new Rect(0, 0, 10, 10), default, White, nearest: false);
             sink.EndNode();
@@ -284,10 +413,10 @@ public sealed class DomPaintSinkTests
         void Frame(bool full, bool retainChild)
         {
             sink.BeginFrame(new PaintFrame(new Size(100, 100), 1f, White, isFull: full));
-            sink.BeginNode(root, default, new Size(100, 100));
+            sink.BeginNode(root, default, new Size(100, 100), contentChanged: true);
             if (!retainChild || !sink.RetainNode(child, default))
             {
-                sink.BeginNode(child, default, new Size(10, 10));
+                sink.BeginNode(child, default, new Size(10, 10), contentChanged: true);
                 sink.FillQuad(new Rect(0, 0, 10, 10), Red, default, default, default);
                 sink.EndNode();
             }
@@ -311,7 +440,7 @@ public sealed class DomPaintSinkTests
 
         // A frame cut short by an exception leaves the next one to rebuild as well.
         sink.BeginFrame(new PaintFrame(new Size(100, 100), 1f, White, isFull: false));
-        sink.BeginNode(root, default, new Size(100, 100));
+        sink.BeginNode(root, default, new Size(100, 100), contentChanged: true);
         Frame(full: false, retainChild: true);
         Assert.AreEqual(1, decoder.LastCounts.Reset);
         Assert.AreEqual(0, decoder.LastCounts.RetainNode);
@@ -452,6 +581,7 @@ public sealed class DomPaintSinkTests
 
     private static void AssertSameAsFullRepaint(DomSinkHarness ui, string label)
     {
+        Assert.AreEqual(0, ui.Sink.ContentMismatches, $"{label}: a node kept as unchanged would have sent other content");
         string retained = ui.Decoder.DescribeTree();
         ui.ForceFullRepaint();
         Assert.AreEqual(0, ui.Decoder.LastCounts.RetainNode, $"{label}: full repaint must not retain nodes");
@@ -565,9 +695,18 @@ public sealed class DomPaintSinkTests
 
         public FrameDecoder Decoder => _platform.Decoder;
 
-        public static DomSinkHarness Open(Func<Node> content, ITextSystem? textSystem = null)
+        public DomPaintSink Sink => _platform.Window!.Sink;
+
+        /// <summary>The bitmap uploads the sink made, as (id, version).</summary>
+        public List<(int Id, int Version)> Uploads => _platform.Window!.Uploads;
+
+        /// <summary>
+        /// Opens a window whose sink checks every node it keeps (<see cref="ContentHintMode.Verify"/>), unless told
+        /// otherwise.
+        /// </summary>
+        public static DomSinkHarness Open(Func<Node> content, ITextSystem? textSystem = null, ContentHintMode contentHint = ContentHintMode.Verify)
         {
-            var platform = new StubPlatform(textSystem ?? new TestTextSystem());
+            var platform = new StubPlatform(textSystem ?? new TestTextSystem(), contentHint);
             var session = App.Start(new HarnessApp(content), platform);
             session.OpenMainWindow();
             platform.Window!.Events.OnFrame(TimeSpan.Zero);
@@ -626,7 +765,7 @@ public sealed class DomPaintSinkTests
             protected override Window MainWindow() => Window("DomSinkHarness", new Size(400, 400), content);
         }
 
-        private sealed class StubPlatform(ITextSystem textSystem) : IPlatform
+        private sealed class StubPlatform(ITextSystem textSystem, ContentHintMode contentHint) : IPlatform
         {
             private readonly Queue<Action> _posted = new();
             public FrameDecoder Decoder { get; } = new();
@@ -634,7 +773,7 @@ public sealed class DomPaintSinkTests
             public ITextSystem TextSystem { get; } = textSystem;
 
             public IPlatformWindow CreateWindow(in WindowOptions options, IWindowEvents events) =>
-                Window = new StubWindow(options.Size, events, TextSystem, Decoder, this);
+                Window = new StubWindow(options.Size, events, TextSystem, Decoder, this, contentHint);
 
             public void Run(Action onReady) => onReady();
             public void Quit() { }
@@ -652,13 +791,18 @@ public sealed class DomPaintSinkTests
             private readonly DomPaintSink _sink;
             private bool _frameRequested;
 
-            public StubWindow(Size size, IWindowEvents events, ITextSystem textSystem, FrameDecoder decoder, IPlatform platform)
+            public StubWindow(Size size, IWindowEvents events, ITextSystem textSystem, FrameDecoder decoder, IPlatform platform, ContentHintMode contentHint)
             {
                 Size = size;
                 Events = events;
-                _sink = new DomPaintSink(1, textSystem, (ops, strings) => decoder.ApplyFrame(ops, strings));
+                _sink = new DomPaintSink(1, textSystem, (ops, strings) => decoder.ApplyFrame(ops, strings)) { ContentHint = contentHint };
                 _sink.RebuildRequested = () => platform.Post(events.OnRendererReset);
+                _sink.Uploader = (id, bitmap) => Uploads.Add((id, bitmap.Version));
             }
+
+            public DomPaintSink Sink => _sink;
+
+            public List<(int Id, int Version)> Uploads { get; } = [];
 
             public IWindowEvents Events { get; }
             public Size Size { get; }
@@ -706,6 +850,7 @@ public sealed class DomPaintSinkTests
         public int DrawImage;
         public int ReleaseBitmap;
         public int PlaceTextField;
+        public int KeepNode;
         public readonly List<int> ReleasedBitmaps = [];
         public readonly List<int> DrawnBitmaps = [];
     }
@@ -723,6 +868,7 @@ public sealed class DomPaintSinkTests
             public readonly List<string> Commands = [];
             public List<int> Children = [];
             public List<int> NextChildren = [];
+            public bool Kept;
         }
 
         private readonly Dictionary<int, DecodedNode> _nodes = [];
@@ -732,6 +878,9 @@ public sealed class DomPaintSinkTests
         private string _clear = "";
 
         public FrameOpCounts LastCounts { get; private set; } = new();
+
+        /// <summary>The size of the last frame: its ops and its strings, in bytes.</summary>
+        public int LastOpBytes { get; private set; }
 
         /// <summary>Whether frames are decoded; when false they are accepted unread.</summary>
         public bool Enabled { get; set; } = true;
@@ -757,6 +906,7 @@ public sealed class DomPaintSinkTests
                 Recorded.Add((ops.ToArray(), new string(strings)));
 
             var counts = new FrameOpCounts();
+            LastOpBytes = ops.Length + strings.Length * 2;
             _root.NextChildren.Clear();
             _stack.Clear();
             _stack.Add(_root);
@@ -766,6 +916,9 @@ public sealed class DomPaintSinkTests
             {
                 var op = (FrameOp)ops[pos++];
                 DecodedNode current = _stack[^1];
+                if (current.Kept && op is not (FrameOp.BeginNode or FrameOp.KeepNode or FrameOp.EndNode or FrameOp.DropNode
+                        or FrameOp.ReleaseBitmap or FrameOp.ReleaseGlyphImage or FrameOp.DefineGlyphImage))
+                    throw new InvalidOperationException($"{op} inside kept node {current.Id}");
                 switch (op)
                 {
                     case FrameOp.Reset:
@@ -797,14 +950,49 @@ public sealed class DomPaintSinkTests
                             node = new DecodedNode(id);
                             _nodes[id] = node;
                         }
+                        if (current.Kept)
+                        {
+                            // A kept node's child is where it was.
+                            Assert.IsTrue(node.X == x && node.Y == y, $"node {id} moved inside kept node {current.Id}");
+                            Assert.Contains(id, current.Children, $"node {id} is not a child of kept node {current.Id}");
+                        }
+                        else
+                        {
+                            current.NextChildren.Add(id);
+                        }
+
                         node.X = x;
                         node.Y = y;
                         node.W = w;
                         node.H = h;
                         node.TestId = testId;
+                        node.Kept = false;
                         node.Commands.Clear();
                         node.NextChildren.Clear();
-                        current.NextChildren.Add(id);
+                        _stack.Add(node);
+                        break;
+                    }
+
+                    case FrameOp.KeepNode:
+                    {
+                        counts.KeepNode++;
+                        int id = ReadInt32(ops, ref pos);
+                        float x = ReadSingle(ops, ref pos);
+                        float y = ReadSingle(ops, ref pos);
+                        DecodedNode node = _nodes[id];
+                        if (current.Kept)
+                        {
+                            Assert.IsTrue(node.X == x && node.Y == y, $"node {id} moved inside kept node {current.Id}");
+                            Assert.Contains(id, current.Children, $"node {id} is not a child of kept node {current.Id}");
+                        }
+                        else
+                        {
+                            node.X = x;
+                            node.Y = y;
+                            current.NextChildren.Add(id);
+                        }
+
+                        node.Kept = true;
                         _stack.Add(node);
                         break;
                     }
@@ -812,7 +1000,9 @@ public sealed class DomPaintSinkTests
                     case FrameOp.EndNode:
                         counts.EndNode++;
                         DecodedNode popped = _stack[^1];
-                        popped.Children = new List<int>(popped.NextChildren);
+                        if (!popped.Kept)
+                            popped.Children = new List<int>(popped.NextChildren);
+                        popped.Kept = false;
                         popped.NextChildren.Clear();
                         _stack.RemoveAt(_stack.Count - 1);
                         break;
@@ -1016,14 +1206,13 @@ public sealed class DomPaintSinkTests
                     {
                         counts.DrawImage++;
                         int bmpId = ReadInt32(ops, ref pos);
-                        int ver = ReadInt32(ops, ref pos);
                         counts.DrawnBitmaps.Add(bmpId);
                         string src = ReadRect(ops, ref pos);
                         string dst = ReadRect(ops, ref pos);
                         string radii = ReadCornerRadii(ops, ref pos);
                         string tint = ReadColor(ops, ref pos);
                         byte nearest = ops[pos++];
-                        current.Commands.Add($"DrawImage #{bmpId}v{ver} {src}->{dst} r={radii} tint={tint} nearest={nearest}");
+                        current.Commands.Add($"DrawImage #{bmpId} {src}->{dst} r={radii} tint={tint} nearest={nearest}");
                         break;
                     }
 

@@ -7,6 +7,7 @@ using Fuju.Theming;
 using Fuju.Typography;
 using Tryanks.Fuju.Web.Imaging;
 using Tryanks.Fuju.Web.Interop;
+using Tryanks.Fuju.Web.Presentation;
 using Tryanks.Fuju.Web.TextFields;
 using Tryanks.Fuju.Web.Typography;
 
@@ -106,6 +107,21 @@ public sealed class WebPlatform : IPlatform, IPlatformUriLauncher, IPlatformSett
 
     /// <summary>Whether the page is a secure context (HTTPS or localhost).</summary>
     public bool IsSecureContext => (_page & Browser.PageFlags.SecureContext) != 0;
+
+    /// <summary>What the windows' sinks do with the core's <c>contentChanged</c> hint, as the page asked.</summary>
+    internal ContentHintMode ContentHint =>
+        (_page & Browser.PageFlags.VerifyContentHint) != 0 ? ContentHintMode.Verify
+        : (_page & Browser.PageFlags.IgnoreContentHint) != 0 ? ContentHintMode.Ignore
+        : ContentHintMode.Use;
+
+    /// <summary>Creates the sink a window or popup paints into, set up as the page asked.</summary>
+    internal DomPaintSink CreatePaintSink(int surfaceId)
+    {
+        var sink = new DomPaintSink(surfaceId, TextSystem) { ContentHint = ContentHint };
+        sink.ContentMismatch = node => Browser.Log(3,
+            "Fuju: a node painted as unchanged sent other content than before (" + node.GetType().Name + " '" + node.TestIdentifier + "').");
+        return sink;
+    }
 
     /// <summary>A task that completes when the application ends.</summary>
     public Task<int> WhenEnded => _ended.Task;

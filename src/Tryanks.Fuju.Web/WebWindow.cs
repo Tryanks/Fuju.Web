@@ -42,7 +42,7 @@ internal sealed unsafe partial class WebWindow : IPlatformWindow, IPlatformNativ
         _events = events;
         Id = id;
         IsMain = isMain;
-        _paintSink = new DomPaintSink(id, platform.TextSystem);
+        _paintSink = platform.CreatePaintSink(id);
         _resetRenderer = ResetRenderer;
         _resyncAccessibility = ResyncAccessibility;
         _paintSink.RebuildRequested = () => _platform.Post(_resetRenderer);

@@ -25,6 +25,7 @@ addToLibrary({
     uriFrame: null,
     safeAreaProbe: null,
     nextGradId: 1,
+    frameLog: null,
 
     // Must match Browser.Callbacks in Interop/Browser.cs.
     FRAME: 0,
@@ -72,6 +73,7 @@ addToLibrary({
     OP_RELEASE_BITMAP: 21,
     OP_PLACE_TEXT_FIELD: 22,
     OP_RELEASE_GLYPH_IMAGE: 23,
+    OP_KEEP_NODE: 24,
 
     call(slot, ...args) {
       return FujuDomWeb.callbacks[slot](...args);
@@ -1301,10 +1303,10 @@ addToLibrary({
         pending.push(el, key);
       }
       if (pending.length === 0) return;
+      // The used width, which no transform around the span (a node shown scaled) changes.
       const widths = [];
       for (let i = 0; i < pending.length; i += 2) {
-        const el = pending[i];
-        widths.push(el.getBoundingClientRect().width / (el.__fujuScale || 1));
+        widths.push(parseFloat(getComputedStyle(pending[i]).width));
       }
       for (let i = 0; i < pending.length; i += 2) {
         const el = pending[i];
@@ -1448,12 +1450,23 @@ addToLibrary({
       };
       const clip = FujuDomWeb.clipValue();
 
-      const stack = [{ el: w.surface, cursor: 0, ox: 0, oy: 0, scale: 1 }];
+      // A kept frame is a node whose own elements stay as they are: only the nodes begun inside it are visited.
+      const stack = [{ el: w.surface, cursor: 0, ox: 0, oy: 0, kept: false }];
+      const stats = { bytes: opsLength, chars: stringChars, begun: 0, kept: 0, retained: 0, contentOps: 0 };
       let p = opsPtr;
 
       while (p < end) {
         const op = HEAPU8[p++];
         const top = stack[stack.length - 1];
+        if (top.kept && op !== FujuDomWeb.OP_BEGIN_NODE && op !== FujuDomWeb.OP_KEEP_NODE && op !== FujuDomWeb.OP_END_NODE &&
+            op !== FujuDomWeb.OP_DROP_NODE && op !== FujuDomWeb.OP_RELEASE_BITMAP && op !== FujuDomWeb.OP_RELEASE_GLYPH_IMAGE &&
+            op !== FujuDomWeb.OP_DEFINE_GLYPH_IMAGE) {
+          throw new Error('Frame op ' + op + ' inside a kept node');
+        }
+        if (op >= FujuDomWeb.OP_FILL_QUAD && op !== FujuDomWeb.OP_DROP_NODE && op !== FujuDomWeb.OP_RELEASE_BITMAP &&
+            op !== FujuDomWeb.OP_RELEASE_GLYPH_IMAGE && op !== FujuDomWeb.OP_DEFINE_GLYPH_IMAGE && op !== FujuDomWeb.OP_KEEP_NODE) {
+          stats.contentOps++;
+        }
         switch (op) {
         case FujuDomWeb.OP_RESET: {
           w.surface.replaceChildren();
@@ -1477,19 +1490,40 @@ addToLibrary({
           const height = dv.getFloat32(p, true); p += 4;
           const testOff = dv.getInt32(p, true); p += 4;
           const testLen = dv.getInt32(p, true); p += 4;
-          const el = FujuDomWeb.reconcileNodeElement(w, top, id);
-          FujuDomWeb.setStyle(el, 'left', (x - top.ox) + 'px');
-          FujuDomWeb.setStyle(el, 'top', (y - top.oy) + 'px');
+          stats.begun++;
+          // In a kept node the child is where it was; elsewhere it is placed at the parent's cursor.
+          const el = top.kept ? FujuDomWeb.knownNode(w, id) : FujuDomWeb.reconcileNodeElement(w, top, id);
+          if (!top.kept) {
+            FujuDomWeb.setStyle(el, 'left', (x - top.ox) + 'px');
+            FujuDomWeb.setStyle(el, 'top', (y - top.oy) + 'px');
+          }
           FujuDomWeb.setStyle(el, 'width', width + 'px');
           FujuDomWeb.setStyle(el, 'height', height + 'px');
           FujuDomWeb.setAttr(el, 'data-fuju-testid', testLen > 0 ? readString(testOff, testLen) : null);
-          stack.push({ el, cursor: 0, ox: 0, oy: 0, scale: top.scale });
+          stack.push({ el, cursor: 0, ox: 0, oy: 0, kept: false });
+          break;
+        }
+        case FujuDomWeb.OP_KEEP_NODE: {
+          const id = dv.getInt32(p, true); p += 4;
+          const x = dv.getFloat32(p, true); p += 4;
+          const y = dv.getFloat32(p, true); p += 4;
+          stats.kept++;
+          const el = top.kept ? FujuDomWeb.knownNode(w, id) : FujuDomWeb.reconcileNodeElement(w, top, id);
+          if (!top.kept) {
+            if (!w.nodes.has(id) || !el.__fujuPainted) throw new Error('Kept node ' + id + ' is unknown');
+            FujuDomWeb.setStyle(el, 'left', (x - top.ox) + 'px');
+            FujuDomWeb.setStyle(el, 'top', (y - top.oy) + 'px');
+          }
+          stack.push({ el, cursor: 0, ox: 0, oy: 0, kept: true });
           break;
         }
         case FujuDomWeb.OP_END_NODE: {
           if (stack.length <= 1) throw new Error('EndNode without a node');
           const finished = stack.pop();
-          FujuDomWeb.pruneChildren(w, finished.el, finished.cursor);
+          if (!finished.kept) {
+            FujuDomWeb.pruneChildren(w, finished.el, finished.cursor);
+            finished.el.__fujuPainted = true;
+          }
           break;
         }
         case FujuDomWeb.OP_RETAIN_NODE: {
@@ -1497,6 +1531,7 @@ addToLibrary({
           const x = dv.getFloat32(p, true); p += 4;
           const y = dv.getFloat32(p, true); p += 4;
           if (!w.nodes.has(id)) throw new Error('Retained node ' + id + ' is unknown');
+          stats.retained++;
           const el = FujuDomWeb.reconcileNodeElement(w, top, id);
           FujuDomWeb.setStyle(el, 'left', (x - top.ox) + 'px');
           FujuDomWeb.setStyle(el, 'top', (y - top.oy) + 'px');
@@ -1657,7 +1692,7 @@ addToLibrary({
           FujuDomWeb.setStyle(el, 'width', width + 'px');
           FujuDomWeb.setStyle(el, 'height', height + 'px');
           FujuDomWeb.setStyle(el, 'borderRadius', FujuDomWeb.radiiCss(rTL, rTR, rBR, rBL));
-          stack.push({ el, cursor: 0, ox: x, oy: y, scale: top.scale });
+          stack.push({ el, cursor: 0, ox: x, oy: y, kept: false });
           break;
         }
         case FujuDomWeb.OP_POP_CLIP:
@@ -1714,7 +1749,7 @@ addToLibrary({
           FujuDomWeb.setStyle(el, 'backdropFilter', bd);
           FujuDomWeb.setStyle(el, 'webkitBackdropFilter', bd);
           FujuDomWeb.setStyle(el, 'filter', ct);
-          stack.push({ el, cursor: 0, ox: hasBounds ? x : top.ox, oy: hasBounds ? y : top.oy, scale: top.scale });
+          stack.push({ el, cursor: 0, ox: hasBounds ? x : top.ox, oy: hasBounds ? y : top.oy, kept: false });
           break;
         }
         case FujuDomWeb.OP_PUSH_TRANSFORM: {
@@ -1731,7 +1766,7 @@ addToLibrary({
           }
           FujuDomWeb.setStyle(el, 'transformOrigin', (px - top.ox) + 'px ' + (py - top.oy) + 'px');
           FujuDomWeb.setStyle(el, 'transform', 'translate(' + tx + 'px,' + ty + 'px) scale(' + scale + ')');
-          stack.push({ el, cursor: 0, ox: top.ox, oy: top.oy, scale: top.scale * (scale > 0 ? scale : 1) });
+          stack.push({ el, cursor: 0, ox: top.ox, oy: top.oy, kept: false });
           break;
         }
         case FujuDomWeb.OP_DRAW_GLYPH_SPAN: {
@@ -1778,7 +1813,6 @@ addToLibrary({
             el.__fujuText = { expected: expectedAdvance, safe: (flags & 16) !== 0, chars: text.length, syntheticBold: synBold, browserFont: (flags & 32) !== 0 };
             FujuDomWeb.queueMeasure(el);
           }
-          el.__fujuScale = top.scale;
           const offset = FujuDomWeb.getBaselineOffset(cssFamily, weight, italic, fontSize, lang);
           const base = el.__fujuBaseline || (el.__fujuBaseline = {});
           base.family = cssFamily; base.weight = weight; base.italic = italic; base.size = fontSize; base.lang = lang; base.y = baselineY - top.oy;
@@ -1980,7 +2014,6 @@ addToLibrary({
         }
         case FujuDomWeb.OP_DRAW_IMAGE: {
           const bitmapId = dv.getInt32(p, true); p += 4;
-          const version = dv.getInt32(p, true); p += 4;
           const sx = dv.getFloat32(p, true); p += 4;
           const sy = dv.getFloat32(p, true); p += 4;
           const sw = dv.getFloat32(p, true); p += 4;
@@ -2013,31 +2046,23 @@ addToLibrary({
           FujuDomWeb.setStyle(el, 'imageRendering', nearest ? 'pixelated' : 'auto');
           FujuDomWeb.setStyle(el, 'opacity', tA >= 255 ? '1' : (tA / 255).toFixed(4));
 
-          // The source canvas is part of the key: a bitmap id given out again is a new canvas.
-          const srcCanvas = w.bitmaps && w.bitmaps.get(bitmapId);
-          const imgKey = version + '|' + sx + '|' + sy + '|' + sw + '|' + sh + '|' + cw + '|' + ch + '|' + tR + '|' + tG + '|' + tB + '|' + (nearest ? 1 : 0);
-          if (el.__fujuImgKey !== imgKey || el.__fujuSource !== srcCanvas) {
+          // The source canvas is part of the key: a bitmap id given out again is a new canvas. The canvas counts its
+          // uploads, and an upload redraws the elements that show it.
+          // The sink sends a bitmap's pixels before the frame that first draws it; a canvas made here is filled by them.
+          if (!w.bitmaps) w.bitmaps = new Map();
+          let srcCanvas = w.bitmaps.get(bitmapId);
+          if (!srcCanvas) {
+            srcCanvas = document.createElement('canvas');
+            w.bitmaps.set(bitmapId, srcCanvas);
+          }
+          el.__fujuImage = { sx, sy, sw, sh, cw, ch, tR, tG, tB, nearest };
+          const imgKey = sx + '|' + sy + '|' + sw + '|' + sh + '|' + cw + '|' + ch + '|' + tR + '|' + tG + '|' + tB + '|' + (nearest ? 1 : 0);
+          if (el.__fujuImgKey !== imgKey || el.__fujuSource !== srcCanvas || el.__fujuDrawn !== srcCanvas.__fujuUploads) {
+            if (el.__fujuSource && el.__fujuSource !== srcCanvas && el.__fujuSource.__fujuUsers) el.__fujuSource.__fujuUsers.delete(el);
             el.__fujuImgKey = imgKey;
             el.__fujuSource = srcCanvas;
-            if (el.width !== cw) el.width = cw;
-            if (el.height !== ch) el.height = ch;
-            const ctx = el.getContext('2d');
-            if (ctx) {
-              ctx.globalCompositeOperation = 'source-over';
-              ctx.clearRect(0, 0, cw, ch);
-            }
-            if (srcCanvas && ctx) {
-              ctx.imageSmoothingEnabled = !nearest;
-              ctx.drawImage(srcCanvas, sx, sy, sw, sh, 0, 0, cw, ch);
-              if (tR !== 255 || tG !== 255 || tB !== 255) {
-                ctx.globalCompositeOperation = 'multiply';
-                ctx.fillStyle = 'rgb(' + tR + ',' + tG + ',' + tB + ')';
-                ctx.fillRect(0, 0, cw, ch);
-                ctx.globalCompositeOperation = 'destination-in';
-                ctx.drawImage(srcCanvas, sx, sy, sw, sh, 0, 0, cw, ch);
-                ctx.globalCompositeOperation = 'source-over';
-              }
-            }
+            (srcCanvas.__fujuUsers || (srcCanvas.__fujuUsers = new Set())).add(el);
+            FujuDomWeb.drawImageElement(el);
           }
           break;
         }
@@ -2085,6 +2110,39 @@ addToLibrary({
 
       if (stack.length !== 1) throw new Error('Frame ended inside ' + (stack.length - 1) + ' pushes');
       FujuDomWeb.pruneChildren(w, w.surface, stack[0].cursor);
+      // What the last frame held, for the verification scripts: its size, and how many nodes were begun, kept and
+      // retained, and how many ops drew or bracketed content.
+      w.surface.__fujuFrameStats = stats;
+      if (FujuDomWeb.frameLog) FujuDomWeb.frameLog.push(Object.assign({ surface: w.id }, stats));
+    },
+
+    // The element of a node the page holds, where a kept node's child already is.
+    drawImageElement(el) {
+      const srcCanvas = el.__fujuSource;
+      const m = el.__fujuImage;
+      el.__fujuDrawn = srcCanvas.__fujuUploads;
+      if (el.width !== m.cw) el.width = m.cw;
+      if (el.height !== m.ch) el.height = m.ch;
+      const ctx = el.getContext('2d');
+      if (!ctx) return;
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.clearRect(0, 0, m.cw, m.ch);
+      ctx.imageSmoothingEnabled = !m.nearest;
+      ctx.drawImage(srcCanvas, m.sx, m.sy, m.sw, m.sh, 0, 0, m.cw, m.ch);
+      if (m.tR !== 255 || m.tG !== 255 || m.tB !== 255) {
+        ctx.globalCompositeOperation = 'multiply';
+        ctx.fillStyle = 'rgb(' + m.tR + ',' + m.tG + ',' + m.tB + ')';
+        ctx.fillRect(0, 0, m.cw, m.ch);
+        ctx.globalCompositeOperation = 'destination-in';
+        ctx.drawImage(srcCanvas, m.sx, m.sy, m.sw, m.sh, 0, 0, m.cw, m.ch);
+        ctx.globalCompositeOperation = 'source-over';
+      }
+    },
+
+    knownNode(w, id) {
+      const el = w.nodes.get(id);
+      if (!el || !el.__fujuPainted) throw new Error('Node ' + id + ' inside a kept node is unknown');
+      return el;
     },
   },
 
@@ -2141,6 +2199,11 @@ addToLibrary({
     let flags = 0;
     if (globalThis.isSecureContext) flags |= 1;
     if (FujuDomWeb.isApple()) flags |= 2;
+    // A page under test can ask the sinks to check what they keep, or to send everything, and to log each frame.
+    const debug = globalThis.FujuDomWebDebug;
+    if (debug && debug.contentHint === 'verify') flags |= 4;
+    if (debug && debug.contentHint === 'ignore') flags |= 8;
+    if (debug && debug.frameLog) FujuDomWeb.frameLog = debug.frameLog;
     return flags;
   },
 
@@ -2355,6 +2418,15 @@ addToLibrary({
       }
     }
     ctx.putImageData(new ImageData(out, width, height), 0, 0);
+    canvas.__fujuUploads = (canvas.__fujuUploads || 0) + 1;
+    // New pixels for a bitmap already shown: every element showing it is drawn again, whether or not a node draws it
+    // in the frame that follows.
+    if (canvas.__fujuUsers) {
+      for (const el of canvas.__fujuUsers) {
+        if (!el.isConnected || el.__fujuSource !== canvas) canvas.__fujuUsers.delete(el);
+        else if (el.__fujuDrawn !== canvas.__fujuUploads) FujuDomWeb.drawImageElement(el);
+      }
+    }
   }),
 
   fuju_domweb_textfield_create__deps: ['$FujuDomWeb'],
