@@ -1056,12 +1056,12 @@ addToLibrary({
       // A composition is reported as it starts, as each change of the composed text, and as it ends; the core keeps
       // it out of the bound value and the undo history until then.
       on('compositionstart', () => {
-        if (f.disposed || f.composing) return;
+        if (f.disposed || f.composing || f.cancelling) return;
         FujuDomWeb.reportFieldDiff(f);
         f.composing = true;
         FujuDomWeb.deliver(() => FujuDomWeb.call(FujuDomWeb.TEXT_FIELD, f.id, 3, 1, 0, 0));
       });
-      on('input', () => FujuDomWeb.reportFieldDiff(f));
+      on('input', () => { if (!f.cancelling) FujuDomWeb.reportFieldDiff(f); });
       on('compositionend', () => FujuDomWeb.endFieldComposition(f));
       on('select', () => FujuDomWeb.reportFieldSelection(f));
       on('mouseup', () => FujuDomWeb.reportFieldSelection(f));
@@ -1144,14 +1144,19 @@ addToLibrary({
 
     // Moves the focus off a field that stops taking it (Fuju focused something else, or the field is going away or was
     // disabled) straight to its window's hidden input, so that the window never reports a loss of focus in between.
+    // The core ends a composition it takes the focus from (and commits what was composed): the browser's, which the
+    // blur ends, is neither reported nor echoed back.
     handFocusToWindow(f) {
       if (!f.el || document.activeElement !== f.el) return;
       const owner = FujuDomWeb.windows.get(f.rootWindowId);
+      f.composing = false;
       f.suppressFocus = true;
+      f.cancelling = true;
       try {
         if (owner && !owner.closed && document.hasFocus()) FujuDomWeb.focusInput(owner);
         if (document.activeElement === f.el) f.el.blur();
       } finally {
+        f.cancelling = false;
         f.suppressFocus = false;
       }
     },
@@ -2582,17 +2587,27 @@ addToLibrary({
     const f = FujuDomWeb.fields.get(id);
     if (!f || f.disposed || !f.el) return;
     const text = FujuDomWeb.text(textPtr, length);
+    // Text set by the core ends a composition, and the core needs no report of it: the browser's is ended by taking
+    // the focus away and giving it back, and what the browser commits as it ends is replaced by the text, not reported.
+    const refocus = f.composing && document.activeElement === f.el;
+    if (f.composing) FujuDomWeb.handFocusToWindow(f);
+    f.composing = false;
     f.value = text;
     if (f.el.value !== text) {
       f.suppressSelection = true;
       f.el.value = text;
       f.suppressSelection = false;
     }
-    // Text set by the core ends a composition: setting the value cancels the browser's, and the core is told it ended
-    // (after this call returns), with nothing left to commit.
-    if (f.composing) {
-      f.composing = false;
-      FujuDomWeb.deliver(() => FujuDomWeb.call(FujuDomWeb.TEXT_FIELD, f.id, 3, 0, 0, 0));
+    if (refocus) {
+      f.suppressFocus = true;
+      f.suppressSelection = true;
+      try {
+        f.el.focus({ preventScroll: true });
+        FujuDomWeb.setFieldSelectionDom(f.el, f.selStart, f.selEnd);
+      } finally {
+        f.suppressSelection = false;
+        f.suppressFocus = false;
+      }
     }
   }),
 

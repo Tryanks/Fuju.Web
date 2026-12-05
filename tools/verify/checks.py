@@ -288,6 +288,9 @@ def verify_focused_field_removal(app, other_tab_testid):
 PRIMARY = 'input[data-fuju-field][data-testid="tf-primary"]'
 SECOND = 'input[data-fuju-field][data-testid="tf-second"]'
 MIRROR = "() => document.querySelector('[data-fuju-testid=\"tf-mirror\"]').textContent"
+# The disabled second field has lost the page's focus to something else in the window (where the core moved its focus).
+SECOND_LOST_FOCUS = ("() => { const a = document.activeElement; return !!a && !!a.closest('.fuju-main-window') && "
+                     "a !== document.querySelector('input[data-fuju-field][data-testid=\"tf-second\"]'); }")
 WINDOW_HAS_FOCUS = "() => { const a = document.activeElement; return !!a && !!a.closest('.fuju-main-window') && !a.hasAttribute('data-fuju-field'); }"
 FOCUS_REPORTS = "() => document.querySelector('.fuju-main-window').__fujuFocusReports || 0"
 
@@ -403,7 +406,61 @@ def verify_composition(app):
     page.keyboard.press("End")
     page.keyboard.type("z")
     wait_mirror(page, PRIMARY, after_blur + "z", f"Mirror=[{after_blur}z]")
-    print(f"COMPOSITION_PASS source={'CDP IME' if app.is_chromium else 'page events'} after-blur={after_blur!r}")
+
+    # Text the application sets during a composition ends it: the composed text is gone, the end is not reported (the
+    # core ended it), nothing composed comes back later (not even with a compositionend the browser might still send),
+    # and the field takes keys at once.
+    compose(app, ["に", "にほ"], None)
+    page.wait_for_function(f"() => document.querySelector({PRIMARY!r}).value.endsWith('にほ')", timeout=5000)
+    page.evaluate("""() => {
+        const api = FujuDomWebDebug.api;
+        const call = window.__realFieldCall = api.call;
+        window.__endReports = 0;
+        api.call = function (fn, ...args) {
+            if (fn === api.TEXT_FIELD && args[1] === 3 && args[2] === 0) window.__endReports++;
+            return call.call(this, fn, ...args);
+        };
+        document.querySelector('.fuju-a11y [data-testid="tf-set-btn"]').click();
+    }""")
+    wait_mirror(page, PRIMARY, "Programmatic 42", "Mirror=[Programmatic 42]")
+    assert page.evaluate(f"() => document.activeElement === document.querySelector({PRIMARY!r})"), "Setting the text took the focus"
+    page.evaluate(f"""() => {{
+        const el = document.querySelector({PRIMARY!r});
+        el.__testComposition = null;
+        el.dispatchEvent(new CompositionEvent('compositionend', {{ bubbles: true, data: 'にほ' }}));
+    }}""")
+    page.wait_for_timeout(300)
+    end_reports = page.evaluate("() => { FujuDomWebDebug.api.call = window.__realFieldCall; return window.__endReports; }")
+    assert end_reports == 0, f"The end of a composition the core ended by setting the text was reported {end_reports} times"
+    assert field_value(page, PRIMARY) == "Programmatic 42" and "Mirror=[Programmatic 42];" in mirror(page), \
+        f"The composition came back after the text was set: {field_value(page, PRIMARY)!r} {mirror(page)}"
+    page.keyboard.press("End")
+    page.keyboard.type("x")
+    wait_mirror(page, PRIMARY, "Programmatic 42x", "Mirror=[Programmatic 42x]")
+
+    # A field disabled while it composes: the core takes the focus and ends the composition; the field and the bound
+    # value agree, and stay so.
+    focus_field(page, SECOND)
+    page.keyboard.press("End")
+    second_before = field_value(page, SECOND)
+    compose(app, ["か", "かな"], None)
+    page.wait_for_function(f"() => document.querySelector({SECOND!r}).value.endsWith('かな')", timeout=5000)
+    page.evaluate("() => document.querySelector('.fuju-a11y [data-testid=\"tf-toggle-second\"]').click()")
+    page.wait_for_function(f"() => document.querySelector({SECOND!r}).disabled", timeout=5000)
+    page.wait_for_function(SECOND_LOST_FOCUS, timeout=5000)
+    page.evaluate(f"() => {{ document.querySelector({SECOND!r}).__testComposition = null; }}")
+    page.wait_for_timeout(300)
+    second_after = field_value(page, SECOND)
+    assert f"Second=[{second_after}]" in mirror(page), f"The disabled field and its value differ: {second_after!r} {mirror(page)}"
+    page.evaluate("() => document.querySelector('.fuju-a11y [data-testid=\"tf-toggle-second\"]').click()")
+    page.wait_for_function(f"() => !document.querySelector({SECOND!r}).disabled", timeout=5000)
+    focus_field(page, SECOND)
+    page.keyboard.press("End")
+    page.keyboard.type("y")
+    wait_mirror(page, SECOND, second_after + "y", f"Second=[{second_after}y]")
+    disabled_outcome = "committed" if second_after == second_before + "かな" else "dropped" if second_after == second_before else repr(second_after)
+
+    print(f"COMPOSITION_PASS disabled-while-composing={disabled_outcome} source={'CDP IME' if app.is_chromium else 'page events'} after-blur={after_blur!r}")
 
 
 def read_selection(page):
@@ -445,15 +502,16 @@ def verify_purpose_selection(app):
 
 
 def verify_disabled_focused_field(app):
-    """A focused field that is disabled (through the accessibility mirror's button, which moves no DOM focus) hands the
-    focus to the window, which reports no loss of focus; enabled again, it takes the focus on a click."""
+    """A focused field that is disabled (through the accessibility mirror's button, which moves no DOM focus) gives up
+    the page's focus to what the core focuses next in the window, which reports no loss of focus; enabled again, it
+    takes the focus on a click."""
     page = app.page
     focus_field(page, SECOND)
     text = field_value(page, SECOND)
     reports_before = page.evaluate(FOCUS_REPORTS)
     page.evaluate("() => document.querySelector('.fuju-a11y [data-testid=\"tf-toggle-second\"]').click()")
     page.wait_for_function(f"() => document.querySelector({SECOND!r}).disabled", timeout=5000)
-    page.wait_for_function(WINDOW_HAS_FOCUS, timeout=5000)
+    page.wait_for_function(SECOND_LOST_FOCUS, timeout=5000)
     assert page.evaluate(FOCUS_REPORTS) == reports_before, "The window reported a focus change when its focused field was disabled"
     page.keyboard.type("x")
     page.wait_for_timeout(100)
