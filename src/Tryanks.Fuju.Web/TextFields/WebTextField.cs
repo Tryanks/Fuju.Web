@@ -16,8 +16,6 @@ internal sealed unsafe class WebTextField : IPlatformNativeTextField
 {
     private readonly WebPlatform _platform;
     private readonly INativeTextFieldClient _client;
-    private string _lastA11yKey = "";
-    private bool _hasA11y;
     private bool _disposed;
 
     public WebTextField(WebPlatform platform, int id, int surfaceId, int rootWindowId, INativeTextFieldClient client)
@@ -35,6 +33,15 @@ internal sealed unsafe class WebTextField : IPlatformNativeTextField
     public int SurfaceId { get; }
 
     public int RootWindowId { get; }
+
+    /// <summary>The field's element: <c>textarea</c> for a multiline field, <c>input</c> otherwise.</summary>
+    internal string InputTag { get; private set; } = "input";
+
+    /// <summary>
+    /// The type the page gives an <c>input</c> for the field's purpose: only types that keep the selection API, so an
+    /// email or number field is a text field (the page's <c>applyFieldPurpose</c>).
+    /// </summary>
+    internal string InputType { get; private set; } = "text";
 
     public void Update(in NativeTextFieldState state)
     {
@@ -57,6 +64,16 @@ internal sealed unsafe class WebTextField : IPlatformNativeTextField
             synItalic = desc.SyntheticItalic;
             language = desc.Language;
         }
+
+        InputTag = state.IsMultiline ? "textarea" : "input";
+        InputType = state.Purpose switch
+        {
+            TextInputPurpose.Password => "password",
+            TextInputPurpose.Phone => "tel",
+            TextInputPurpose.Url => "url",
+            TextInputPurpose.Search => "search",
+            _ => "text",
+        };
 
         int flags =
             (state.IsMultiline ? 1 : 0) |
@@ -121,56 +138,6 @@ internal sealed unsafe class WebTextField : IPlatformNativeTextField
         if (_disposed || _platform.IsDisconnected)
             return;
         Browser.fuju_domweb_textfield_set_focused(Id, focused ? 1 : 0);
-    }
-
-    internal void SetAccessibility(
-        string? testId,
-        string? name,
-        string? description,
-        string? placeholder,
-        bool isRequired,
-        bool isInvalid,
-        string? roleDescription)
-    {
-        if (_disposed || _platform.IsDisconnected)
-            return;
-
-        int flags = (isRequired ? 1 : 0) | (isInvalid ? 2 : 0);
-        string key = string.Concat(
-            testId ?? "", "\0",
-            name ?? "", "\0",
-            description ?? "", "\0",
-            placeholder ?? "", "\0",
-            roleDescription ?? "", "\0",
-            isRequired ? "1" : "0",
-            isInvalid ? "1" : "0");
-        if (_hasA11y && string.Equals(key, _lastA11yKey, StringComparison.Ordinal))
-            return;
-
-        _hasA11y = true;
-        _lastA11yKey = key;
-
-        fixed (char* testIdPtr = testId)
-        fixed (char* namePtr = name)
-        fixed (char* descPtr = description)
-        fixed (char* placeholderPtr = placeholder)
-        fixed (char* roleDescPtr = roleDescription)
-        {
-            Browser.fuju_domweb_textfield_set_a11y(
-                Id,
-                testIdPtr, testId?.Length ?? 0,
-                namePtr, name?.Length ?? 0,
-                descPtr, description?.Length ?? 0,
-                placeholderPtr, placeholder?.Length ?? 0,
-                flags,
-                roleDescPtr, roleDescription?.Length ?? 0);
-        }
-    }
-
-    internal void ClearAccessibility()
-    {
-        if (_hasA11y)
-            SetAccessibility(null, null, null, null, false, false, null);
     }
 
     internal void DeliverTextReplaced(int start, int length, ReadOnlySpan<char> text)

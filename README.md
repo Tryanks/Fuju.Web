@@ -63,14 +63,55 @@ The application's settings are stored in the page's `localStorage` under its id:
   when no node painted it again (`Bitmap.Update` alone).
 - **Native text input.** `TextField`, `PasswordBox` and `TextArea` are browser `<input>` and `<textarea>` elements,
   with the browser's IME, selection, clipboard, password reveal and accessibility; a multiline field
-  scrolls itself. Focus moves between them and the window's hidden input without the window losing it, and the
-  page's loss of focus reaches Fuju before the field's. A composition is reported to Fuju as it starts and ends, so
+  scrolls itself. Focus moves between them and the rest of the window without the window losing it, and the page's
+  loss of focus reaches Fuju before the field's: when the page has the focus back, Fuju focuses the field again. A composition is reported to Fuju as it starts and ends, so
   composed text reaches the bound value as one edit and one undo step when it is committed; a composition Fuju ends
   (by setting the text or taking the focus) is ended in the browser without being reported back.
 - **Host conventions.** Fuju's `LayoutPass` stays the only layout; pointer and wheel input go through Fuju's dispatch;
-  controls that are not native fields are exposed through a hidden accessibility mirror; `#fuju`,
+  controls that are not native fields are exposed through an accessibility mirror (see below); `#fuju`,
   `data-fuju-window-id`, `data-fuju-popup-id`, `fuju:first-frame` and `fuju:error` are the DOM conventions
   `Fuju.WebView` and host templates expect.
+
+## Accessibility
+
+What assistive technology reads is a mirror of Fuju's accessibility tree: one transparent element per exposed node,
+positioned over what Fuju draws, kept in a container (`.fuju-a11y`) after the painted elements, which are all
+`aria-hidden` (they are drawing, and their text is drawn text: exposing both would read everything twice, and a painted
+element cannot carry a role without breaking the ownership ARIA requires, a list box's options inside a scroll view's
+elements for instance). So each node is exposed once:
+
+- **Roles and states.** Each element is the HTML element of its role where there is one (`<button>`, `<input
+  type="checkbox">`, `<input type="range">`, `<h1>`…`<h6>`), otherwise an element with the ARIA role. Only the states
+  WAI-ARIA 1.2 gives the role are written (a toggle button is `aria-pressed`, a check box is checked natively, a switch
+  is `aria-checked` and says its state once), and what ARIA in HTML forbids is left out. Items that are selected are a
+  list box's options, items that expand a tree's items; a list that selects several is `aria-multiselectable`; a
+  grid's rows and cells carry `aria-rowindex` and `aria-colindex` among all the rows of its source (only the rows shown
+  are elements), its header cells are column headers; a menu's headers name its groups; a control that opens a popup
+  names it with `aria-controls` while it is open. A popup's content follows the control that opened it. Names come
+  from the content where the role is named by its content, otherwise from `aria-label`; a description that repeats the
+  name is not written.
+- **Text fields are the native fields.** A `TextField`, `PasswordBox`, `TextArea` or number box is its own `<input>` or
+  `<textarea>`: named, described and given its role (a number box's is a spin button) on that element, never
+  `aria-hidden`, and owned (`aria-owns`) by an empty element at its place in the mirror, so it is read where it is.
+  No mirror element repeats it.
+- **Focus.** The focus assistive technology sees is Fuju's: a focused field has the page's focus itself, any other
+  focused element's mirror element has it (`tabindex="-1"`, so the page's Tab order stays Fuju's). Keys reach Fuju from
+  wherever the focus is in the window; on a mirror element other than a field, the browser's own action for Enter,
+  Space, the arrows, Home, End, Page Up and Page Down is prevented, Fuju's applies. A screen reader's activation of
+  a mirror element (a click, a change of a range's value) goes to Fuju as the node's action.
+- **Updates in place.** The mirror is reconciled by node id each frame: typing, a composition or a change of state
+  keeps every element (and the focus) where it is.
+- **Announcements** (`AppWindow.Announce`) go through a live region the page keeps, polite or assertive.
+
+Known limits:
+
+- The checks read Chromium's own accessibility tree (through the DevTools Protocol); in Firefox and WebKit they read
+  the mirror's DOM, which the browsers then map themselves. No screen reader is driven by the checks.
+- A field is read in its place through `aria-owns`, which browsers map unevenly: where a browser does not, the field is
+  still read once, at its own place in the page (among the drawn elements, before the mirror).
+- Only the rows of a virtualized list or table that are shown are elements; `aria-rowindex` and `aria-rowcount` say
+  where they are among all of them.
+- A number box's name is its field's (`NumberBoxNode.Field`), as Fuju's semantics put it there.
 
 ## Measured text fidelity
 

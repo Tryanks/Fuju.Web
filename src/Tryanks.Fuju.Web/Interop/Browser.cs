@@ -91,21 +91,6 @@ internal static unsafe class Browser
     public static extern void fuju_domweb_textfield_set_focused(int id, int focused);
 
     [DllImport(Libraries.Browser)]
-    public static extern void fuju_domweb_textfield_set_a11y(
-        int id,
-        char* testId,
-        int testIdLength,
-        char* name,
-        int nameLength,
-        char* description,
-        int descriptionLength,
-        char* placeholder,
-        int placeholderLength,
-        int flags,
-        char* roleDescription,
-        int roleDescriptionLength);
-
-    [DllImport(Libraries.Browser)]
     public static extern void fuju_domweb_textfield_destroy(int id);
 
     [DllImport(Libraries.Browser)]

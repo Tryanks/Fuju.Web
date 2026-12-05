@@ -59,6 +59,7 @@ python3 tools/verify/verify_all.py artifacts/publish/Showcase/release/wwwroot --
 python3 tools/verify/verify_text.py artifacts/publish/Showcase/release/wwwroot --browser firefox
 python3 tools/verify/verify_textfields.py artifacts/publish/Showcase/release/wwwroot --browser webkit
 python3 tools/verify/verify_frames.py artifacts/publish/Showcase/release/wwwroot --browser chromium
+python3 tools/verify/verify_accessibility.py artifacts/publish/Showcase/release/wwwroot --browser chromium
 python3 tools/verify/verify_all.py artifacts/publish/Showcase/release/wwwroot --browser chromium --content-hint verify
 ```
 

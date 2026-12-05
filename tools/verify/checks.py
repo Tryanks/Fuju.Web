@@ -245,12 +245,12 @@ def verify_text_fields_tab(app):
     page.mouse.wheel(0, 120)
     page.wait_for_function(f"() => document.querySelector({multi_sel!r}).scrollTop > 0", timeout=5000)
 
-    # Tab out of the last field goes to a button: the focus moves to the window's hidden input without the window
-    # reporting a loss of focus, and the button has Fuju's focus (Space presses it).
+    # Tab out of the last field goes to a button: the focus moves to the button's element in the accessibility mirror
+    # without the window reporting a loss of focus, and the button has Fuju's focus (Space presses it).
     reports_before = page.evaluate(reports)
     page.keyboard.press("Tab")
     page.wait_for_function(
-        "() => { const a = document.activeElement; return a && a.closest('.fuju-main-window') && !a.hasAttribute('data-fuju-field'); }",
+        "() => { const a = document.activeElement; return a && a.closest('.fuju-a11y') && a.tagName === 'BUTTON' && a.hasAttribute('data-fuju-focused'); }",
         timeout=5000,
     )
     page.keyboard.press("Space")
@@ -258,7 +258,7 @@ def verify_text_fields_tab(app):
     reports_after = page.evaluate(reports)
     assert reports_after == reports_before, f"The window reported {reports_after - reports_before} focus changes on Tab out of a field"
 
-    # One accessible text box per field, and no unnamed one (such as the window's hidden input).
+    # One accessible text box per field (the field itself, which no mirror element repeats), and no unnamed one.
     ax_counts = {name: count_textboxes(app, name) for name in ("Primary Input", "Second Input", "Password", "Multiline")}
     print("FIELD_AX_COUNTS:", ax_counts, "source:", "CDP" if app.is_chromium else "Playwright roles")
     assert all(c == 1 for c in ax_counts.values()), f"Duplicate or missing accessible text boxes: {ax_counts}"
@@ -268,7 +268,7 @@ def verify_text_fields_tab(app):
 
 def verify_focused_field_removal(app, other_tab_testid):
     """A field removed while it has focus (here by switching tabs through the accessibility mirror, which moves no
-    DOM focus) hands the focus to the window's hidden input, and the window reports no loss of focus."""
+    DOM focus) hands the page's focus to the window's element in the mirror, and the window reports no loss of focus."""
     page = app.page
     primary_sel = 'input[data-fuju-field][data-testid="tf-primary"]'
     click_center(page, primary_sel)
@@ -501,8 +501,8 @@ def verify_purpose_selection(app):
 
 def verify_disabled_focused_field(app):
     """A focused field that is disabled (through the accessibility mirror's button, which moves no DOM focus) gives the
-    focus back to what had it before, here the Read Selection button, so the window's hidden input has the page's
-    focus, and the window reports no loss of focus; enabled again, the field takes the focus on a click. Runs after
+    focus back to what had it before, here the Read Selection button, whose element in the accessibility mirror has
+    the page's focus, and the window reports no loss of focus; enabled again, the field takes the focus on a click. Runs after
     verify_purpose_selection, which clicks that button last."""
     page = app.page
     focus_field(page, SECOND)
@@ -523,10 +523,55 @@ def verify_disabled_focused_field(app):
     wait_mirror(page, SECOND, text + "y", f"Second=[{text}y]")
 
 
+def verify_field_focused_as_it_is_disabled(app):
+    """A field the page focuses after Fuju disabled it but before the frame that disables its element (the user clicks
+    or tabs into it in between): Fuju refuses it the focus (and the primary field, which the user left, loses it), and
+    that frame moves the page's focus off the field to the window's element, Fuju's focused one, without the window
+    reporting a loss of focus; the disabled field takes no key. The page's frames are held so the focus comes in between."""
+    page = app.page
+    focus_field(page, PRIMARY)
+    page.wait_for_timeout(300)  # no frame pending
+    reports_before = page.evaluate(FOCUS_REPORTS)
+    text = field_value(page, SECOND)
+    held = page.evaluate(f"""() => {{
+        const api = FujuDomWebDebug.api;
+        const held = [];
+        const runFrame = api.runFrame;
+        api.runFrame = (w, time) => {{ held.push([w, time]); }};
+        return new Promise((resolve) => {{
+            document.querySelector('.fuju-a11y [data-testid="tf-toggle-second"]').click();
+            // The frame the change asked for comes at the next animation frame, and is held.
+            requestAnimationFrame(() => setTimeout(() => {{
+                const second = document.querySelector({SECOND!r});
+                second.focus();
+                const state = [second.disabled, document.activeElement === second, held.length];
+                api.runFrame = runFrame;
+                for (const [w, time] of held.splice(0)) runFrame.call(api, w, time);
+                resolve(state);
+            }}, 0));
+        }});
+    }}""")
+    assert held[:2] == [False, True] and held[2] >= 1, f"The field was not focused between the change and its frame: {held}"
+    page.wait_for_function(f"() => document.querySelector({SECOND!r}).disabled", timeout=5000)
+    page.wait_for_timeout(300)
+    where = page.evaluate("""() => { const a = document.activeElement, f = document.querySelector('[data-fuju-focused]');
+        return [a.outerHTML.slice(0, 120), f ? f.outerHTML.slice(0, 120) : null, a === f]; }""")
+    assert page.evaluate(WINDOW_HAS_FOCUS) and where[2], f"The page's focus did not leave the disabled field for Fuju's focused element: {where}"
+    assert page.evaluate(FOCUS_REPORTS) == reports_before, "The window reported a focus change when the field was disabled"
+    page.keyboard.type("x")
+    page.wait_for_timeout(100)
+    assert field_value(page, SECOND) == text, "A disabled field took a key"
+    page.evaluate("() => document.querySelector('.fuju-a11y [data-testid=\"tf-toggle-second\"]').click()")
+    page.wait_for_function(f"() => !document.querySelector({SECOND!r}).disabled", timeout=5000)
+    print("FIELD_FOCUSED_AS_DISABLED: the focus went to", where[0][:60])
+
+
 def verify_window_blur_order(app):
-    """When the page loses focus while a field has it, the window's loss of focus reaches Fuju before the field's, and
-    the field takes keys again when the page gets the focus back. Needs ``exposeApi``; the page's focus is simulated
-    (document.hasFocus and the window's blur and focus events), since a headless browser always has it."""
+    """When the page loses focus while a field has it, the window's loss of focus reaches Fuju before the field's, so
+    the field's loss is not taken for the user's (Fuju's focus stays on the field); when the page gets the focus back,
+    Fuju focuses the field again itself (the page moves no focus here) and the field takes keys. Needs ``exposeApi``;
+    the page's focus is simulated (document.hasFocus and the window's blur and focus events), since a headless browser
+    always has it."""
     page = app.page
     focus_field(page, PRIMARY)
     page.evaluate("""() => {
@@ -544,19 +589,28 @@ def verify_window_blur_order(app):
         window.dispatchEvent(new Event('blur'));
     }""")
     page.wait_for_function("() => window.__focusLog.length >= 2", timeout=5000)
-    log = page.evaluate("() => { FujuDomWebDebug.api.call = window.__realCall; return window.__focusLog; }")
-    # The browser gives the focus back to the field when the page has it again.
-    page.evaluate(f"""() => {{
+    page.wait_for_timeout(200)
+    # Fuju's focus is still the field's: the mirror marks it as the focused element.
+    marked = page.evaluate(f"() => document.querySelector({PRIMARY!r}).hasAttribute('data-fuju-focused')")
+    assert marked, "The field's loss of focus as the page lost it was taken for the user's: Fuju's focus left the field"
+    # The page gets the focus back; nothing focuses the field but Fuju.
+    page.evaluate("""() => {
         document.hasFocus = window.__realHasFocus;
-        document.querySelector({PRIMARY!r}).focus();
         window.dispatchEvent(new Event('focus'));
-    }}""")
+    }""")
+    try:
+        page.wait_for_function(f"() => document.activeElement === document.querySelector({PRIMARY!r})", timeout=5000)
+    except Exception:
+        where = page.evaluate("() => document.activeElement && document.activeElement.outerHTML.slice(0, 120)")
+        raise AssertionError(f"The field did not get the focus back when the page did; the focus is on {where}") from None
+    log = page.evaluate("() => { FujuDomWebDebug.api.call = window.__realCall; return window.__focusLog; }")
     text = field_value(page, PRIMARY)
     page.keyboard.press("End")
     page.keyboard.type("q")
     wait_mirror(page, PRIMARY, text + "q", f"Mirror=[{text}q]")
     print("WINDOW_BLUR_ORDER:", log)
     assert log[:2] == ["window:0", "field:0"], f"The window's loss of focus did not come first: {log}"
+    assert "window:1" in log[2:], f"The window's focus was not reported back: {log}"
 
 
 def verify_scrolled_text_area_keys(app):

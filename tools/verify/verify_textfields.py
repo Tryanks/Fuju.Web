@@ -5,8 +5,8 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from checks import (click_center, verify_composition, verify_disabled_focused_field, verify_focused_field_removal,
-                    verify_purpose_selection, verify_scrolled_text_area_keys, verify_settings, verify_text_fields_tab,
+from checks import (click_center, verify_composition, verify_disabled_focused_field, verify_field_focused_as_it_is_disabled,
+                    verify_focused_field_removal, verify_purpose_selection, verify_scrolled_text_area_keys, verify_settings, verify_text_fields_tab,
                     verify_window_blur_order)
 from harness import argument_parser, open_app
 
@@ -21,6 +21,7 @@ def main():
         verify_composition(app)
         verify_purpose_selection(app)
         verify_disabled_focused_field(app)
+        verify_field_focused_as_it_is_disabled(app)
         verify_window_blur_order(app)
         verify_scrolled_text_area_keys(app)
         verify_settings(app, SETTINGS_PREFIX)

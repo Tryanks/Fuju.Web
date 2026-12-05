@@ -30,16 +30,29 @@ uv run --with playwright python3 tools/verify/verify_all.py artifacts/publish/Sh
   agreeing, text the application sets during one ends it without the end being reported, and a field disabled during
   one agrees with its value. Also: an email and a number field (their purpose set through the page's debug hook)
   report a keyboard selection to Fuju; a focused field that is disabled gives up the focus without the window losing
-  it; the page's loss of focus reaches Fuju before the field's; the keys that move the caret in a text area inside a
+  it, and so does one the page focuses after Fuju disabled it but before the frame that disables its element (the
+  page's frames held in between); the page's loss of focus reaches Fuju before the field's, which Fuju does not take
+  for the user's, and when the page has the focus back Fuju focuses the field again and it takes keys; the keys that move the caret in a text area inside a
   scrolled view reach the text area and leave the view where it is; and a setting is stored under the application's
   id and read back after a reload.
+- `verify_accessibility.py <wwwroot> [--keep-going]`: the Accessibility tab read back from the browser's accessibility
+  tree (Chromium's through the DevTools Protocol `Accessibility.getFullAXTree`) and from the mirror's DOM (in every
+  browser): a toggle button is pressed, a check box checked, a selectable list a list box of options with one
+  selected and a multiple-selection one `aria-multiselectable`; an announcement reaches a live region; a menu's
+  headers name its groups, with nothing but generic elements between; a calendar is a grid with row and column indexes
+  and its days as column headers; an open date picker names its popup with `aria-controls`, which resolves in the
+  mirror and goes when it closes; no node is exposed twice (no painted element outside `aria-hidden`, no mirror element
+  repeating a native field, each field owned by its place) and no text field is unlabelled; on every Tab the page's
+  focus is on Fuju's focused element (a mirror element or the native field), never inside `aria-hidden`, and in
+  Chromium it is the accessibility tree's focused node; typing and an IME composition keep the field focused and every
+  mirror element in place, and the composition commits. `--keep-going` runs every check and lists each failure.
 - `verify_frames.py <wwwroot>`: while the Graphics tab's busy ring turns (a change of paint only), with the sinks using
   the core's hint of what changed, verifying it, and ignoring it: no element outside the ring changes, frames keep
   nodes and are smaller with the hint than without, and bitmap pixels updated with no node painting them again reach
   the page. It prints each mode's median frame (bytes of operations, characters of strings, drawing operations, nodes
   begun, kept and retained), and the same for the frames of a scroll of the List tab.
 
-The accessibility counts use Chromium's own tree through the DevTools Protocol; in Firefox and WebKit they use
+The accessibility counts of `verify_textfields.py` use Chromium's own tree through the DevTools Protocol; in Firefox and WebKit they use
 Playwright's role computation, which the scripts print. The scripts set the page's `FujuDomWebDebug` before the
 application starts when they need it: `contentHint` (`verify` or `ignore`), `frameLog` (each frame's numbers) and
 `exposeApi` (the page's library as `FujuDomWebDebug.api`).

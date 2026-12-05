@@ -67,7 +67,7 @@ jobs:
         run: |
           site=artifacts/publish/Showcase/release/wwwroot
           for browser in chromium firefox webkit; do
-            for check in verify_all verify_text verify_textfields verify_frames; do
+            for check in verify_all verify_text verify_textfields verify_frames verify_accessibility; do
               echo "::group::$check in $browser"
               python tools/verify/$check.py "$site" --browser "$browser"
               echo "::endgroup::"
