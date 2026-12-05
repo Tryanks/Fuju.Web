@@ -32,6 +32,7 @@ public sealed class NativeWebPlatform : IPlatform, IPlatformUriLauncher, IPlatfo
     private readonly Dictionary<int, INativeWebSurface> _surfaces = [];
     private string? _settingsPrefix;
     private readonly Dictionary<int, TaskCompletionSource<(int Status, byte[]? Bytes)>> _pendingFetches = [];
+    private readonly Dictionary<int, TaskCompletionSource<int>> _pendingFonts = [];
     private readonly Dictionary<int, PendingImageDecode> _pendingImages = [];
     private readonly NativeWebImageDecoder _imageDecoder;
     private readonly Lock _postLock = new();
@@ -48,6 +49,7 @@ public sealed class NativeWebPlatform : IPlatform, IPlatformUriLauncher, IPlatfo
     private bool _disposed;
     private int _nextWindowId;
     private int _nextFetchId;
+    private int _nextFontId;
     private int _nextImageId;
     private Action? _appearanceChanged;
     private ExceptionDispatchInfo? _error;
@@ -220,6 +222,7 @@ public sealed class NativeWebPlatform : IPlatform, IPlatformUriLauncher, IPlatfo
         for (int i = 0; i < urls.Count; i++)
             tasks[i] = FetchBytesAsync(urls[i]);
         (int Status, byte[]? Bytes)[] results = await Task.WhenAll(tasks).ConfigureAwait(false);
+        List<Task<int>>? registerTasks = null;
         for (int i = 0; i < results.Length; i++)
         {
             (int fontStatus, byte[]? bytes) = results[i];
@@ -230,9 +233,54 @@ public sealed class NativeWebPlatform : IPlatform, IPlatformUriLauncher, IPlatfo
             }
 
             textSystem.AddFont(bytes);
-            if (textSystem is not NativeWebTextSystem)
+            if (textSystem is NativeWebTextSystem nativeText)
+            {
+                foreach (ref readonly FontFaceRegistration reg in nativeText.DrainPendingRegistrations())
+                {
+                    registerTasks ??= [];
+                    registerTasks.Add(RegisterFontAsync(reg));
+                }
+            }
+            else
+            {
                 global::Fuju.Imaging.SvgFontFamilies.AddFontData(bytes);
+            }
         }
+
+        if (registerTasks is { Count: > 0 })
+        {
+            await Task.WhenAll(registerTasks).ConfigureAwait(false);
+        }
+
+        if (textSystem is NativeWebTextSystem nwts)
+        {
+            nwts.SetRegistrationHandler(reg => _ = RegisterFontAsync(reg));
+        }
+    }
+
+    private unsafe Task<int> RegisterFontAsync(in FontFaceRegistration reg)
+    {
+        if (_disposed || _scratch == null)
+            return Task.FromResult(0);
+        int id = ++_nextFontId;
+        var tcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pendingFonts.Add(id, tcs);
+        fixed (char* familyPtr = reg.CssFamily)
+        fixed (byte* dataPtr = reg.Data)
+        {
+            Browser.fuju_nativeweb_font_register(
+                id,
+                familyPtr,
+                reg.CssFamily.Length,
+                dataPtr,
+                reg.Data.Length,
+                reg.IsVariable ? 1 : 0,
+                reg.MinWeight,
+                reg.MaxWeight,
+                reg.Weight,
+                reg.Italic ? 1 : 0);
+        }
+        return tcs.Task;
     }
 
     private static List<string> ParseFontManifest(byte[] json)
@@ -355,6 +403,9 @@ public sealed class NativeWebPlatform : IPlatform, IPlatformUriLauncher, IPlatfo
         foreach (TaskCompletionSource<(int Status, byte[]? Bytes)> pending in _pendingFetches.Values)
             pending.TrySetCanceled();
         _pendingFetches.Clear();
+        foreach (TaskCompletionSource<int> pending in _pendingFonts.Values)
+            pending.TrySetCanceled();
+        _pendingFonts.Clear();
         foreach (PendingImageDecode pending in _pendingImages.Values)
             pending.Cancel();
         _pendingImages.Clear();
@@ -776,8 +827,16 @@ public sealed class NativeWebPlatform : IPlatform, IPlatformUriLauncher, IPlatfo
     [UnmanagedCallersOnly]
     private static void OnFont(int request, int status)
     {
-        _ = request;
-        _ = status;
+        try
+        {
+            NativeWebPlatform? platform = s_current;
+            if (platform is not null && platform._pendingFonts.Remove(request, out TaskCompletionSource<int>? pending))
+                pending.TrySetResult(status);
+        }
+        catch (Exception e)
+        {
+            ReportCallbackError(e);
+        }
     }
 
     [UnmanagedCallersOnly]

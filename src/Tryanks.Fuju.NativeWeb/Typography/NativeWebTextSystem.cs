@@ -13,11 +13,15 @@ public sealed class NativeWebTextSystem : ITextSystem, IDisposable
 {
     private readonly HarfRustTextSystem _inner;
 
+    private Action<FontFaceRegistration>? _onFontAdded;
+
     /// <summary>Creates a browser text system backed by an in-memory <see cref="NativeWebFontCatalog"/>.</summary>
     public NativeWebTextSystem()
     {
         _inner = new HarfRustTextSystem(new NativeWebFontCatalog(), unavailableReason: null, new BrowserFallbackGlyphs());
     }
+
+    internal void SetRegistrationHandler(Action<FontFaceRegistration>? handler) => _onFontAdded = handler;
 
     /// <summary>Overrides the default interface font family if a matching font has been loaded.</summary>
     internal bool SetInterfaceFamily(string? family) => _inner.SetInterfaceFamily(family);
@@ -27,7 +31,23 @@ public sealed class NativeWebTextSystem : ITextSystem, IDisposable
     {
         _inner.AddFont(data);
         SvgFontFamilies.AddFontData(data);
+        if (_onFontAdded is { } handler)
+        {
+            foreach (ref readonly FontFaceRegistration reg in _inner.DrainPendingRegistrations())
+                handler(reg);
+        }
     }
+
+    internal ReadOnlySpan<FontFaceRegistration> DrainPendingRegistrations() => _inner.DrainPendingRegistrations();
+
+    internal bool TryDescribeForDom(FontId font, out DomFontDescriptor descriptor) =>
+        _inner.TryDescribeForDom(font, out descriptor);
+
+    internal bool IsColorGlyph(FontId font, ushort glyph) =>
+        _inner.IsColorGlyph(font, glyph);
+
+    internal float GlyphAdvance(FontId font, ushort glyph, float size) =>
+        _inner.GlyphAdvance(font, glyph, size);
 
     /// <inheritdoc/>
     public FontId ResolveFont(in FontDescriptor descriptor) => _inner.ResolveFont(descriptor);

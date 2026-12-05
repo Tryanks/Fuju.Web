@@ -120,6 +120,10 @@ internal static unsafe class Browser
     public static extern void fuju_nativeweb_fetch_bytes(int request, char* url, int urlLength);
 
     [DllImport(Libraries.Browser)]
+    public static extern void fuju_nativeweb_font_register(int request, char* family, int familyLength, byte* data, int dataLength,
+        int isVariable, double minWeight, double maxWeight, int weight, int italic);
+
+    [DllImport(Libraries.Browser)]
     public static extern void fuju_nativeweb_image_info(int request, byte* data, int length);
 
     [DllImport(Libraries.Browser)]

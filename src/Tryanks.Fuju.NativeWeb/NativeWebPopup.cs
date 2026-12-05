@@ -36,7 +36,7 @@ internal sealed unsafe class NativeWebPopup : IPlatformPopup, INativeWebSurface,
         _events = events;
         Id = id;
         ZIndex = owner.ZIndex + 10;
-        _paintSink = new DomPaintSink(id);
+        _paintSink = new DomPaintSink(id, platform.TextSystem);
 
         Resolve(request, out double left, out double top, out double width, out double height);
         double* metrics = stackalloc double[6];

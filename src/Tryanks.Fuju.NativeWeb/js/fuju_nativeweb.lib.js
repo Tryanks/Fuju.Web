@@ -936,12 +936,40 @@ addToLibrary({
     },
 
     pruneChildren(w, container, keepCount) {
+      void w;
       while (container.children.length > keepCount) {
         const last = container.lastElementChild;
         if (!last) break;
-        FujuNativeWeb.dropNodeElement(w, last);
         last.remove();
       }
+    },
+
+    baselineCtx: null,
+    baselineOffsetCache: new Map(),
+    getBaselineOffset(cssFamily, weight, italic, fontSize, lang) {
+      const key = (italic ? '1|' : '0|') + weight + '|' + fontSize + '|' + (lang || '') + '|' + cssFamily;
+      let offset = FujuNativeWeb.baselineOffsetCache.get(key);
+      if (offset !== undefined) return offset;
+      if (!FujuNativeWeb.baselineCtx) {
+        const c = document.createElement('canvas');
+        c.width = c.height = 16;
+        c.setAttribute('aria-hidden', 'true');
+        c.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;visibility:hidden;pointer-events:none;';
+        if (document.body) document.body.appendChild(c);
+        FujuNativeWeb.baselineCtx = c.getContext('2d');
+      }
+      const ctx = FujuNativeWeb.baselineCtx;
+      if (!ctx) return fontSize * 0.3;
+      const effectiveLang = lang || navigator.language || '';
+      if (ctx.canvas.lang !== effectiveLang) ctx.canvas.lang = effectiveLang;
+      if ('lang' in ctx) ctx.lang = effectiveLang;
+      ctx.font = (italic ? 'italic ' : '') + weight + ' ' + fontSize + 'px ' + (cssFamily || 'sans-serif');
+      const m = ctx.measureText('Hg');
+      const a = m.fontBoundingBoxAscent;
+      const d = m.fontBoundingBoxDescent;
+      offset = (Number.isFinite(a) && Number.isFinite(d)) ? (a - Math.ceil((a + d) / 2)) : fontSize * 0.3;
+      FujuNativeWeb.baselineOffsetCache.set(key, offset);
+      return offset;
     },
 
     reconcileElement(parentFrame, kind, tag, isSvg) {
@@ -1295,6 +1323,88 @@ addToLibrary({
           case FujuNativeWeb.OP_POP_TRANSFORM: {
             const finished = stack.pop();
             FujuNativeWeb.pruneChildren(w, finished.el, finished.cursor);
+            break;
+          }
+          case FujuNativeWeb.OP_DRAW_GLYPH_SPAN: {
+            const x = dv.getFloat32(p, true); p += 4;
+            const baselineY = dv.getFloat32(p, true); p += 4;
+            const fontSize = dv.getFloat32(p, true); p += 4;
+            const expectedAdvance = dv.getFloat32(p, true); p += 4;
+            const r = HEAPU8[p++], g = HEAPU8[p++], b = HEAPU8[p++], a = HEAPU8[p++];
+            const flags = HEAPU8[p++];
+            const weight = dv.getInt32(p, true); p += 4;
+            const famOff = dv.getInt32(p, true); p += 4;
+            const famLen = dv.getInt32(p, true); p += 4;
+            const langOff = dv.getInt32(p, true); p += 4;
+            const langLen = dv.getInt32(p, true); p += 4;
+            const txtOff = dv.getInt32(p, true); p += 4;
+            const txtLen = dv.getInt32(p, true); p += 4;
+
+            const cssFamily = famLen > 0 ? readString(famOff, famLen) : 'sans-serif';
+            const lang = langLen > 0 ? readString(langOff, langLen) : '';
+            const text = readString(txtOff, txtLen);
+            const rtl = (flags & 1) !== 0;
+            const italic = (flags & 2) !== 0;
+            const synBold = (flags & 4) !== 0;
+            const synItalic = (flags & 8) !== 0;
+
+            const el = FujuNativeWeb.reconcileElement(top, 'text', 'span', false);
+            if (!el.__fujuStyled) {
+              el.className = 'fuju-text';
+              el.style.cssText = 'position:absolute;white-space:pre;line-height:0;pointer-events:none;user-select:none;-webkit-user-select:none;font-kerning:normal;font-variant-ligatures:common-ligatures contextual;';
+              el.__fujuStyled = true;
+            }
+            const offset = FujuNativeWeb.getBaselineOffset(cssFamily, weight, italic, fontSize, lang);
+            FujuNativeWeb.setStyle(el, 'left', (x - top.ox) + 'px');
+            FujuNativeWeb.setStyle(el, 'top', (baselineY - top.oy - offset) + 'px');
+            FujuNativeWeb.setStyle(el, 'fontFamily', cssFamily);
+            FujuNativeWeb.setStyle(el, 'fontSize', fontSize + 'px');
+            FujuNativeWeb.setStyle(el, 'fontWeight', String(weight));
+            FujuNativeWeb.setStyle(el, 'fontStyle', italic ? 'italic' : 'normal');
+            const syn = (synBold && synItalic) ? 'weight style' : synBold ? 'weight' : synItalic ? 'style' : 'none';
+            FujuNativeWeb.setStyle(el, 'fontSynthesis', syn);
+            FujuNativeWeb.setStyle(el, 'letterSpacing', synBold ? (fontSize / 24) + 'px' : 'normal');
+            FujuNativeWeb.setStyle(el, 'color', FujuNativeWeb.rgbaCss(r, g, b, a));
+            FujuNativeWeb.setStyle(el, 'direction', rtl ? 'rtl' : 'ltr');
+            FujuNativeWeb.setStyle(el, 'unicodeBidi', rtl ? 'bidi-override' : 'normal');
+            if (lang) {
+              if (el.lang !== lang) el.lang = lang;
+            } else if (el.hasAttribute('lang')) {
+              el.removeAttribute('lang');
+            }
+            if (el.textContent !== text) el.textContent = text;
+            el.__fujuAdvance = expectedAdvance;
+            el.__fujuBaselineY = baselineY;
+            break;
+          }
+          case FujuNativeWeb.OP_DRAW_GLYPH_CANVAS: {
+            const x = dv.getFloat32(p, true); p += 4;
+            const y = dv.getFloat32(p, true); p += 4;
+            const width = dv.getFloat32(p, true); p += 4;
+            const height = dv.getFloat32(p, true); p += 4;
+            const pxW = dv.getInt32(p, true); p += 4;
+            const pxH = dv.getInt32(p, true); p += 4;
+            const byteLen = dv.getInt32(p, true); p += 4;
+            const el = FujuNativeWeb.reconcileElement(top, 'glyph-canvas', 'canvas', false);
+            if (!el.__fujuStyled) {
+              el.className = 'fuju-glyph-canvas';
+              el.style.cssText = 'position:absolute;pointer-events:none;user-select:none;-webkit-user-select:none;';
+              el.__fujuStyled = true;
+            }
+            FujuNativeWeb.setStyle(el, 'left', (x - top.ox) + 'px');
+            FujuNativeWeb.setStyle(el, 'top', (y - top.oy) + 'px');
+            FujuNativeWeb.setStyle(el, 'width', width + 'px');
+            FujuNativeWeb.setStyle(el, 'height', height + 'px');
+            if (el.width !== pxW) el.width = pxW;
+            if (el.height !== pxH) el.height = pxH;
+            if (byteLen > 0 && pxW > 0 && pxH > 0) {
+              const ctx = el.getContext('2d');
+              if (ctx) {
+                const imgData = new ImageData(new Uint8ClampedArray(HEAPU8.slice(p, p + byteLen).buffer), pxW, pxH);
+                ctx.putImageData(imgData, 0, 0);
+              }
+            }
+            p += byteLen;
             break;
           }
           default: {
@@ -1816,6 +1926,33 @@ addToLibrary({
       () => {
         FujuNativeWeb.deliver(() => FujuNativeWeb.call(FujuNativeWeb.FETCH, request, -1, 0));
       });
+  },
+
+  fuju_nativeweb_font_register__deps: ['$FujuNativeWeb'],
+  fuju_nativeweb_font_register: (request, familyPtr, familyLen, dataPtr, dataLen, isVariable, minWeight, maxWeight, weight, italic) => {
+    const family = FujuNativeWeb.text(familyPtr, familyLen);
+    const bytes = HEAPU8.slice(dataPtr, dataPtr + dataLen);
+    const descriptors = {
+      weight: isVariable ? (Math.round(minWeight) + ' ' + Math.round(maxWeight)) : String(weight),
+      style: italic ? 'italic' : 'normal',
+    };
+    const done = (status) => FujuNativeWeb.deliver(() => FujuNativeWeb.call(FujuNativeWeb.FONT, request, status));
+    if (typeof FontFace !== 'function' || !document.fonts) {
+      done(-1);
+      return;
+    }
+    try {
+      const face = new FontFace(family, bytes, descriptors);
+      face.load().then(
+        (loaded) => {
+          document.fonts.add(loaded);
+          FujuNativeWeb.baselineOffsetCache.clear();
+          done(0);
+        },
+        () => done(-1));
+    } catch (_) {
+      done(-1);
+    }
   },
 
   fuju_nativeweb_image_info__deps: ['$FujuNativeWeb'],

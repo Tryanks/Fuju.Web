@@ -39,7 +39,7 @@ internal sealed unsafe partial class NativeWebWindow : IPlatformWindow, INativeW
         _events = events;
         Id = id;
         IsMain = isMain;
-        _paintSink = new DomPaintSink(id);
+        _paintSink = new DomPaintSink(id, platform.TextSystem);
 
         string title = options.Title ?? "";
         double* metrics = stackalloc double[6];

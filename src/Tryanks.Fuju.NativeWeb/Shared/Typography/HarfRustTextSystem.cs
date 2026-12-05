@@ -25,6 +25,9 @@ internal sealed unsafe class HarfRustTextSystem : ITextSystem, IDisposable
     private readonly Dictionary<string, FontFace?> _faces = new(StringComparer.Ordinal);
     private readonly Dictionary<ChainKey, IFallbackList> _chains = [];
     private readonly Dictionary<long, int> _fallbackByCodePoint = [];
+    private readonly Dictionary<(string Path, int Index), string> _faceCssFamilies = [];
+    private readonly List<Tryanks.Fuju.NativeWeb.Typography.FontFaceRegistration> _registrations = [];
+    private int _consumedRegistrations;
     private readonly OutlineRasterizer _rasterizer = new();
     private readonly OutlineSink _sink;
     private ColorGlyphPainter? _colorPainter;
@@ -107,11 +110,24 @@ internal sealed unsafe class HarfRustTextSystem : ITextSystem, IDisposable
         _appFaces ??= new AppFace[4];
         if (_appFaces.Length < _appFaceCount + infos.Length)
             Array.Resize(ref _appFaces, Math.Max(_appFaces.Length * 2, _appFaceCount + infos.Length));
+        byte[]? registrationBytes = infos.Length > 0 ? data.ToArray() : null;
         for (int i = 0; i < infos.Length; i++)
         {
             _faces[FaceKey(path, infos[i].Index)] = opened[i];
+            int faceIndex = _appFaceCount;
             _appFaces[_appFaceCount++] = new AppFace(infos[i], path);
             (_catalog as IMutableFontCatalog)?.OnFontAdded(infos[i], path, opened[i]);
+
+            string cssFamily = "fuju-face-" + faceIndex.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            _faceCssFamilies[(path, infos[i].Index)] = cssFamily;
+            _registrations.Add(new Tryanks.Fuju.NativeWeb.Typography.FontFaceRegistration(
+                cssFamily,
+                registrationBytes!,
+                opened[i].HasWeightAxis,
+                opened[i].MinWeight,
+                opened[i].MaxWeight,
+                infos[i].Weight,
+                infos[i].Italic));
         }
 
         if (OperatingSystem.IsBrowser() && infos.Length > 0 && !string.IsNullOrEmpty(infos[0].Family))
@@ -242,6 +258,109 @@ internal sealed unsafe class HarfRustTextSystem : ITextSystem, IDisposable
 
     /// <summary>The family name behind a resolved font.</summary>
     public string FamilyOf(FontId font) => Entry(font).Family;
+
+    /// <summary>Returns any newly added font faces not yet returned to the caller.</summary>
+    internal ReadOnlySpan<Tryanks.Fuju.NativeWeb.Typography.FontFaceRegistration> DrainPendingRegistrations()
+    {
+        if (_consumedRegistrations >= _registrations.Count)
+            return default;
+        int start = _consumedRegistrations;
+        _consumedRegistrations = _registrations.Count;
+        return CollectionsMarshal.AsSpan(_registrations).Slice(start);
+    }
+
+    /// <summary>Resolves CSS typography attributes matching a HarfRust <see cref="FontId"/>.</summary>
+    internal bool TryDescribeForDom(FontId font, out Tryanks.Fuju.NativeWeb.Typography.DomFontDescriptor descriptor)
+    {
+        if ((uint)font.Value >= (uint)_fonts.Count)
+        {
+            descriptor = default;
+            return false;
+        }
+
+        FontEntry entry = _fonts[font.Value];
+        if (entry.Fallback is { } fb)
+        {
+            FallbackFont ff = fb.Font;
+            string cssFamily = string.IsNullOrWhiteSpace(ff.Family)
+                ? "sans-serif"
+                : QuoteCssFamily(ff.Family) + ", sans-serif";
+            descriptor = new Tryanks.Fuju.NativeWeb.Typography.DomFontDescriptor(
+                cssFamily,
+                ff.Weight,
+                ff.Italic,
+                syntheticBold: false,
+                syntheticItalic: false,
+                isFallback: true,
+                ff.Language);
+            return true;
+        }
+
+        if (entry.Face is { } face)
+        {
+            string cssFamily = _faceCssFamilies.TryGetValue((face.Path, face.Index), out string? reg)
+                ? "'" + reg + "', sans-serif"
+                : string.IsNullOrWhiteSpace(entry.Family)
+                    ? "sans-serif"
+                    : QuoteCssFamily(entry.Family) + ", sans-serif";
+            descriptor = new Tryanks.Fuju.NativeWeb.Typography.DomFontDescriptor(
+                cssFamily,
+                (int)MathF.Round(entry.Weight),
+                entry.Italic,
+                entry.SyntheticBold,
+                entry.SyntheticItalic,
+                isFallback: false,
+                language: null);
+            return true;
+        }
+
+        descriptor = default;
+        return false;
+    }
+
+    /// <summary>Whether <paramref name="glyph"/> in <paramref name="font"/> is drawn in colour.</summary>
+    internal bool IsColorGlyph(FontId font, ushort glyph) =>
+        (uint)font.Value < (uint)_fonts.Count &&
+        _fonts[font.Value].Face is { } face &&
+        face.HasColourGlyphs &&
+        face.IsDrawnInColour(glyph);
+
+    /// <summary>Natural horizontal advance width of <paramref name="glyph"/> in logical pixels.</summary>
+    internal float GlyphAdvance(FontId font, ushort glyph, float size)
+    {
+        if ((uint)font.Value >= (uint)_fonts.Count)
+            return 0f;
+
+        FontEntry entry = _fonts[font.Value];
+        if (entry.Fallback is { } fb)
+            return glyph < fb.Glyphs.Count ? fb.Advance(_fallbackGlyphs!, glyph, size) : 0f;
+
+        if (entry.Face is not { } face || entry.Font == 0)
+            return size * 0.5f;
+
+        int advance = HarfRustApi.hr_font_get_glyph_h_advance(entry.Font, glyph);
+        float result = advance * (size / face.UnitsPerEm);
+        if (entry.SyntheticBold && advance != 0)
+            result += size * GlyphRendering.EmboldenFraction;
+        return result;
+    }
+
+    private static string QuoteCssFamily(string family)
+    {
+        string trimmed = family.Trim();
+        if (string.Equals(trimmed, "sans-serif", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(trimmed, "serif", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(trimmed, "monospace", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(trimmed, "system-ui", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(trimmed, "ui-sans-serif", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(trimmed, "ui-serif", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(trimmed, "ui-monospace", StringComparison.OrdinalIgnoreCase))
+        {
+            return trimmed.ToLowerInvariant();
+        }
+
+        return "'" + trimmed.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("'", "\\'", StringComparison.Ordinal) + "'";
+    }
 
     /// <summary>Releases every face, font, buffer and catalog.</summary>
     public void Dispose()

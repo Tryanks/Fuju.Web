@@ -1,6 +1,8 @@
 using Fuju.Graphics;
 using Fuju.Platform;
+using Fuju.Typography;
 using Tryanks.Fuju.NativeWeb.Interop;
+using Tryanks.Fuju.NativeWeb.Typography;
 
 namespace Tryanks.Fuju.NativeWeb.Presentation;
 
@@ -13,6 +15,7 @@ internal sealed unsafe class DomPaintSink : IPaintSink
     internal delegate void FrameSubmitter(ReadOnlySpan<byte> ops, ReadOnlySpan<char> strings);
 
     private readonly int _surfaceId;
+    private readonly ITextSystem? _textSystem;
     private readonly FrameSubmitter? _submitter;
     private readonly FrameWriter _writer = new();
     private readonly Dictionary<Node, NodeRecord> _nodes = [];
@@ -23,15 +26,17 @@ internal sealed unsafe class DomPaintSink : IPaintSink
     private int _stackDepth;
     private int _nextId = 1;
     private int _frameEpoch;
+    private float _frameScale = 1f;
 
-    public DomPaintSink(int surfaceId)
-        : this(surfaceId, null)
+    public DomPaintSink(int surfaceId, ITextSystem? textSystem = null)
+        : this(surfaceId, textSystem, null)
     {
     }
 
-    internal DomPaintSink(int surfaceId, FrameSubmitter? submitter)
+    internal DomPaintSink(int surfaceId, ITextSystem? textSystem, FrameSubmitter? submitter)
     {
         _surfaceId = surfaceId;
+        _textSystem = textSystem;
         _submitter = submitter;
     }
 
@@ -42,6 +47,7 @@ internal sealed unsafe class DomPaintSink : IPaintSink
     public void BeginFrame(in PaintFrame frame)
     {
         _writer.Reset();
+        _frameScale = frame.Scale > 0f ? frame.Scale : 1f;
         _frameEpoch++;
         if (_frameEpoch == 0)
             _frameEpoch = 1;
@@ -180,8 +186,265 @@ internal sealed unsafe class DomPaintSink : IPaintSink
 
     public void DrawGlyphs(in PaintGlyphRun run)
     {
-        // Added in N4.
+        ReadOnlySpan<ShapedGlyph> glyphs = run.Glyphs;
+        if (glyphs.IsEmpty || run.Color.A <= 0f || run.Opacity <= 0f)
+            return;
+
+        if (run.Text.IsEmpty)
+        {
+            DrawRasterizedGlyphRun(in run);
+            return;
+        }
+
+        NativeWebTextSystem? nwts = _textSystem as NativeWebTextSystem;
+        ReadOnlySpan<char> text = run.Text;
+        int count = glyphs.Length;
+        bool rtl = run.IsRightToLeft;
+        bool isSingleUnbroken = false;
+
+        // First count whether the entire run forms a single clean segment (so we can forward run.Advance verbatim).
+        int index = 0;
+        while (index < count && ShouldSkipGlyph(in glyphs[index], run.DrawsColorGlyphs, nwts))
+            index++;
+        if (index >= count)
+            return;
+
+        while (index < count)
+        {
+            int segStart = index;
+            FontId segFont = glyphs[segStart].Font;
+            float segY = glyphs[segStart].Y;
+            float prevX = glyphs[segStart].X;
+            float prevAdv = nwts is not null ? nwts.GlyphAdvance(segFont, glyphs[segStart].Glyph, run.FontSize) : 0f;
+            int prevCluster = glyphs[segStart].Cluster;
+            index++;
+
+            while (index < count)
+            {
+                ref readonly ShapedGlyph g = ref glyphs[index];
+                if (ShouldSkipGlyph(in g, run.DrawsColorGlyphs, nwts))
+                    break;
+                if (g.Font != segFont)
+                    break;
+                if (g.Cluster != prevCluster)
+                {
+                    if (MathF.Abs(g.Y - segY) > 0.05f)
+                        break;
+                    if (nwts is not null && (g.X - (prevX + prevAdv)) > 0.5f)
+                        break;
+                }
+
+                prevX = g.X;
+                prevAdv = nwts is not null ? nwts.GlyphAdvance(segFont, g.Glyph, run.FontSize) : 0f;
+                prevCluster = g.Cluster;
+                index++;
+            }
+
+            int segEnd = index;
+            int tStart;
+            int tEnd;
+            if (!rtl)
+            {
+                tStart = glyphs[segStart].Cluster - run.TextStart;
+                tEnd = segEnd < count ? glyphs[segEnd].Cluster - run.TextStart : text.Length;
+            }
+            else
+            {
+                tStart = glyphs[segEnd - 1].Cluster - run.TextStart;
+                tEnd = segStart > 0 ? glyphs[segStart - 1].Cluster - run.TextStart : text.Length;
+            }
+
+            tStart = Math.Clamp(tStart, 0, text.Length);
+            tEnd = Math.Clamp(tEnd, tStart, text.Length);
+            ReadOnlySpan<char> slice = text[tStart..tEnd];
+
+            if (slice.Length > 0)
+            {
+                isSingleUnbroken = segStart == 0 && segEnd == count;
+                float expectedAdvance;
+                if (isSingleUnbroken && float.IsFinite(run.Advance))
+                {
+                    expectedAdvance = run.Advance;
+                }
+                else if (nwts is not null)
+                {
+                    expectedAdvance = 0f;
+                    for (int k = segStart; k < segEnd; k++)
+                        expectedAdvance += nwts.GlyphAdvance(segFont, glyphs[k].Glyph, run.FontSize);
+                }
+                else
+                {
+                    expectedAdvance = float.NaN;
+                }
+
+                DomFontDescriptor desc = nwts is not null && nwts.TryDescribeForDom(segFont, out DomFontDescriptor resolved)
+                    ? resolved
+                    : new DomFontDescriptor("sans-serif", 400, false, false, false, false, null);
+
+                byte flags = 0;
+                if (rtl)
+                    flags |= 1;
+                if (desc.Italic)
+                    flags |= 2;
+                if (desc.SyntheticBold)
+                    flags |= 4;
+                if (desc.SyntheticItalic)
+                    flags |= 8;
+
+                _writer.WriteOp(FrameOp.DrawGlyphSpan);
+                _writer.WriteSingle(run.BaselineOrigin.X + glyphs[segStart].X);
+                _writer.WriteSingle(run.BaselineOrigin.Y + segY);
+                _writer.WriteSingle(run.FontSize);
+                _writer.WriteSingle(expectedAdvance);
+                _writer.WriteColor(run.Color, run.Opacity);
+                _writer.WriteByte(flags);
+                _writer.WriteInt32(desc.Weight);
+                _writer.WriteStringRef(desc.CssFamily);
+                _writer.WriteStringRef(desc.Language);
+                _writer.WriteStringRef(slice);
+            }
+
+            while (index < count && ShouldSkipGlyph(in glyphs[index], run.DrawsColorGlyphs, nwts))
+                index++;
+        }
     }
+
+    private static bool ShouldSkipGlyph(in ShapedGlyph glyph, bool drawsColorGlyphs, NativeWebTextSystem? nwts) =>
+        !drawsColorGlyphs && nwts is not null && nwts.IsColorGlyph(glyph.Font, glyph.Glyph);
+
+    private void DrawRasterizedGlyphRun(in PaintGlyphRun run)
+    {
+        if (_textSystem is null)
+            return;
+
+        float scale = _frameScale;
+        ReadOnlySpan<ShapedGlyph> glyphs = run.Glyphs;
+        int minX = int.MaxValue, minY = int.MaxValue, maxX = int.MinValue, maxY = int.MinValue;
+        Color fgColor = new(run.Color.R, run.Color.G, run.Color.B, run.Color.A * run.Opacity);
+
+        Span<int> glyphOriginX = glyphs.Length <= 64 ? stackalloc int[glyphs.Length] : new int[glyphs.Length];
+        Span<int> glyphOriginY = glyphs.Length <= 64 ? stackalloc int[glyphs.Length] : new int[glyphs.Length];
+        var masks = new GlyphBitmap[glyphs.Length];
+        var colors = new ColorGlyphBitmap[glyphs.Length];
+
+        for (int i = 0; i < glyphs.Length; i++)
+        {
+            ref readonly ShapedGlyph g = ref glyphs[i];
+            int gx = (int)MathF.Round((run.BaselineOrigin.X + g.X) * scale);
+            int gy = (int)MathF.Round((run.BaselineOrigin.Y + g.Y) * scale);
+            glyphOriginX[i] = gx;
+            glyphOriginY[i] = gy;
+
+            GlyphBitmap mask = _textSystem.RasterizeGlyph(g.Font, g.Glyph, run.FontSize, scale, 0f);
+            if (mask.IsColor)
+            {
+                if (!run.DrawsColorGlyphs)
+                    continue;
+                ColorGlyphBitmap colorBmp = _textSystem.RasterizeColorGlyph(g.Font, g.Glyph, run.FontSize, scale, 0f, fgColor);
+                colors[i] = colorBmp;
+                if (colorBmp.Width > 0 && colorBmp.Height > 0)
+                {
+                    minX = Math.Min(minX, gx + colorBmp.Left);
+                    minY = Math.Min(minY, gy + colorBmp.Top);
+                    maxX = Math.Max(maxX, gx + colorBmp.Left + colorBmp.Width);
+                    maxY = Math.Max(maxY, gy + colorBmp.Top + colorBmp.Height);
+                }
+            }
+            else if (mask.Width > 0 && mask.Height > 0)
+            {
+                masks[i] = mask;
+                minX = Math.Min(minX, gx + mask.Left);
+                minY = Math.Min(minY, gy + mask.Top);
+                maxX = Math.Max(maxX, gx + mask.Left + mask.Width);
+                maxY = Math.Max(maxY, gy + mask.Top + mask.Height);
+            }
+        }
+
+        if (minX >= maxX || minY >= maxY)
+            return;
+
+        int width = maxX - minX;
+        int height = maxY - minY;
+        byte[] rgba = new byte[width * height * 4];
+        byte fgR = ToByte(fgColor.R), fgG = ToByte(fgColor.G), fgB = ToByte(fgColor.B), fgA = ToByte(fgColor.A);
+
+        for (int i = 0; i < glyphs.Length; i++)
+        {
+            GlyphBitmap mask = masks[i];
+            if (mask.Width > 0 && mask.Height > 0)
+            {
+                int ox = glyphOriginX[i] + mask.Left - minX;
+                int oy = glyphOriginY[i] + mask.Top - minY;
+                for (int row = 0; row < mask.Height; row++)
+                {
+                    int srcRow = row * mask.Width;
+                    int dstRow = (oy + row) * width;
+                    for (int col = 0; col < mask.Width; col++)
+                    {
+                        byte cov = mask.Coverage[srcRow + col];
+                        if (cov == 0)
+                            continue;
+                        int srcA = (cov * fgA + 127) / 255;
+                        int srcR = (fgR * srcA + 127) / 255;
+                        int srcG = (fgG * srcA + 127) / 255;
+                        int srcB = (fgB * srcA + 127) / 255;
+                        BlendPremul(rgba, (dstRow + ox + col) * 4, srcR, srcG, srcB, srcA);
+                    }
+                }
+            }
+
+            ColorGlyphBitmap colBmp = colors[i];
+            if (colBmp.Pixels is { } colPixels && colBmp.Width > 0 && colBmp.Height > 0)
+            {
+                int ox = glyphOriginX[i] + colBmp.Left - minX;
+                int oy = glyphOriginY[i] + colBmp.Top - minY;
+                for (int row = 0; row < colBmp.Height; row++)
+                {
+                    int srcRow = row * colBmp.Width * 4;
+                    int dstRow = (oy + row) * width;
+                    for (int col = 0; col < colBmp.Width; col++)
+                    {
+                        int sIdx = srcRow + col * 4;
+                        BlendPremul(rgba, (dstRow + ox + col) * 4, colPixels[sIdx], colPixels[sIdx + 1], colPixels[sIdx + 2], colPixels[sIdx + 3]);
+                    }
+                }
+            }
+        }
+
+        // Unpremultiply for HTML 2D Canvas ImageData.
+        for (int idx = 0; idx < rgba.Length; idx += 4)
+        {
+            byte a = rgba[idx + 3];
+            if (a > 0 && a < 255)
+            {
+                rgba[idx] = (byte)Math.Min(255, (rgba[idx] * 255 + (a >> 1)) / a);
+                rgba[idx + 1] = (byte)Math.Min(255, (rgba[idx + 1] * 255 + (a >> 1)) / a);
+                rgba[idx + 2] = (byte)Math.Min(255, (rgba[idx + 2] * 255 + (a >> 1)) / a);
+            }
+        }
+
+        _writer.WriteOp(FrameOp.DrawGlyphCanvas);
+        _writer.WriteSingle(minX / scale);
+        _writer.WriteSingle(minY / scale);
+        _writer.WriteSingle(width / scale);
+        _writer.WriteSingle(height / scale);
+        _writer.WriteInt32(width);
+        _writer.WriteInt32(height);
+        _writer.WriteBytes(rgba);
+    }
+
+    private static void BlendPremul(byte[] dst, int idx, int srcR, int srcG, int srcB, int srcA)
+    {
+        if (srcA <= 0)
+            return;
+        int invA = 255 - srcA;
+        dst[idx] = (byte)Math.Min(255, srcR + ((dst[idx] * invA + 127) / 255));
+        dst[idx + 1] = (byte)Math.Min(255, srcG + ((dst[idx + 1] * invA + 127) / 255));
+        dst[idx + 2] = (byte)Math.Min(255, srcB + ((dst[idx + 2] * invA + 127) / 255));
+        dst[idx + 3] = (byte)Math.Min(255, srcA + ((dst[idx + 3] * invA + 127) / 255));
+    }
+
+    private static byte ToByte(float channel) => (byte)Math.Clamp((int)MathF.Round(channel * 255f), 0, 255);
 
     public void DrawImage(Bitmap bitmap, Rect source, Rect bounds, CornerRadii cornerRadii, Color tint, bool nearest)
     {
