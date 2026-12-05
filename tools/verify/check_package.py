@@ -1,0 +1,168 @@
+"""Consumes the package the way an application does, from a NuGet feed, outside this repository.
+
+Packs src/Tryanks.Fuju.Web into a feed in a temporary directory, under a version no cache has seen, and publishes a
+small application there that selects it as its README says (Fuju.Sdk, FujuPlatformPackage for browser-wasm). The check
+fails when the pack, the restore or the Release publish fails or warns, when the published site lacks its page or the
+package's assembly, or when the trimmed site still carries Fuju's scene rendering (its atlases, tessellation and
+damage tracking) or any WebGPU code or WGSL shader. With --browser it also opens the site and waits for its first frame.
+
+  python3 tools/verify/check_package.py [--source FEED]... [--browser chromium]
+
+--source adds a feed for the Fuju packages, for a Fuju version global.json pins that is not on nuget.org. Exits
+non-zero on the first failure; the temporary directory is removed unless --keep is given.
+"""
+
+import argparse
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from xml.sax.saxutils import escape
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+PACKAGE = "Tryanks.Fuju.Web"
+
+# Types of Fuju's Scene rendering that a site whose windows paint into a sink must not carry, and markers of WebGPU
+# and WGSL code.
+SCENE_TYPES = ("GlyphAtlas", "ImageAtlas", "ColorGlyphAtlas", "AtlasAllocator", "DamageTracker", "TrackingRenderer",
+               "PathTriangulator", "PathStroker", "BoundsTree")
+GPU_MARKERS = (b"wgpu", b"WGSL", b"@vertex", b"@fragment", b"navigator.gpu")
+
+APP = """using Fuju;
+
+[Main]
+public sealed class CheckApp : App
+{
+    protected override Window MainWindow() => Window("Package check", new Size(480, 320), () => UI.Text("Hello from a feed"));
+}
+"""
+
+
+def fail(message):
+    print(f"PACKAGE_CHECK_FAIL {message}")
+    sys.exit(1)
+
+
+def run(args, cwd, log):
+    print("+ " + " ".join(args))
+    with open(log, "w") as out:
+        code = subprocess.run(args, cwd=cwd, stdout=out, stderr=subprocess.STDOUT).returncode
+    text = open(log).read()
+    warnings = sorted(set(line.strip() for line in text.splitlines() if re.search(r"\bwarning [A-Z]+[0-9]+", line)))
+    if code != 0 or warnings:
+        print(text[-6000:])
+        fail(f"{' '.join(args[:2])} exited {code} with {len(warnings)} warning(s)")
+
+
+def fuju_version():
+    with open(os.path.join(ROOT, "global.json")) as f:
+        return json.load(f)["msbuild-sdks"]["Fuju.Sdk"]
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--source", action="append", default=[], help="an extra feed for the Fuju packages")
+    parser.add_argument("--browser", choices=("chromium", "firefox", "webkit"))
+    parser.add_argument("--keep", action="store_true", help="keep the temporary directory")
+    args = parser.parse_args()
+
+    work = tempfile.mkdtemp(prefix="fuju-web-package-")
+    try:
+        feed = os.path.join(work, "feed")
+        app = os.path.join(work, "app")
+        os.makedirs(feed)
+        os.makedirs(app)
+        version = "0.0.0-check." + time.strftime("%Y%m%d%H%M%S", time.gmtime())
+
+        sources = [("check", feed)] + [(f"extra{i}", s) for i, s in enumerate(args.source)]
+        sources.append(("nuget.org", "https://api.nuget.org/v3/index.json"))
+        config = os.path.join(work, "nuget.config")
+        with open(config, "w") as f:
+            f.write('<?xml version="1.0" encoding="utf-8"?>\n<configuration>\n  <packageSources>\n    <clear />\n')
+            for key, value in sources:
+                f.write(f'    <add key="{key}" value="{escape(value)}" />\n')
+            f.write("  </packageSources>\n</configuration>\n")
+        shutil.copy(config, os.path.join(app, "nuget.config"))
+
+        run(["dotnet", "pack", os.path.join(ROOT, "src", PACKAGE, PACKAGE + ".csproj"), "-c", "Release",
+             f"-p:Version={version}", "-o", feed, "--configfile", config], ROOT, os.path.join(work, "pack.log"))
+        if not os.path.exists(os.path.join(feed, f"{PACKAGE}.{version}.nupkg")):
+            fail(f"the pack wrote no {PACKAGE}.{version}.nupkg")
+
+        with open(os.path.join(app, "global.json"), "w") as f:
+            json.dump({"msbuild-sdks": {"Fuju.Sdk": fuju_version()}}, f)
+        with open(os.path.join(app, "CheckApp.csproj"), "w") as f:
+            f.write(f"""<Project>
+  <PropertyGroup>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">browser-wasm</RuntimeIdentifier>
+  </PropertyGroup>
+
+  <Import Project="Sdk.props" Sdk="Fuju.Sdk" />
+
+  <PropertyGroup>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' == 'browser-wasm'">
+    <FujuPlatformPackage>{PACKAGE}</FujuPlatformPackage>
+    <FujuPlatformPackageVersion>{version}</FujuPlatformPackageVersion>
+  </PropertyGroup>
+
+  <Import Project="Sdk.targets" Sdk="Fuju.Sdk" />
+</Project>
+""")
+        with open(os.path.join(app, "CheckApp.cs"), "w") as f:
+            f.write(APP)
+
+        out = os.path.join(work, "publish")
+        run(["dotnet", "publish", "-c", "Release", "-o", out], app, os.path.join(work, "publish.log"))
+
+        site = os.path.join(out, "wwwroot")
+        if not os.path.exists(os.path.join(site, "index.html")):
+            fail("the published site has no index.html")
+        framework = os.path.join(site, "_framework")
+        ours = glob.glob(os.path.join(framework, PACKAGE + ".*wasm")) + glob.glob(os.path.join(framework, PACKAGE + ".dll"))
+        fuju = [p for p in glob.glob(os.path.join(framework, "Fuju.*")) if re.fullmatch(r"Fuju(\.[a-z0-9]+)?\.(wasm|dll)", os.path.basename(p))]
+        if not ours or not fuju:
+            fail(f"the site lacks {PACKAGE}'s or Fuju's assembly: {sorted(os.listdir(framework))}")
+
+        # The audit reads names from the assemblies' metadata; a name the site must keep shows it can.
+        core = open(fuju[0], "rb").read()
+        if b"LayoutPass" not in core or b"DomPaintSink" not in open(ours[0], "rb").read():
+            fail("the audit cannot read type names from the site's assemblies")
+        kept = [t for t in SCENE_TYPES if re.search(rb"(?<![A-Za-z])" + t.encode() + rb"(?![A-Za-z])", core)]
+        if kept:
+            fail(f"the trimmed {os.path.basename(fuju[0])} still has scene types: {kept}")
+        for directory, _, files in os.walk(site):
+            for name in files:
+                data = open(os.path.join(directory, name), "rb").read()
+                found = [m.decode() for m in GPU_MARKERS if m in data]
+                if found or name.endswith(".wgsl"):
+                    fail(f"{os.path.relpath(os.path.join(directory, name), site)} has GPU code: {found or name}")
+
+        if args.browser:
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            from harness import open_app
+
+            with open_app(site, args.browser) as page:
+                page.page.wait_for_function(
+                    "() => Array.from(document.querySelectorAll('span.fuju-text')).some(s => s.textContent.includes('Hello'))",
+                    timeout=10000)
+                page.assert_clean()
+
+        print(f"PACKAGE_CHECK_PASS version={version} assemblies={os.path.basename(fuju[0])},{os.path.basename(ours[0])} "
+              f"scene-types=0 gpu-code=0" + (f" browser={args.browser}" if args.browser else ""))
+    finally:
+        if args.keep:
+            print("kept " + work)
+        else:
+            shutil.rmtree(work, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()
