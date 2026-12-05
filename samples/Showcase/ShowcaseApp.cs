@@ -61,7 +61,7 @@ public sealed partial class ShowcaseShell : Component
             Row(
                 Row(
                     Icon(FluentIcons.Home24Color).Width(22).Height(22),
-                    Text("NativeWeb Showcase").TextStyle(FluentTextStyles.Subtitle)
+                    Text("Web Showcase").TextStyle(FluentTextStyles.Subtitle)
                 ).Gap(8).AlignItems(Align.Center),
                 Dynamic(BuildTabButtons),
                 Spacer(),

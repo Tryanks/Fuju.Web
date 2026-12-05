@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Tryanks.Fuju.Web/Tryanks.Fuju.Web.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Tryanks.Fuju.Web.Tests/Tryanks.Fuju.Web.Tests.csproj" />
+  </Folder>
+  <Folder Name="/samples/">
+    <Project Path="samples/Showcase/Showcase.csproj" />
+  </Folder>
+</Solution>

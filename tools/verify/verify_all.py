@@ -123,9 +123,9 @@ def verify_textfields_tab(page, cdp):
         const el = document.querySelector('input[data-fuju-field][data-testid="tf-primary"]');
         el.setRangeText(pasteText, el.selectionStart, el.selectionEnd, 'end');
         el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste', data: pasteText }));
-    }""", "NativeWeb!")
+    }""", "Web!")
     page.wait_for_function(
-        f"() => document.querySelector({primary_sel!r}).value === 'NativeWeb!' && document.querySelector('[data-fuju-testid=\"tf-mirror\"]').textContent.includes('Mirror=[NativeWeb!]')",
+        f"() => document.querySelector({primary_sel!r}).value === 'Web!' && document.querySelector('[data-fuju-testid=\"tf-mirror\"]').textContent.includes('Mirror=[Web!]')",
         timeout=5000,
     )
 
@@ -379,7 +379,7 @@ def main():
         }""")
         assert action_a, "MenuFlyout Action A item missing"
         page.mouse.click(action_a["x"], action_a["y"])
-        page.wait_for_function("() => document.querySelector('[data-fuju-testid=\"n6-status\"]')?.textContent.includes('Menu=Action A')", timeout=5000)
+        page.wait_for_function("() => document.querySelector('[data-fuju-testid=\"overlay-status\"]')?.textContent.includes('Menu=Action A')", timeout=5000)
 
         # ToolTip
         tip_box = get_box(page, '[data-fuju-testid="tooltip-btn"]')
@@ -398,14 +398,14 @@ def main():
         }""")
         assert confirm_box, "Dialog Confirm button missing"
         page.mouse.click(confirm_box["x"], confirm_box["y"])
-        page.wait_for_function("() => document.querySelector('[data-fuju-testid=\"n6-status\"]')?.textContent.includes('Dialog=Confirmed')", timeout=5000)
+        page.wait_for_function("() => document.querySelector('[data-fuju-testid=\"overlay-status\"]')?.textContent.includes('Dialog=Confirmed')", timeout=5000)
 
         # Secondary window
         click_center(page, '[data-fuju-testid="secondary-switch"]')
         page.locator('.fuju-secondary-window [data-fuju-testid="secondary-click"]').wait_for(state="attached", timeout=5000)
         page.wait_for_timeout(120)
         click_center(page, '.fuju-secondary-window [data-fuju-testid="secondary-click"]')
-        page.wait_for_function("() => document.querySelector('[data-fuju-testid=\"n6-status\"]')?.textContent.includes('Sec=1')", timeout=5000)
+        page.wait_for_function("() => document.querySelector('[data-fuju-testid=\"overlay-status\"]')?.textContent.includes('Sec=1')", timeout=5000)
         click_center(page, '.fuju-secondary-window [data-fuju-testid="secondary-close"]')
         page.wait_for_function("() => !document.querySelector('.fuju-secondary-window')", timeout=5000)
 
@@ -465,7 +465,7 @@ def main():
         assert not console_errors, f"Console errors: {console_errors}"
         assert not page_errors, f"Page errors: {page_errors}"
         assert not failed_requests, f"Failed requests: {failed_requests}"
-        print("N9_VERIFY_ALL_PASS tabs=6 theme=dark graphics=ok list_virtualized=ok textfields=ok typography=ok")
+        print("SHOWCASE_PASS tabs=6 theme=dark graphics=ok list_virtualized=ok textfields=ok typography=ok")
 
 
 if __name__ == "__main__":

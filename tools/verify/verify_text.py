@@ -79,7 +79,7 @@ def main():
         for it in results["items"]:
             print(f"  span={it['text']!r} fam={it['family']} w={it['weight']} adv={it['adv']:.2f} rectW={it['rectW']:.2f} wErr={it['widthErr']:.2f} bErr={it['baselineErr']:.2f}")
 
-        assert results["canvasCount"] == 0, f"Unexpected canvas in N4: {results['canvasCount']}"
+        assert results["canvasCount"] == 0, f"Unexpected canvas in the text check: {results['canvasCount']}"
         assert results["spanCount"] >= 8, f"Expected >= 8 text spans, got {results['spanCount']}"
         assert any("Ellipsis" in t for t in results["texts"]) and any("…" in t for t in results["texts"]), f"Missing ellipsis span: {results['texts']}"
         assert any("你好" in t for t in results["texts"]), f"Missing CJK span: {results['texts']}"
@@ -88,7 +88,7 @@ def main():
         assert not failed_requests, f"Failed requests: {failed_requests}"
         assert not page_errors, f"Page errors: {page_errors}"
         assert not console_errors, f"Console errors: {console_errors}"
-        print(f"N4_PASS spans={results['spanCount']}")
+        print(f"TEXT_METRICS_PASS spans={results['spanCount']}")
 
 
 if __name__ == "__main__":

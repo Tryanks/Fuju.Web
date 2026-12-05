@@ -1,4 +1,4 @@
-# Verification scripts for Tryanks.Fuju.NativeWeb
+# Verification scripts for Tryanks.Fuju.Web
 
 Run Playwright checks with `uv run --with playwright python3 ...` against a published `wwwroot` directory:
 

@@ -31,7 +31,7 @@ public sealed partial class OverlaysPage : Component
                     ).Gap(14).AlignItems(Align.Center),
                     Text(() => $"Menu={MenuChoice}; Dialog={DialogAnswer}; Sec={SecondaryCount}")
                         .TextStyle(FluentTextStyles.Body)
-                        .TestId("n6-status")
+                        .TestId("overlay-status")
                 ).Gap(14),
                 "overlays-card"),
             ShowWindow(

@@ -5,7 +5,7 @@
     <FujuReferencePackages>false</FujuReferencePackages>
   </PropertyGroup>
 
-  <Import Project="../../src/Tryanks.Fuju.NativeWeb/build/Tryanks.Fuju.NativeWeb.props" />
+  <Import Project="../../src/Tryanks.Fuju.Web/build/Tryanks.Fuju.Web.props" />
   <Import Project="Sdk.props" Sdk="Fuju.Sdk" />
 
   <PropertyGroup>
@@ -17,7 +17,7 @@
 
     <Version>1.0.0</Version>
     <FujuAppName>Showcase</FujuAppName>
-    <FujuBundleIdentifier>dev.tryanks.fuju.nativeweb.showcase</FujuBundleIdentifier>
+    <FujuBundleIdentifier>dev.tryanks.fuju.web.showcase</FujuBundleIdentifier>
   </PropertyGroup>
 
   <ItemGroup>
@@ -25,10 +25,10 @@
     <PackageReference Include="Fuju.Fluent" Version="$(FujuVersion)" />
     <PackageReference Include="Fuju.Icons.Fluent" Version="$(FujuVersion)" />
     <PackageReference Include="Fuju.Native.browser-wasm" Version="$(FujuVersion)" />
-    <ProjectReference Include="../../src/Tryanks.Fuju.NativeWeb/Tryanks.Fuju.NativeWeb.csproj" />
+    <ProjectReference Include="../../src/Tryanks.Fuju.Web/Tryanks.Fuju.Web.csproj" />
   </ItemGroup>
 
-  <Import Project="../../src/Tryanks.Fuju.NativeWeb/build/Tryanks.Fuju.NativeWeb.targets" />
+  <Import Project="../../src/Tryanks.Fuju.Web/build/Tryanks.Fuju.Web.targets" />
   <Import Project="Sdk.targets" Sdk="Fuju.Sdk" />
 
 </Project>

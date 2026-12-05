@@ -1,6 +1,6 @@
 THIRD-PARTY NOTICES
 
-Tryanks.Fuju.NativeWeb uses the following third-party components and bundled assets:
+Tryanks.Fuju.Web uses the following third-party components and bundled assets:
 
 The Rust standard library Rust 1.100.1
 Licence: MIT OR Apache-2.0 (used under MIT)
@@ -102,6 +102,6 @@ Roboto 2.138 (v2.138)
 Licence: Apache-2.0
 Source: https://github.com/googlefonts/roboto-2
 
-Default bundled sans-serif interface font for web applications (`src/Tryanks.Fuju.NativeWeb/fonts/default.ttf`, licensed under Apache-2.0; see LICENSE).
+Default bundled sans-serif interface font for web applications (`src/Tryanks.Fuju.Web/fonts/default.ttf`, licensed under Apache-2.0; see LICENSE).
 
 

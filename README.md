@@ -1,10 +1,10 @@
-# Tryanks.Fuju.NativeWeb
+# Tryanks.Fuju.Web
 
-A browser platform package for Fuju that renders windows through browser DOM, CSS, SVG, and 2D `<canvas>` bitmaps via `IPaintSink`, and hosts text inputs as real `<input>` and `<textarea>` elements via `IPlatformNativeTextFields`.
+A third-party implementation of Fuju's browser platform that draws with the DOM; it is not the official `Fuju.Web` package, which draws with WebGPU or WebGL. It presents windows with DOM elements, CSS, SVG and 2D `<canvas>` bitmaps through `IPaintSink`, and hosts text inputs as real `<input>` and `<textarea>` elements through `IPlatformNativeTextFields`.
 
 ## Usage in an application
 
-Because `<RuntimeIdentifier>browser-wasm</RuntimeIdentifier>` selects the WebAssembly SDK during MSBuild evaluation, import `Fuju.Sdk` explicitly around it and select `Tryanks.Fuju.NativeWeb` with `FujuPlatformPackage`:
+Because `<RuntimeIdentifier>browser-wasm</RuntimeIdentifier>` selects the WebAssembly SDK during MSBuild evaluation, import `Fuju.Sdk` explicitly around it and select `Tryanks.Fuju.Web` with `FujuPlatformPackage`:
 
 ```xml
 <Project>
@@ -15,7 +15,7 @@ Because `<RuntimeIdentifier>browser-wasm</RuntimeIdentifier>` selects the WebAss
   <Import Project="Sdk.props" Sdk="Fuju.Sdk" />
 
   <PropertyGroup>
-    <FujuPlatformPackage>Tryanks.Fuju.NativeWeb</FujuPlatformPackage>
+    <FujuPlatformPackage>Tryanks.Fuju.Web</FujuPlatformPackage>
     <FujuPlatformPackageVersion>1.0.0</FujuPlatformPackageVersion>
   </PropertyGroup>
 
@@ -27,7 +27,7 @@ Keep `[Main]` on your `App` subclass as usual; `Fuju.Sdk` reads `PlatformEntryAt
 
 ## Building
 
-> **Note on local preview dependency:** `global.json` currently pins `"Fuju.Sdk": "0.1.0-nativeweb.2"`, which was packed locally from a branch carrying the `PlatformEntry`, `IPaintSink`, and `IPlatformNativeTextFields` seams and **does not exist on nuget.org**.
+> **Note on the Fuju dependency:** the Fuju version pinned in `global.json` must carry the `PlatformEntry`, `IPaintSink`, and `IPlatformNativeTextFields` seams.
 
 Once published Fuju packages containing those seams are available, update this single line in `global.json`:
 
@@ -41,9 +41,9 @@ Once published Fuju packages containing those seams are available, update this s
 Then restore, build, test, and publish `Showcase`:
 
 ```sh
-dotnet build Tryanks.Fuju.NativeWeb.slnx
-dotnet test --project tests/Tryanks.Fuju.NativeWeb.Tests/Tryanks.Fuju.NativeWeb.Tests.csproj
-dotnet publish tests/Tryanks.Fuju.NativeWeb.Tests/Tryanks.Fuju.NativeWeb.Tests.csproj -c Release -r linux-x64
+dotnet build Tryanks.Fuju.Web.slnx
+dotnet test --project tests/Tryanks.Fuju.Web.Tests/Tryanks.Fuju.Web.Tests.csproj
+dotnet publish tests/Tryanks.Fuju.Web.Tests/Tryanks.Fuju.Web.Tests.csproj -c Release -r linux-x64
 dotnet publish samples/Showcase/Showcase.csproj -c Release -p:FujuPackage=true
 ```
 

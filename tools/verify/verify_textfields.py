@@ -32,7 +32,7 @@ def main():
             multiline: document.querySelectorAll('[data-testid="tf-multiline"]').length,
             a11yInputs: document.querySelectorAll('.fuju-a11y input[data-testid], .fuju-a11y textarea[data-testid]').length,
         })""")
-        print("N7_FIELD_COUNTS:", counts)
+        print("FIELD_COUNTS:", counts)
         assert counts == {"primary": 1, "second": 1, "password": 1, "multiline": 1, "a11yInputs": 0}, f"Unexpected field counts: {counts}"
 
         # 1. Focus, type, backspace, select-all, paste -> bound mirror agrees
@@ -56,9 +56,9 @@ def main():
             const end = el.selectionEnd;
             el.setRangeText(pasteText, start, end, 'end');
             el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste', data: pasteText }));
-        }""", "NativeWeb!")
+        }""", "Web!")
         page.wait_for_function(
-            f"() => document.querySelector({primary_sel!r}).value === 'NativeWeb!' && document.querySelector('[data-fuju-testid=\"tf-mirror\"]').textContent.includes('Mirror=[NativeWeb!]')",
+            f"() => document.querySelector({primary_sel!r}).value === 'Web!' && document.querySelector('[data-fuju-testid=\"tf-mirror\"]').textContent.includes('Mirror=[Web!]')",
             timeout=5000,
         )
 
@@ -167,7 +167,7 @@ def main():
             "password": count_textbox("Password"),
             "multiline": count_textbox("Multiline"),
         }
-        print("N7_AX_COUNTS:", ax_counts)
+        print("FIELD_AX_COUNTS:", ax_counts)
         assert ax_counts == {"primary": 1, "second": 1, "password": 1, "multiline": 1}, f"Duplicate or missing AX textbox nodes: {ax_counts}"
 
         aria_hidden_warns = [l for l in console_logs if "aria-hidden" in l.lower()]
@@ -175,7 +175,7 @@ def main():
         assert not failed_requests, f"Failed requests: {failed_requests}"
         assert not page_errors, f"Page errors: {page_errors}"
         assert not console_errors, f"Console errors: {console_errors}"
-        print("N7_PASS fields=4 passwordReveal=True tab=True echoFree=True axSingle=True")
+        print("TEXT_FIELDS_PASS fields=4 passwordReveal=True tab=True echoFree=True axSingle=True")
 
 
 if __name__ == "__main__":
