@@ -68,16 +68,18 @@
     </ItemGroup>
   </Target>
 
-  <Target Name="_FujuDomWebSetApplicationIdMetadata" Condition="'$(_FujuDomWebApplies)' == 'true'" BeforeTargets="GetAssemblyAttributes">
-    <PropertyGroup>
-      <_FujuDomWebAppId>$(FujuApplicationId)</_FujuDomWebAppId>
-      <_FujuDomWebAppId Condition="'$(_FujuDomWebAppId)' == ''">$(FujuBundleIdentifier)</_FujuDomWebAppId>
-      <_FujuDomWebAppId Condition="'$(_FujuDomWebAppId)' == ''">$(AssemblyName)</_FujuDomWebAppId>
-    </PropertyGroup>
-    <ItemGroup>
-      <AssemblyMetadata Include="Tryanks.Fuju.Web.ApplicationId" Value="$(_FujuDomWebAppId)" />
-    </ItemGroup>
-  </Target>
+  <!--
+    The application's id names its settings in the page's storage. It reaches the program as the runtime configuration
+    option Tryanks.Fuju.Web.ApplicationId: FujuApplicationId, else FujuBundleIdentifier, else the assembly name.
+  -->
+  <PropertyGroup Condition="'$(_FujuDomWebApplies)' == 'true'">
+    <_FujuDomWebAppId>$(FujuApplicationId)</_FujuDomWebAppId>
+    <_FujuDomWebAppId Condition="'$(_FujuDomWebAppId)' == ''">$(FujuBundleIdentifier)</_FujuDomWebAppId>
+    <_FujuDomWebAppId Condition="'$(_FujuDomWebAppId)' == ''">$(AssemblyName)</_FujuDomWebAppId>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(_FujuDomWebApplies)' == 'true' and '$(_FujuDomWebAppId)' != ''">
+    <RuntimeHostConfigurationOption Include="Tryanks.Fuju.Web.ApplicationId" Value="$(_FujuDomWebAppId)" />
+  </ItemGroup>
 
   <Target Name="_FujuDomWebCheckSdk" BeforeTargets="ResolveProjectReferences;Restore;_CheckForInvalidConfigurationAndPlatform" Condition="'$(_FujuDomWebApplies)' == 'true' and '$(UsingMicrosoftNETSdkWebAssembly)' != 'true'">
     <Error Text="$(MSBuildProjectName) is built for the browser ($(RuntimeIdentifier)) without Microsoft.NET.Sdk.WebAssembly. Build with -r browser-wasm when using Fuju.Sdk, or set &lt;RuntimeIdentifier&gt;browser-wasm&lt;/RuntimeIdentifier&gt; before importing Fuju.Sdk's Sdk.props (or import Microsoft.NET.Sdk.WebAssembly)." />

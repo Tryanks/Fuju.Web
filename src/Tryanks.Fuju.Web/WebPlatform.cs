@@ -1,4 +1,3 @@
-using System.Reflection;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using Fuju;
@@ -522,25 +521,22 @@ public sealed class WebPlatform : IPlatform, IPlatformUriLauncher, IPlatformSett
 
     internal string SettingsKey(string key) => (_settingsPrefix ??= ResolveSettingsPrefix()) + ".settings." + key;
 
-    internal static string ResolveSettingsPrefix()
+    /// <summary>The runtime configuration option the build sets to the application's id (Tryanks.Fuju.Web.targets).</summary>
+    internal const string ApplicationIdOption = "Tryanks.Fuju.Web.ApplicationId";
+
+    /// <summary>
+    /// The prefix of the application's keys in the page's storage: the id the build configured, else the entry
+    /// program's name, else <c>app</c>.
+    /// </summary>
+    internal static string ResolveSettingsPrefix() =>
+        ResolveSettingsPrefix(AppContext.GetData(ApplicationIdOption) as string, Environment.GetCommandLineArgs());
+
+    internal static string ResolveSettingsPrefix(string? configured, string[] arguments)
     {
-        Assembly? entry = Assembly.GetEntryAssembly();
-        if (entry is not null)
-        {
-            foreach (AssemblyMetadataAttribute attr in entry.GetCustomAttributes<AssemblyMetadataAttribute>())
-            {
-                if ((string.Equals(attr.Key, "Tryanks.Fuju.Web.ApplicationId", StringComparison.Ordinal) ||
-                     string.Equals(attr.Key, "Fuju.Web.ApplicationId", StringComparison.Ordinal)) &&
-                    !string.IsNullOrWhiteSpace(attr.Value))
-                    return attr.Value.Trim();
-            }
-
-            string? name = entry.GetName().Name;
-            if (!string.IsNullOrWhiteSpace(name) && !string.Equals(name, "Fuju", StringComparison.OrdinalIgnoreCase))
-                return name;
-        }
-
-        return "app";
+        if (!string.IsNullOrWhiteSpace(configured))
+            return configured.Trim();
+        string name = arguments.Length > 0 ? Path.GetFileNameWithoutExtension(arguments[0]) : "";
+        return string.IsNullOrWhiteSpace(name) ? "app" : name;
     }
 
     internal void OnWindowClosed(WebWindow window)

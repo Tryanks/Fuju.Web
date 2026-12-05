@@ -17,6 +17,17 @@ namespace Tryanks.Fuju.Web.Tests.Platform;
 public sealed partial class WebPlatformContractTests
 {
     [TestMethod]
+    public void SettingsAreNamedAfterTheApplicationIdTheBuildConfigures()
+    {
+        string targets = File.ReadAllText(Path.Combine(Build.RepositoryPaths.FindRepoRoot(), "src/Tryanks.Fuju.Web/build/Tryanks.Fuju.Web.targets"));
+        Assert.Contains($"<RuntimeHostConfigurationOption Include=\"{WebPlatform.ApplicationIdOption}\"", targets);
+
+        Assert.AreEqual("org.example.Notes", WebPlatform.ResolveSettingsPrefix(" org.example.Notes ", ["Notes.dll"]));
+        Assert.AreEqual("Notes", WebPlatform.ResolveSettingsPrefix(null, ["Notes.dll"]));
+        Assert.AreEqual("app", WebPlatform.ResolveSettingsPrefix("", []));
+    }
+
+    [TestMethod]
     public void BrowserInteropMatchesJsLibraryOpsCursorsInputModesAndTargets()
     {
         string root = Build.RepositoryPaths.FindRepoRoot();
