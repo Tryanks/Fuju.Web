@@ -44,6 +44,30 @@ addToLibrary({
     FONT: 18,
     TEXT_FIELD: 19,
 
+    // Must match FrameOp in Presentation/FrameOp.cs.
+    OP_RESET: 1,
+    OP_FRAME_CLEAR: 2,
+    OP_BEGIN_NODE: 3,
+    OP_END_NODE: 4,
+    OP_RETAIN_NODE: 5,
+    OP_DROP_NODE: 6,
+    OP_FILL_QUAD: 7,
+    OP_DRAW_SHADOW: 8,
+    OP_DRAW_UNDERLINE: 9,
+    OP_PUSH_CLIP: 10,
+    OP_POP_CLIP: 11,
+    OP_PUSH_LAYER: 12,
+    OP_POP_LAYER: 13,
+    OP_PUSH_TRANSFORM: 14,
+    OP_POP_TRANSFORM: 15,
+    OP_DRAW_GLYPH_SPAN: 16,
+    OP_DRAW_GLYPH_CANVAS: 17,
+    OP_DEFINE_PATH: 18,
+    OP_DRAW_PATH: 19,
+    OP_DRAW_IMAGE: 20,
+    OP_RELEASE_BITMAP: 21,
+    OP_PLACE_TEXT_FIELD: 22,
+
     call(slot, ...args) {
       return FujuNativeWeb.callbacks[slot](...args);
     },
@@ -345,6 +369,8 @@ addToLibrary({
         'touch-action:none;user-select:none;-webkit-user-select:none;outline:none;cursor:' + FujuNativeWeb.CURSORS[w.cursor];
       w.element.insertBefore(surface, w.element.firstChild);
       w.surface = surface;
+      w.nodes = new Map();
+      w.nodes.set(0, surface);
       FujuNativeWeb.attachSurface(w);
       return surface;
     },
@@ -885,24 +911,407 @@ addToLibrary({
       });
     },
 
+    rgbaCss(r, g, b, a) {
+      if (a <= 0) return 'transparent';
+      if (a >= 255) return 'rgb(' + r + ',' + g + ',' + b + ')';
+      return 'rgba(' + r + ',' + g + ',' + b + ',' + (a / 255).toFixed(4) + ')';
+    },
+
+    radiiCss(tl, tr, br, bl) {
+      if (tl === 0 && tr === 0 && br === 0 && bl === 0) return '0px';
+      return tl + 'px ' + tr + 'px ' + br + 'px ' + bl + 'px';
+    },
+
+    setStyle(el, prop, value) {
+      if (el.style[prop] !== value) el.style[prop] = value;
+    },
+
+    dropNodeElement(w, el) {
+      if (!el) return;
+      if (el.__fujuNodeId) w.nodes.delete(el.__fujuNodeId);
+      const children = el.children;
+      for (let i = 0; i < children.length; i++) {
+        FujuNativeWeb.dropNodeElement(w, children[i]);
+      }
+    },
+
+    pruneChildren(w, container, keepCount) {
+      while (container.children.length > keepCount) {
+        const last = container.lastElementChild;
+        if (!last) break;
+        FujuNativeWeb.dropNodeElement(w, last);
+        last.remove();
+      }
+    },
+
+    reconcileElement(parentFrame, kind, tag, isSvg) {
+      const parent = parentFrame.el;
+      const existing = parent.children[parentFrame.cursor];
+      if (existing && existing.__fujuKind === kind) {
+        parentFrame.cursor++;
+        return existing;
+      }
+      const el = isSvg
+        ? document.createElementNS('http://www.w3.org/2000/svg', tag)
+        : document.createElement(tag);
+      el.__fujuKind = kind;
+      if (kind !== 'node' && kind !== 'clip' && kind !== 'layer' && kind !== 'transform' && kind !== 'field') {
+        el.setAttribute('aria-hidden', 'true');
+      }
+      if (existing) {
+        if (existing.__fujuKind === 'node' || existing.__fujuKind === 'field') parent.insertBefore(el, existing);
+        else parent.replaceChild(el, existing);
+      } else {
+        parent.appendChild(el);
+      }
+      parentFrame.cursor++;
+      return el;
+    },
+
+    reconcileNodeElement(w, parentFrame, id) {
+      const parent = parentFrame.el;
+      const existing = parent.children[parentFrame.cursor];
+      let el = w.nodes.get(id);
+      if (!el) {
+        el = document.createElement('div');
+        el.className = 'fuju-node';
+        el.__fujuKind = 'node';
+        el.__fujuNodeId = id;
+        el.style.cssText = 'position:absolute;overflow:visible;pointer-events:none;user-select:none;-webkit-user-select:none;';
+        w.nodes.set(id, el);
+      }
+      if (existing !== el) {
+        if (existing) parent.insertBefore(el, existing);
+        else parent.appendChild(el);
+      }
+      parentFrame.cursor++;
+      return el;
+    },
+
     applyFrame(surfaceId, opsPtr, opsLength, stringsPtr, stringChars) {
       const w = FujuNativeWeb.windows.get(surfaceId) || FujuNativeWeb.popups.get(surfaceId);
       if (!w || w.closed || !w.surface || opsLength <= 0) return;
+      if (!w.nodes) {
+        w.nodes = new Map();
+        w.nodes.set(0, w.surface);
+      }
+
+      const prevActive = document.activeElement;
+      const restoreNativeField = FujuNativeWeb.isNativeFieldTarget(prevActive) && w.element && w.element.contains(prevActive);
+      const prevSelStart = restoreNativeField && typeof prevActive.selectionStart === 'number' ? prevActive.selectionStart : null;
+      const prevSelEnd = restoreNativeField && typeof prevActive.selectionEnd === 'number' ? prevActive.selectionEnd : null;
+
+      const dv = new DataView(HEAPU8.buffer);
+      const u16Base = stringsPtr >> 1;
+      const readString = (offset, length) => {
+        if (length <= 0 || stringsPtr === 0 || offset < 0 || offset + length > stringChars) return '';
+        return UTF16ToString(stringsPtr + (offset << 1), length * 2);
+      };
+      void u16Base;
+
+      const stack = [{ el: w.surface, cursor: 0, ox: 0, oy: 0 }];
       const end = opsPtr + opsLength;
       let p = opsPtr;
+
       while (p < end) {
         const op = HEAPU8[p++];
-        if (op === 1) {
-          w.surface.replaceChildren();
-        } else if (op === 2) {
-          const r = HEAPU8[p++], g = HEAPU8[p++], b = HEAPU8[p++], a = HEAPU8[p++];
-          w.surface.style.backgroundColor = 'rgba(' + r + ',' + g + ',' + b + ',' + (a / 255).toFixed(4) + ')';
-        } else {
-          break;
+        const top = stack[stack.length - 1];
+        switch (op) {
+          case FujuNativeWeb.OP_RESET: {
+            w.surface.replaceChildren();
+            w.nodes.clear();
+            w.nodes.set(0, w.surface);
+            top.cursor = 0;
+            top.ox = 0;
+            top.oy = 0;
+            break;
+          }
+          case FujuNativeWeb.OP_FRAME_CLEAR: {
+            const r = HEAPU8[p++], g = HEAPU8[p++], b = HEAPU8[p++], a = HEAPU8[p++];
+            FujuNativeWeb.setStyle(w.surface, 'backgroundColor', FujuNativeWeb.rgbaCss(r, g, b, a));
+            break;
+          }
+          case FujuNativeWeb.OP_BEGIN_NODE: {
+            const id = dv.getInt32(p, true); p += 4;
+            const x = dv.getFloat32(p, true); p += 4;
+            const y = dv.getFloat32(p, true); p += 4;
+            const width = dv.getFloat32(p, true); p += 4;
+            const height = dv.getFloat32(p, true); p += 4;
+            const testOff = dv.getInt32(p, true); p += 4;
+            const testLen = dv.getInt32(p, true); p += 4;
+            const el = FujuNativeWeb.reconcileNodeElement(w, top, id);
+            FujuNativeWeb.setStyle(el, 'left', (x - top.ox) + 'px');
+            FujuNativeWeb.setStyle(el, 'top', (y - top.oy) + 'px');
+            FujuNativeWeb.setStyle(el, 'width', width + 'px');
+            FujuNativeWeb.setStyle(el, 'height', height + 'px');
+            if (testLen > 0) {
+              const testId = readString(testOff, testLen);
+              if (el.getAttribute('data-fuju-testid') !== testId) el.setAttribute('data-fuju-testid', testId);
+            } else if (el.hasAttribute('data-fuju-testid')) {
+              el.removeAttribute('data-fuju-testid');
+            }
+            stack.push({ el, cursor: 0, ox: 0, oy: 0 });
+            break;
+          }
+          case FujuNativeWeb.OP_END_NODE: {
+            const finished = stack.pop();
+            FujuNativeWeb.pruneChildren(w, finished.el, finished.cursor);
+            break;
+          }
+          case FujuNativeWeb.OP_RETAIN_NODE: {
+            const id = dv.getInt32(p, true); p += 4;
+            const x = dv.getFloat32(p, true); p += 4;
+            const y = dv.getFloat32(p, true); p += 4;
+            const el = FujuNativeWeb.reconcileNodeElement(w, top, id);
+            FujuNativeWeb.setStyle(el, 'left', (x - top.ox) + 'px');
+            FujuNativeWeb.setStyle(el, 'top', (y - top.oy) + 'px');
+            break;
+          }
+          case FujuNativeWeb.OP_DROP_NODE: {
+            const id = dv.getInt32(p, true); p += 4;
+            const dropped = w.nodes.get(id);
+            if (dropped) {
+              FujuNativeWeb.dropNodeElement(w, dropped);
+              dropped.remove();
+            }
+            break;
+          }
+          case FujuNativeWeb.OP_FILL_QUAD: {
+            const x = dv.getFloat32(p, true); p += 4;
+            const y = dv.getFloat32(p, true); p += 4;
+            const width = dv.getFloat32(p, true); p += 4;
+            const height = dv.getFloat32(p, true); p += 4;
+            const bgR = HEAPU8[p++], bgG = HEAPU8[p++], bgB = HEAPU8[p++], bgA = HEAPU8[p++];
+            const bdR = HEAPU8[p++], bdG = HEAPU8[p++], bdB = HEAPU8[p++], bdA = HEAPU8[p++];
+            const bwL = dv.getFloat32(p, true); p += 4;
+            const bwT = dv.getFloat32(p, true); p += 4;
+            const bwR = dv.getFloat32(p, true); p += 4;
+            const bwB = dv.getFloat32(p, true); p += 4;
+            const rTL = dv.getFloat32(p, true); p += 4;
+            const rTR = dv.getFloat32(p, true); p += 4;
+            const rBR = dv.getFloat32(p, true); p += 4;
+            const rBL = dv.getFloat32(p, true); p += 4;
+
+            const el = FujuNativeWeb.reconcileElement(top, 'quad', 'div', false);
+            if (!el.__fujuStyled) {
+              el.className = 'fuju-quad';
+              el.style.cssText = 'position:absolute;box-sizing:border-box;pointer-events:none;user-select:none;-webkit-user-select:none;';
+              el.__fujuStyled = true;
+            }
+            FujuNativeWeb.setStyle(el, 'left', (x - top.ox) + 'px');
+            FujuNativeWeb.setStyle(el, 'top', (y - top.oy) + 'px');
+            FujuNativeWeb.setStyle(el, 'width', width + 'px');
+            FujuNativeWeb.setStyle(el, 'height', height + 'px');
+            FujuNativeWeb.setStyle(el, 'backgroundColor', FujuNativeWeb.rgbaCss(bgR, bgG, bgB, bgA));
+            if (bdA > 0 && (bwL > 0 || bwT > 0 || bwR > 0 || bwB > 0)) {
+              FujuNativeWeb.setStyle(el, 'borderStyle', 'solid');
+              FujuNativeWeb.setStyle(el, 'borderColor', FujuNativeWeb.rgbaCss(bdR, bdG, bdB, bdA));
+              FujuNativeWeb.setStyle(el, 'borderWidth', bwT + 'px ' + bwR + 'px ' + bwB + 'px ' + bwL + 'px');
+            } else {
+              FujuNativeWeb.setStyle(el, 'borderStyle', 'none');
+              FujuNativeWeb.setStyle(el, 'borderWidth', '0px');
+            }
+            FujuNativeWeb.setStyle(el, 'borderRadius', FujuNativeWeb.radiiCss(rTL, rTR, rBR, rBL));
+            break;
+          }
+          case FujuNativeWeb.OP_DRAW_SHADOW: {
+            const x = dv.getFloat32(p, true); p += 4;
+            const y = dv.getFloat32(p, true); p += 4;
+            const width = dv.getFloat32(p, true); p += 4;
+            const height = dv.getFloat32(p, true); p += 4;
+            const rTL = dv.getFloat32(p, true); p += 4;
+            const rTR = dv.getFloat32(p, true); p += 4;
+            const rBR = dv.getFloat32(p, true); p += 4;
+            const rBL = dv.getFloat32(p, true); p += 4;
+            const offX = dv.getFloat32(p, true); p += 4;
+            const offY = dv.getFloat32(p, true); p += 4;
+            const blur = dv.getFloat32(p, true); p += 4;
+            const spread = dv.getFloat32(p, true); p += 4;
+            const r = HEAPU8[p++], g = HEAPU8[p++], b = HEAPU8[p++], a = HEAPU8[p++];
+            const inset = HEAPU8[p++] !== 0;
+
+            const el = FujuNativeWeb.reconcileElement(top, 'shadow', 'div', false);
+            if (!el.__fujuStyled) {
+              el.className = 'fuju-shadow';
+              el.style.cssText = 'position:absolute;background:transparent;pointer-events:none;user-select:none;-webkit-user-select:none;';
+              el.__fujuStyled = true;
+            }
+            FujuNativeWeb.setStyle(el, 'left', (x - top.ox) + 'px');
+            FujuNativeWeb.setStyle(el, 'top', (y - top.oy) + 'px');
+            FujuNativeWeb.setStyle(el, 'width', width + 'px');
+            FujuNativeWeb.setStyle(el, 'height', height + 'px');
+            FujuNativeWeb.setStyle(el, 'borderRadius', FujuNativeWeb.radiiCss(rTL, rTR, rBR, rBL));
+            FujuNativeWeb.setStyle(el, 'boxShadow', (inset ? 'inset ' : '') + offX + 'px ' + offY + 'px ' + blur + 'px ' + spread + 'px ' + FujuNativeWeb.rgbaCss(r, g, b, a));
+            break;
+          }
+          case FujuNativeWeb.OP_DRAW_UNDERLINE: {
+            const x = dv.getFloat32(p, true); p += 4;
+            const y = dv.getFloat32(p, true); p += 4;
+            const width = dv.getFloat32(p, true); p += 4;
+            const height = dv.getFloat32(p, true); p += 4;
+            const r = HEAPU8[p++], g = HEAPU8[p++], b = HEAPU8[p++], a = HEAPU8[p++];
+            const wavy = HEAPU8[p++] !== 0;
+            const colorCss = FujuNativeWeb.rgbaCss(r, g, b, a);
+            if (!wavy) {
+              const el = FujuNativeWeb.reconcileElement(top, 'underline', 'div', false);
+              if (!el.__fujuStyled) {
+                el.className = 'fuju-underline';
+                el.style.cssText = 'position:absolute;pointer-events:none;user-select:none;-webkit-user-select:none;';
+                el.__fujuStyled = true;
+              }
+              FujuNativeWeb.setStyle(el, 'left', (x - top.ox) + 'px');
+              FujuNativeWeb.setStyle(el, 'top', (y - top.oy) + 'px');
+              FujuNativeWeb.setStyle(el, 'width', width + 'px');
+              FujuNativeWeb.setStyle(el, 'height', Math.max(1, height) + 'px');
+              FujuNativeWeb.setStyle(el, 'backgroundColor', colorCss);
+            } else {
+              const svg = FujuNativeWeb.reconcileElement(top, 'underline-wavy', 'svg', true);
+              svg.setAttribute('class', 'fuju-underline-wavy');
+              const strokeW = Math.max(1, height * 0.55);
+              const waveH = Math.max(3, height * 2);
+              const period = Math.max(4, waveH * 1.4);
+              svg.style.cssText = 'position:absolute;left:' + (x - top.ox) + 'px;top:' + (y - top.oy - strokeW) +
+                'px;width:' + width + 'px;height:' + waveH + 'px;overflow:visible;pointer-events:none;';
+              let path = svg.firstChild;
+              if (!path || path.tagName !== 'path') {
+                path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+                svg.replaceChildren(path);
+              }
+              let d = 'M 0 ' + (waveH * 0.5).toFixed(2);
+              const half = period * 0.5;
+              const amp = waveH * 0.4;
+              const midY = waveH * 0.5;
+              for (let cur = 0, step = 0; cur < width; cur += half, step++) {
+                const next = Math.min(width, cur + half);
+                const cpY = (step & 1) === 0 ? midY - amp : midY + amp;
+                d += ' Q ' + ((cur + next) * 0.5).toFixed(2) + ' ' + cpY.toFixed(2) + ' ' + next.toFixed(2) + ' ' + midY.toFixed(2);
+              }
+              path.setAttribute('d', d);
+              path.setAttribute('fill', 'none');
+              path.setAttribute('stroke', colorCss);
+              path.setAttribute('stroke-width', strokeW.toFixed(2));
+            }
+            break;
+          }
+          case FujuNativeWeb.OP_PUSH_CLIP: {
+            const x = dv.getFloat32(p, true); p += 4;
+            const y = dv.getFloat32(p, true); p += 4;
+            const width = dv.getFloat32(p, true); p += 4;
+            const height = dv.getFloat32(p, true); p += 4;
+            const rTL = dv.getFloat32(p, true); p += 4;
+            const rTR = dv.getFloat32(p, true); p += 4;
+            const rBR = dv.getFloat32(p, true); p += 4;
+            const rBL = dv.getFloat32(p, true); p += 4;
+            const el = FujuNativeWeb.reconcileElement(top, 'clip', 'div', false);
+            if (!el.__fujuStyled) {
+              el.className = 'fuju-clip';
+              el.style.cssText = 'position:absolute;overflow:hidden;pointer-events:none;';
+              el.__fujuStyled = true;
+            }
+            FujuNativeWeb.setStyle(el, 'left', (x - top.ox) + 'px');
+            FujuNativeWeb.setStyle(el, 'top', (y - top.oy) + 'px');
+            FujuNativeWeb.setStyle(el, 'width', width + 'px');
+            FujuNativeWeb.setStyle(el, 'height', height + 'px');
+            FujuNativeWeb.setStyle(el, 'borderRadius', FujuNativeWeb.radiiCss(rTL, rTR, rBR, rBL));
+            stack.push({ el, cursor: 0, ox: x, oy: y });
+            break;
+          }
+          case FujuNativeWeb.OP_POP_CLIP: {
+            const finished = stack.pop();
+            FujuNativeWeb.pruneChildren(w, finished.el, finished.cursor);
+            break;
+          }
+          case FujuNativeWeb.OP_PUSH_LAYER: {
+            const flags = HEAPU8[p++];
+            const opacity = dv.getFloat32(p, true); p += 4;
+            const hasBounds = (flags & 1) !== 0;
+            let x = top.ox, y = top.oy, width = 0, height = 0, rTL = 0, rTR = 0, rBR = 0, rBL = 0;
+            if (hasBounds) {
+              x = dv.getFloat32(p, true); p += 4;
+              y = dv.getFloat32(p, true); p += 4;
+              width = dv.getFloat32(p, true); p += 4;
+              height = dv.getFloat32(p, true); p += 4;
+              rTL = dv.getFloat32(p, true); p += 4;
+              rTR = dv.getFloat32(p, true); p += 4;
+              rBR = dv.getFloat32(p, true); p += 4;
+              rBL = dv.getFloat32(p, true); p += 4;
+            }
+            let backdropBlur = 0, contentBlur = 0;
+            if ((flags & 2) !== 0) { backdropBlur = dv.getFloat32(p, true); p += 4; }
+            if ((flags & 4) !== 0) { contentBlur = dv.getFloat32(p, true); p += 4; }
+
+            const el = FujuNativeWeb.reconcileElement(top, 'layer', 'div', false);
+            if (!el.__fujuStyled) {
+              el.className = 'fuju-layer';
+              el.style.cssText = 'position:absolute;pointer-events:none;';
+              el.__fujuStyled = true;
+            }
+            if (hasBounds) {
+              FujuNativeWeb.setStyle(el, 'left', (x - top.ox) + 'px');
+              FujuNativeWeb.setStyle(el, 'top', (y - top.oy) + 'px');
+              FujuNativeWeb.setStyle(el, 'width', width + 'px');
+              FujuNativeWeb.setStyle(el, 'height', height + 'px');
+              FujuNativeWeb.setStyle(el, 'overflow', 'hidden');
+              FujuNativeWeb.setStyle(el, 'borderRadius', FujuNativeWeb.radiiCss(rTL, rTR, rBR, rBL));
+            } else {
+              FujuNativeWeb.setStyle(el, 'left', '0px');
+              FujuNativeWeb.setStyle(el, 'top', '0px');
+              FujuNativeWeb.setStyle(el, 'width', contentBlur > 0 ? '100%' : '0px');
+              FujuNativeWeb.setStyle(el, 'height', contentBlur > 0 ? '100%' : '0px');
+              FujuNativeWeb.setStyle(el, 'overflow', 'visible');
+              FujuNativeWeb.setStyle(el, 'borderRadius', '0px');
+            }
+            FujuNativeWeb.setStyle(el, 'opacity', opacity >= 1 ? '1' : opacity.toFixed(4));
+            const bd = backdropBlur > 0 ? 'blur(' + backdropBlur.toFixed(2) + 'px)' : 'none';
+            const ct = contentBlur > 0 ? 'blur(' + contentBlur.toFixed(2) + 'px)' : 'none';
+            FujuNativeWeb.setStyle(el, 'backdropFilter', bd);
+            FujuNativeWeb.setStyle(el, 'webkitBackdropFilter', bd);
+            FujuNativeWeb.setStyle(el, 'filter', ct);
+            stack.push({ el, cursor: 0, ox: hasBounds ? x : top.ox, oy: hasBounds ? y : top.oy });
+            break;
+          }
+          case FujuNativeWeb.OP_POP_LAYER: {
+            const finished = stack.pop();
+            FujuNativeWeb.pruneChildren(w, finished.el, finished.cursor);
+            break;
+          }
+          case FujuNativeWeb.OP_PUSH_TRANSFORM: {
+            const tx = dv.getFloat32(p, true); p += 4;
+            const ty = dv.getFloat32(p, true); p += 4;
+            const scale = dv.getFloat32(p, true); p += 4;
+            const px = dv.getFloat32(p, true); p += 4;
+            const py = dv.getFloat32(p, true); p += 4;
+            const el = FujuNativeWeb.reconcileElement(top, 'transform', 'div', false);
+            if (!el.__fujuStyled) {
+              el.className = 'fuju-transform';
+              el.style.cssText = 'position:absolute;left:0;top:0;width:0;height:0;overflow:visible;pointer-events:none;';
+              el.__fujuStyled = true;
+            }
+            FujuNativeWeb.setStyle(el, 'transformOrigin', (px - top.ox) + 'px ' + (py - top.oy) + 'px');
+            FujuNativeWeb.setStyle(el, 'transform', 'translate(' + tx + 'px,' + ty + 'px) scale(' + scale + ')');
+            stack.push({ el, cursor: 0, ox: top.ox, oy: top.oy });
+            break;
+          }
+          case FujuNativeWeb.OP_POP_TRANSFORM: {
+            const finished = stack.pop();
+            FujuNativeWeb.pruneChildren(w, finished.el, finished.cursor);
+            break;
+          }
+          default: {
+            p = end;
+            break;
+          }
         }
       }
-      void stringsPtr;
-      void stringChars;
+
+      FujuNativeWeb.pruneChildren(w, w.surface, stack[0].cursor);
+
+      if (restoreNativeField && prevActive.isConnected && document.activeElement !== prevActive) {
+        prevActive.focus({ preventScroll: true });
+        if (prevSelStart !== null && prevSelEnd !== null && typeof prevActive.setSelectionRange === 'function') {
+          try { prevActive.setSelectionRange(prevSelStart, prevSelEnd); } catch (_) { }
+        }
+      }
     },
   },
 
