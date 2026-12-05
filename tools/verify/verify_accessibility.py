@@ -1,6 +1,6 @@
 """The Accessibility tab read back from the browser's accessibility tree (see README.md): the focus that assistive
-technology sees follows Fuju's, typing and a composition keep the field and every mirror element in place, and each
-control has its role and state, once."""
+technology sees follows Fuju's, typing and a composition keep the field and every mirror element in place, keys on a
+mirror element act once, and each control has its role and state, once."""
 
 import os
 import sys
@@ -270,6 +270,55 @@ def main():
             page.keyboard.press("Escape")
             wait(lambda: page.evaluate("() => !" + mirror("a11y-date") + ".hasAttribute('aria-controls')"), "aria-controls to go with the popup")
 
+        def settled(expression, what):
+            """The expression becomes true and stays so: a key that acted twice would undo its own change."""
+            wait(lambda: page.evaluate(expression), what)
+            time.sleep(0.4)
+            assert page.evaluate(expression), what + " (and stay so)"
+
+        def keys_act_once():
+            # Keys reach Fuju from the mirror element that has the focus, and act once: the browser's own action for
+            # them (a click on Enter or Space, a scroll on the arrows) is prevented.
+            toggle, agree = mirror("a11y-toggle"), mirror("a11y-agree")
+            tab_to("a11y-toggle")
+            pressed = page.evaluate(f"() => {toggle}.getAttribute('aria-pressed')")
+            page.keyboard.press("Space")
+            settled(f"() => {toggle}.getAttribute('aria-pressed') === '{'false' if pressed == 'true' else 'true'}'", "Space to toggle the button once")
+            # Keys Fuju leaves to the page keep no action of the browser's on a mirror element either.
+            kept = page.evaluate("""() => ['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown']
+                .filter(key => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })))""")
+            assert not kept, f"keys on the toggle button's mirror element kept the browser's action: {kept}"
+            if focused_test_id() != "a11y-toggle":
+                tab_to("a11y-toggle")
+            tab_to("a11y-agree")
+            checked = page.evaluate(f"() => {agree}.checked")
+            page.keyboard.press("Space")
+            settled(f"() => {agree}.checked === {'false' if checked else 'true'}", "Space to check or uncheck the check box once")
+            tab_to("a11y-fruits")
+            selected = "() => Array.from(" + mirror("a11y-fruits") + ".querySelectorAll('[role=option][aria-selected=true]')).map(o => o.textContent).join()"
+            before = page.evaluate(selected)
+            page.keyboard.press("ArrowDown")
+            settled(f"() => ({selected})() !== {before!r} && ({selected})().split(',').length === 1", "ArrowDown to select the next option once")
+            check_focus("ArrowDown in the list box")
+            assert focused_test_id() == "a11y-fruits" or page.evaluate("() => document.activeElement.getAttribute('role')") == "option", \
+                "the focus left the list box"
+            scroll = "() => [document.scrollingElement.scrollTop, document.querySelector('.fuju-a11y').scrollTop]"
+            assert page.evaluate(scroll) == [0, 0], f"an arrow scrolled the page: {page.evaluate(scroll)}"
+            tab_to("a11y-menu")
+            page.keyboard.press("Enter")
+            menu = "document.querySelector('.fuju-a11y [role=menu]')"
+            settled(f"() => !!{menu} && !!{menu}.querySelector('[role=menuitem]')", "Enter to open the menu once")
+            check_focus("the open menu")
+            first = page.evaluate("() => document.activeElement.textContent")
+            assert page.evaluate("() => document.activeElement.getAttribute('role')") == "menuitem", "the focus is not on a menu item"
+            page.keyboard.press("ArrowDown")
+            check_focus("ArrowDown in the menu")
+            wait(lambda: page.evaluate("() => document.activeElement.textContent") != first, "ArrowDown to move to the next item")
+            page.keyboard.press("Escape")
+            wait(lambda: page.evaluate(f"() => !{menu}"), "Escape to close the menu")
+            check_focus("the menu closed")
+            assert focused_test_id() == "a11y-menu", f"the focus is not back on the menu's button: {focused_test_id()}"
+
         def exposed_once():
             # The painted elements are hidden from assistive technology, all but the native fields, which no mirror
             # element duplicates; each field is owned by its place in the mirror, so it is read where it is.
@@ -326,6 +375,7 @@ def main():
         checks.run("focus follows Fuju's on every Tab, never inside aria-hidden", focus_follows_tab)
         checks.run("typing keeps the field, the focus and every mirror element", typing_keeps_elements)
         checks.run("a composition commits in place", composition_commits)
+        checks.run("keys on a mirror element reach Fuju and act once", keys_act_once)
         if not checks.failures:
             app.assert_clean()
         source = "CDP accessibility tree and DOM" if tree.cdp else "DOM"
