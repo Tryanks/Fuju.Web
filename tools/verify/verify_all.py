@@ -60,7 +60,7 @@ def main():
         assert struct["sceneCanvases"] == 0, f"Unexpected scene canvases: {struct}"
         assert struct["textSpans"] > 10, f"Expected real DOM text spans: {struct}"
 
-        nav_ids = ["tab-typography", "tab-controls", "tab-textfields", "tab-list", "tab-overlays", "tab-graphics", "theme-toggle"]
+        nav_ids = ["tab-typography", "tab-controls", "tab-textfields", "tab-list", "tab-overlays", "tab-graphics", "tab-a11y", "theme-toggle"]
         nav_boxes = {}
         for tid in nav_ids:
             b = get_box(page, f'[data-fuju-testid="{tid}"]')
@@ -275,7 +275,7 @@ def main():
         save_shot(page, args.screenshots_dir, "07-graphics-dark.png")
 
         app.assert_clean()
-        print(f"SHOWCASE_PASS browser={args.browser} tabs=6 theme=dark graphics=ok list_virtualized=ok textfields=ok typography=ok")
+        print(f"SHOWCASE_PASS browser={args.browser} tabs=7 theme=dark graphics=ok list_virtualized=ok textfields=ok typography=ok")
 
 
 if __name__ == "__main__":

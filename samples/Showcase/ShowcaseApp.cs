@@ -23,6 +23,7 @@ public sealed partial class ShowcaseShell : Component
         ("tab-list", "List"),
         ("tab-overlays", "Overlays"),
         ("tab-graphics", "Graphics"),
+        ("tab-a11y", "Accessibility"),
     ];
 
     private readonly TypographyPage _typographyPage = new();
@@ -31,6 +32,7 @@ public sealed partial class ShowcaseShell : Component
     private readonly ListPage _listPage = new();
     private readonly OverlaysPage _overlaysPage = new();
     private readonly GraphicsPage _graphicsPage = new();
+    private readonly AccessibilityPage _accessibilityPage = new();
 
     [State] public partial int ActiveTab { get; set; }
     [State] public partial bool IsDark { get; set; }
@@ -46,7 +48,8 @@ public sealed partial class ShowcaseShell : Component
                     2 => _textFieldsPage,
                     3 => _listPage,
                     4 => _overlaysPage,
-                    _ => _graphicsPage,
+                    5 => _graphicsPage,
+                    _ => _accessibilityPage,
                 })
             )
             .Padding(20)
