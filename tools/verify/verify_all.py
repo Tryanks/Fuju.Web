@@ -34,9 +34,12 @@ def main():
     parser = argument_parser()
     parser.add_argument("--screenshots-dir", default="")
     parser.add_argument("--nav-boxes-out", default="")
+    parser.add_argument("--content-hint", default="use", choices=("use", "verify", "ignore"),
+                        help="verify: the sinks check every node they keep against its content and log a difference")
     args = parser.parse_args()
 
-    with open_app(args.site_dir, args.browser, viewport=(1280, 720)) as app:
+    debug = {"contentHint": args.content_hint} if args.content_hint != "use" else None
+    with open_app(args.site_dir, args.browser, viewport=(1280, 720), debug=debug) as app:
         page = app.page
         print("BROWSER:", args.browser)
 

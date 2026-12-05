@@ -1,8 +1,9 @@
 """What a frame sends while only one node changes, and what the page does with it (see README.md).
 
-The Graphics tab's busy ring animates; every other node stays as it is. The page is opened three times: with the
+The Graphics tab's busy ring animates, a change of paint only; every other node stays as it is. The page is opened three times: with the
 sinks using the core's hint of which nodes changed (as an application runs), with the sinks checking each node they
-keep against its content (verify), and with the hint ignored. Each frame's numbers come from the page's frame log.
+keep against its content (verify), and with the hint ignored. Each frame's numbers come from the page's frame log. The frames of a scroll, a layout change, are then printed with
+and without the hint.
 """
 
 import os
@@ -66,6 +67,32 @@ def sample(site_dir, browser, hint):
         return result
 
 
+def sample_scroll(site_dir, browser, hint):
+    """The frames of the List tab's list scrolled by the wheel: a layout inside it, which marks it and every node up
+    to the root as changed, so only what the scroll did not reach can be kept."""
+    debug = {"frameLog": True}
+    if hint != "use":
+        debug["contentHint"] = hint
+    with open_app(site_dir, browser, viewport=(1280, 720), debug=debug) as app:
+        page = app.page
+        click_center(page, '[data-fuju-testid="tab-list"]')
+        page.locator('[data-fuju-testid="list-row-0"]').wait_for(state="attached", timeout=10000)
+        box = page.locator('[data-fuju-testid="list-virtual"]').bounding_box()
+        page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        page.wait_for_timeout(400)
+        page.evaluate("() => { FujuDomWebDebug.frameLog.length = 0; }")
+        for _ in range(12):
+            page.mouse.wheel(0, 40)
+            page.wait_for_timeout(50)
+        page.wait_for_timeout(300)
+        frames = page.evaluate("""() => {
+            const main = Number(document.querySelector('.fuju-main-window').getAttribute('data-fuju-window-id'));
+            return FujuDomWebDebug.frameLog.filter(f => f.surface === main);
+        }""")
+        app.assert_clean()
+        return frames
+
+
 def main():
     args = argument_parser().parse_args()
     rows = {}
@@ -92,6 +119,13 @@ def main():
     assert use["kept"] > 0 and use["contentOps"] < ignore["contentOps"], f"The hint kept nothing: {use} against {ignore}"
     assert use["bytes"] < ignore["bytes"], f"The hint saved no bytes: {use} against {ignore}"
     assert verify["kept"] == use["kept"], f"Verify kept other nodes than the hint: {verify} against {use}"
+    for hint in ("use", "ignore"):
+        frames = sample_scroll(args.site_dir, args.browser, hint)
+        assert len(frames) >= 3, f"scroll {hint}: only {len(frames)} frames"
+        print(f"FRAMES {args.browser} scroll {hint}: frames={len(frames)} "
+              f"bytes={statistics.median(f['bytes'] for f in frames)} chars={statistics.median(f['chars'] for f in frames)} "
+              f"contentOps={statistics.median(f['contentOps'] for f in frames)} begun={statistics.median(f['begun'] for f in frames)} "
+              f"kept={statistics.median(f['kept'] for f in frames)} retained={statistics.median(f['retained'] for f in frames)}")
     print(f"FRAMES_PASS browser={args.browser} bytes {ignore['bytes']}->{use['bytes']} contentOps {ignore['contentOps']}->{use['contentOps']}")
 
 
