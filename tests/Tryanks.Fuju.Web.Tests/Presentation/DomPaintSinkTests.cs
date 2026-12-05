@@ -370,8 +370,52 @@ public sealed class DomPaintSinkTests
         Assert.AreEqual(0, bytes);
     }
 
+    [TestMethod]
+    public void FramesForThePageReaderAreWrittenOut()
+    {
+        // The frames a varied window paints, for tools/verify/check_frame_reader.mjs: it applies them with the page's
+        // own reader (fuju_domweb.lib.js) and compares the elements of the last, full frame with the counts below.
+        StackLayout box = null!;
+        using var ui = DomSinkHarness.Open(() =>
+        {
+            box = UI.Stack().Width(40).Height(20).Background(Red).CornerRadius(4);
+            return UI.Column(
+                UI.Text("Frame reader fixtures"),
+                UI.Text(UI.Span("bold").Bold(), UI.Span(" and "), UI.Span("underlined").Underline()),
+                UI.Text("\u05E9\u05DC\u05D5\u05DD").TextDirection(TextDirection.RightToLeft),
+                UI.Stack(box).Clip().Width(60).Height(30).Opacity(0.5f),
+                new SteadyPainter()).Gap(4);
+        });
+        ui.Decoder.Recording = true;
+        ui.ForceFullRepaint();
+        box.Background(Green);
+        ui.Settle();
+        ui.ForceFullRepaint();
+
+        string directory = Path.Combine(Build.RepositoryPaths.FindRepoRoot(), "artifacts", "frame-fixtures");
+        if (Directory.Exists(directory))
+            Directory.Delete(directory, recursive: true);
+        Directory.CreateDirectory(directory);
+        List<(byte[] Ops, string Strings)> frames = ui.Decoder.Recorded;
+        Assert.IsGreaterThanOrEqualTo(3, frames.Count);
+        for (int i = 0; i < frames.Count; i++)
+        {
+            File.WriteAllBytes(Path.Combine(directory, $"{i:D3}.ops"), frames[i].Ops);
+            File.WriteAllBytes(Path.Combine(directory, $"{i:D3}.strings"), Encoding.Unicode.GetBytes(frames[i].Strings));
+        }
+
+        FrameOpCounts last = ui.Decoder.LastCounts;
+        Assert.AreEqual(1, last.Reset);
+        Assert.IsGreaterThan(0, last.DrawGlyphSpan);
+        Assert.IsGreaterThan(0, last.DrawGlyphImage);
+        Assert.IsGreaterThan(0, last.DrawPath);
+        Assert.IsGreaterThan(0, last.PushClip);
+        File.WriteAllText(Path.Combine(directory, "expect.json"), string.Create(CultureInfo.InvariantCulture,
+            $$"""{"frames":{{frames.Count}},"text":{{last.DrawGlyphSpan}},"glyphImage":{{last.DrawGlyphImage}},"svg":{{last.DrawPath}},"image":{{last.DrawImage}},"quad":{{last.FillQuad}},"shadow":{{last.DrawShadow}},"clip":{{last.PushClip}},"layer":{{last.PushLayer}},"node":{{last.BeginNode}}}"""));
+    }
+
     // Paints the sink's costlier primitives: a glyph run without text, a path built while painting, an immutable path
-    // and an image.
+    // and an image; and a shadow.
     private sealed class SteadyPainter : global::Fuju.Layout
     {
         private readonly ShapedGlyph[] _glyphs =
@@ -395,6 +439,7 @@ public sealed class DomPaintSinkTests
             context.FillPath(_builder, new Point(30, 0), 1, Red);
             context.FillPath(_path, new Point(50, 0), 1, Green);
             context.DrawImage(_bitmap, new Rect(60, 0, 10, 10));
+            context.DrawShadow(new Rect(0, 24, 30, 12), new CornerRadii(4), new BoxShadow(0, 2, 6, 0, Color.Rgba(0, 0, 0, 80)));
         }
     }
 
@@ -685,6 +730,11 @@ public sealed class DomPaintSinkTests
         /// <summary>Whether the next frame is refused, as the page refuses one it could not apply.</summary>
         public bool FailNext { get; set; }
 
+        /// <summary>Whether applied frames are kept, as bytes and text, in <see cref="Recorded"/>.</summary>
+        public bool Recording { get; set; }
+
+        public List<(byte[] Ops, string Strings)> Recorded { get; } = [];
+
         public bool ApplyFrame(ReadOnlySpan<byte> ops, ReadOnlySpan<char> strings)
         {
             if (FailNext)
@@ -694,6 +744,8 @@ public sealed class DomPaintSinkTests
             }
             if (!Enabled)
                 return true;
+            if (Recording)
+                Recorded.Add((ops.ToArray(), new string(strings)));
 
             var counts = new FrameOpCounts();
             _root.NextChildren.Clear();
