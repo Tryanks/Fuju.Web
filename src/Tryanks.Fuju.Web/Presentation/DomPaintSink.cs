@@ -44,6 +44,7 @@ internal sealed unsafe class DomPaintSink : IPaintSink
     private const byte SpanSyntheticItalic = 8;
     private const byte SpanLetterSpacingSafe = 16;
     private const byte SpanBrowserFont = 32;
+    private const byte SpanCluster = 64;
 
     private static readonly DomFontDescriptor s_defaultFont = new("sans-serif", 400, false, false, false, false, null);
 
@@ -517,23 +518,82 @@ internal sealed unsafe class DomPaintSink : IPaintSink
                 flags |= SpanSyntheticBold;
             if (desc.SyntheticItalic)
                 flags |= SpanSyntheticItalic;
-            if (segment.LetterSpacingSafe)
-                flags |= SpanLetterSpacingSafe;
             if (desc.IsFallback)
                 flags |= SpanBrowserFont;
 
+            // Synthetic bold widens each glyph's advance in HarfRust's layout but not in the browser's. Where
+            // letter-spacing would break a ligature apart, each cluster is its own span at HarfRust's position, so that no
+            // glyph is stretched; letters that join stay in one span (see README, Measured text fidelity).
+            if (desc.SyntheticBold && !segment.LetterSpacingSafe && _glyphSource is not null &&
+                !GlyphSegmenter.HasJoiningCharacters(text[segment.TextStart..segment.TextEnd]))
+            {
+                WriteClusterSpans(in run, text, in segment, in desc, (byte)(flags | SpanCluster));
+                continue;
+            }
+
+            if (segment.LetterSpacingSafe)
+                flags |= SpanLetterSpacingSafe;
             ref readonly ShapedGlyph first = ref glyphs[segment.GlyphStart];
-            _writer.WriteOp(FrameOp.DrawGlyphSpan);
-            _writer.WriteSingle(run.BaselineOrigin.X + first.X);
-            _writer.WriteSingle(run.BaselineOrigin.Y + first.Y);
-            _writer.WriteSingle(run.FontSize);
-            _writer.WriteSingle(segment.ExpectedAdvance);
-            _writer.WriteColor(run.Color, run.Opacity);
-            _writer.WriteByte(flags);
-            _writer.WriteInt32(desc.Weight);
-            _writer.WriteStringRef(desc.CssFamily);
-            _writer.WriteStringRef(desc.Language);
-            _writer.WriteStringRef(text[segment.TextStart..segment.TextEnd]);
+            WriteGlyphSpan(in run, first.X, first.Y, segment.ExpectedAdvance, in desc, flags, text[segment.TextStart..segment.TextEnd]);
+        }
+    }
+
+    private void WriteGlyphSpan(in PaintGlyphRun run, float x, float y, float advance, in DomFontDescriptor desc, byte flags, ReadOnlySpan<char> text)
+    {
+        _writer.WriteOp(FrameOp.DrawGlyphSpan);
+        _writer.WriteSingle(run.BaselineOrigin.X + x);
+        _writer.WriteSingle(run.BaselineOrigin.Y + y);
+        _writer.WriteSingle(run.FontSize);
+        _writer.WriteSingle(advance);
+        _writer.WriteColor(run.Color, run.Opacity);
+        _writer.WriteByte(flags);
+        _writer.WriteInt32(desc.Weight);
+        _writer.WriteStringRef(desc.CssFamily);
+        _writer.WriteStringRef(desc.Language);
+        _writer.WriteStringRef(text);
+    }
+
+    // One span per cluster of a segment, at the cluster's position, as wide as the distance to the next cluster (the
+    // segment's end, for the last).
+    private void WriteClusterSpans(in PaintGlyphRun run, ReadOnlySpan<char> text, in GlyphSegment segment, in DomFontDescriptor desc, byte flags)
+    {
+        ReadOnlySpan<ShapedGlyph> glyphs = run.Glyphs;
+        float segmentStart = glyphs[segment.GlyphStart].X;
+        float segmentEnd = segmentStart + segment.ExpectedAdvance;
+        int i = segment.GlyphStart;
+        while (i < segment.GlyphEnd)
+        {
+            int cluster = glyphs[i].Cluster;
+            int next = i + 1;
+            while (next < segment.GlyphEnd && glyphs[next].Cluster == cluster)
+                next++;
+
+            int textFrom, textTo;
+            if (!run.IsRightToLeft)
+            {
+                textFrom = cluster - run.TextStart;
+                textTo = next < segment.GlyphEnd ? glyphs[next].Cluster - run.TextStart : segment.TextEnd;
+            }
+            else
+            {
+                textFrom = cluster - run.TextStart;
+                textTo = i > segment.GlyphStart ? glyphs[i - 1].Cluster - run.TextStart : segment.TextEnd;
+            }
+
+            textFrom = Math.Clamp(textFrom, segment.TextStart, segment.TextEnd);
+            textTo = Math.Clamp(textTo, textFrom, segment.TextEnd);
+            float x = glyphs[i].X;
+            // Glyphs are in visual order in either direction: the cluster ends where the next one on its right starts.
+            float end = next < segment.GlyphEnd ? glyphs[next].X : segmentEnd;
+            if (textTo > textFrom)
+            {
+                byte clusterFlags = flags;
+                if (next - i == textTo - textFrom)
+                    clusterFlags |= SpanLetterSpacingSafe;
+                WriteGlyphSpan(in run, x, glyphs[i].Y, MathF.Max(0f, end - x), in desc, clusterFlags, text[textFrom..textTo]);
+            }
+
+            i = next;
         }
     }
 

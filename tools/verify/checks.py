@@ -16,11 +16,11 @@ def click_center(page, selector, x_ratio=0.5, y_ratio=0.5):
 
 
 # Every span's width against the advance HarfRust gave it, and its baseline (found with a zero-size inline-block
-# placed on it) against the baseline Fuju laid it out on. The page corrects a span's width to HarfRust's, so the width
-# the browser gave it before that correction (__fujuNatural) is checked too, within the same tolerance, for every span
-# in a bundled font but synthetic bold, which the browsers draw narrower or wider than HarfRust does. Text in the
-# browser's own fonts was measured by the browser in the first place; its difference is printed, not checked. A span
-# without these values fails: the check never counts missing data as a match.
+# placed on it) against the baseline Fuju laid it out on. The page corrects a span's width to HarfRust's (or, for text
+# in the browser's own fonts, to the width the browser measured it at), so the width the browser gave it before that
+# correction (__fujuNatural) is checked too, within the same tolerance, for every span but synthetic bold, which the
+# browsers draw narrower or wider than HarfRust does. A span without these values fails: the check never counts missing
+# data as a match.
 TEXT_SPANS_SCRIPT = """() => {
     const surfaces = Array.from(document.querySelectorAll('.fuju-surface'));
     const spans = surfaces.flatMap(s => Array.from(s.querySelectorAll('span.fuju-text')));
@@ -44,17 +44,19 @@ TEXT_SPANS_SCRIPT = """() => {
         const natural = s.__fujuNatural;
         const syntheticBold = !!(s.__fujuText && s.__fujuText.syntheticBold);
         const browserFont = !!(s.__fujuText && s.__fujuText.browserFont);
+        const cluster = !!(s.__fujuText && s.__fujuText.cluster);
+        const joining = /[\u0600-\u08FF\u1800-\u18AF\uA840-\uA87F\uFB50-\uFDFF\uFE70-\uFEFF\u200C\u200D]/.test(text);
         const naturalErr = Number.isFinite(adv) && Number.isFinite(natural) ? Math.abs(natural - adv) : NaN;
         const baselineErr = Number.isFinite(expBaseline) ? Math.abs(actualBaseline - expBaseline) : NaN;
         const info = { text, family: s.style.fontFamily, size: s.style.fontSize, weight: s.style.fontWeight,
-            letterSpacing: s.style.letterSpacing, transform: s.style.transform, natural, naturalErr, syntheticBold, browserFont,
+            letterSpacing: s.style.letterSpacing, transform: s.style.transform, natural, naturalErr, syntheticBold, browserFont, cluster, joining,
             adv, rectW: rect.width, widthErr, widthTol, expBaseline, actualBaseline, baselineErr };
         items.push(info);
         const problems = [];
         if (!Number.isFinite(adv) || adv <= 0) problems.push('no advance');
         else if (!(widthErr <= widthTol)) problems.push('width');
         if (!Number.isFinite(natural)) problems.push('no natural width');
-        else if (!syntheticBold && !browserFont && !(naturalErr <= widthTol)) problems.push('natural width');
+        else if (!syntheticBold && !(naturalErr <= widthTol)) problems.push('natural width');
         if (!Number.isFinite(expBaseline)) problems.push('no baseline');
         else if (!(baselineErr <= 0.5)) problems.push('baseline');
         if (problems.length > 0) failures.push(Object.assign({ problems }, info));

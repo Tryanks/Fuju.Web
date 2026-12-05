@@ -92,9 +92,12 @@ internal static class GlyphSegmenter
                 break;
             if (g.Cluster != cluster)
             {
-                if (MathF.Abs(g.Y - y) > BaselineTolerance)
+                // Letters that join are never split apart: the shaper's cursive positioning moves them off their nominal
+                // advances and their baseline, which the browser, shaping the same font, does too.
+                bool joins = JoinsAcross(text, textStart, cluster, g.Cluster);
+                if (MathF.Abs(g.Y - y) > BaselineTolerance && !joins)
                     break;
-                if (source is not null && g.X - pen > GapTolerance)
+                if (source is not null && g.X - pen > GapTolerance && !joins)
                     break;
                 if (g.Font != font)
                 {
@@ -159,13 +162,24 @@ internal static class GlyphSegmenter
         return !drawsColorGlyphs && source is not null && source.IsColorGlyph(glyph.Font, glyph.Glyph);
     }
 
+    // Whether the characters that start two clusters both belong to a joining script, so that they may be joined.
+    private static bool JoinsAcross(ReadOnlySpan<char> text, int textStart, int cluster, int nextCluster)
+    {
+        int a = cluster - textStart, b = nextCluster - textStart;
+        return (uint)a < (uint)text.Length && (uint)b < (uint)text.Length &&
+            IsJoining(text[a]) && IsJoining(text[b]);
+    }
+
+    private static bool IsJoining(char c) =>
+        c is (>= '؀' and <= 'ࣿ') or (>= '᠀' and <= '᢯') or (>= 'ꡀ' and <= '꡿')
+            or (>= 'ﭐ' and <= '﷿') or (>= 'ﹰ' and <= '﻿') or '‌' or '‍';
+
     /// <summary>Whether <paramref name="text"/> has characters of a script whose letters join, or a joiner.</summary>
     internal static bool HasJoiningCharacters(ReadOnlySpan<char> text)
     {
         foreach (char c in text)
         {
-            if (c is (>= '؀' and <= 'ࣿ') or (>= '᠀' and <= '᢯') or (>= 'ꡀ' and <= '꡿')
-                or (>= 'ﭐ' and <= '﷿') or (>= 'ﹰ' and <= '﻿') or '‌' or '‍')
+            if (IsJoining(c))
                 return true;
         }
 

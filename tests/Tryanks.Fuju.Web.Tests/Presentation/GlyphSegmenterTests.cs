@@ -59,6 +59,25 @@ public sealed class GlyphSegmenterTests
     }
 
     [TestMethod]
+    public void JoinedLettersMovedByTheShaperStayInOneSegment()
+    {
+        // Cursive positioning (or synthetic bold) puts Arabic letters off their nominal ten-pixel advances and lifts
+        // some off the baseline; a space is still a place to split at.
+        const string text = "مرحبا عالم";
+        ShapedGlyph[] glyphs =
+        [
+            Glyph(Latin, 9, 0), Glyph(Latin, 8, 11) with { Y = -1.5f }, Glyph(Latin, 7, 22), Glyph(Latin, 6, 33),
+            Glyph(Latin, 5, 45),
+            Glyph(Latin, 4, 57), Glyph(Latin, 3, 68), Glyph(Latin, 2, 79), Glyph(Latin, 1, 90), Glyph(Latin, 0, 101),
+        ];
+        List<GlyphSegment> segments = Segment(glyphs, text, rightToLeft: true, runAdvance: 112);
+
+        Assert.HasCount(3, segments, "each word whole, the space between them apart");
+        Assert.AreEqual((6, 10), (segments[0].TextStart, segments[0].TextEnd));
+        Assert.AreEqual((0, 5), (segments[2].TextStart, segments[2].TextEnd));
+    }
+
+    [TestMethod]
     public void ATabIsLeftToTheShaperAndSplitsTheRun()
     {
         ShapedGlyph[] glyphs = [Glyph(Latin, 0, 0), Glyph(Latin, 1, 10), Glyph(Latin, 2, 50)];

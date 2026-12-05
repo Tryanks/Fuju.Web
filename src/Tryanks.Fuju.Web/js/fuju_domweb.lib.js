@@ -291,6 +291,9 @@ addToLibrary({
         if (ctx.canvas.lang !== lang) ctx.canvas.lang = lang;
         if ('lang' in ctx) ctx.lang = lang;
         ctx.font = font;
+        // Text spans set font-kerning: normal; the canvas's default (auto) leaves kerning to the browser, and Firefox
+        // then measures Japanese in its fallback font without the kerning it draws the span with.
+        ctx.fontKerning = 'normal';
         ctx.direction = rtl ? 'rtl' : 'ltr';
         ctx.textAlign = 'left';
         ctx.textBaseline = 'alphabetic';
@@ -1270,13 +1273,20 @@ addToLibrary({
     applyCorrection(el, correction) {
       if (correction && correction.ls !== undefined) {
         FujuDomWeb.setStyle(el, 'letterSpacing', correction.ls + 'px');
+        FujuDomWeb.setStyle(el, 'paddingRight', '0px');
+        FujuDomWeb.setStyle(el, 'transform', 'none');
+      } else if (correction && correction.pad !== undefined) {
+        FujuDomWeb.setStyle(el, 'letterSpacing', 'normal');
+        FujuDomWeb.setStyle(el, 'paddingRight', correction.pad + 'px');
         FujuDomWeb.setStyle(el, 'transform', 'none');
       } else if (correction && correction.sx !== undefined) {
         FujuDomWeb.setStyle(el, 'letterSpacing', 'normal');
+        FujuDomWeb.setStyle(el, 'paddingRight', '0px');
         FujuDomWeb.setStyle(el, 'transformOrigin', '0 0');
         FujuDomWeb.setStyle(el, 'transform', 'scaleX(' + correction.sx + ')');
       } else {
         FujuDomWeb.setStyle(el, 'letterSpacing', 'normal');
+        FujuDomWeb.setStyle(el, 'paddingRight', '0px');
         FujuDomWeb.setStyle(el, 'transform', 'none');
       }
     },
@@ -1316,9 +1326,13 @@ addToLibrary({
         const diff = info.expected - natural;
         let correction = null;
         if (Math.abs(diff) > 0.1) {
+          // A cluster of synthetic bold that letter-spacing would break apart (a ligature) keeps its glyphs and is
+          // made wider after them: it is one cluster, so nothing inside it moves.
           correction = info.safe && info.chars > 0
             ? { ls: diff / info.chars }
-            : { sx: Math.min(2, Math.max(0.5, info.expected / natural)) };
+            : info.cluster && diff > 0
+              ? { pad: diff }
+              : { sx: Math.min(2, Math.max(0.5, info.expected / natural)) };
         }
         if (FujuDomWeb.widthCorrections.size >= 4096) FujuDomWeb.widthCorrections.clear();
         FujuDomWeb.widthCorrections.set(pending[i + 1], { natural, correction });
@@ -1810,7 +1824,7 @@ addToLibrary({
             FujuDomWeb.setStyle(el, 'unicodeBidi', rtl ? 'bidi-override' : 'normal');
             FujuDomWeb.setAttr(el, 'lang', lang || null);
             if (el.textContent !== text) el.textContent = text;
-            el.__fujuText = { expected: expectedAdvance, safe: (flags & 16) !== 0, chars: text.length, syntheticBold: synBold, browserFont: (flags & 32) !== 0 };
+            el.__fujuText = { expected: expectedAdvance, safe: (flags & 16) !== 0, chars: text.length, syntheticBold: synBold, browserFont: (flags & 32) !== 0, cluster: (flags & 64) !== 0 };
             FujuDomWeb.queueMeasure(el);
           }
           const offset = FujuDomWeb.getBaselineOffset(cssFamily, weight, italic, fontSize, lang);

@@ -28,6 +28,14 @@
     <ProjectReference Include="../../src/Tryanks.Fuju.Web/Tryanks.Fuju.Web.csproj" />
   </ItemGroup>
 
+  <!--
+    Noto Sans Arabic Regular (SIL Open Font License 1.1, fonts/NotoSansArabic-OFL.txt), cut down to the Arabic block: it
+    has no bold, so the Typography tab's Arabic sample is synthetic bold in a font the page registered.
+  -->
+  <ItemGroup>
+    <FujuWebFont Include="fonts/NotoSansArabic-Subset.ttf" />
+  </ItemGroup>
+
   <Import Project="../../src/Tryanks.Fuju.Web/build/Tryanks.Fuju.Web.targets" />
   <Import Project="Sdk.targets" Sdk="Fuju.Sdk" />
 
