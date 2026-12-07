@@ -591,11 +591,10 @@ def verify_keys_after_tab(app):
     page.wait_for_function(f"() => document.activeElement === document.querySelector({SECOND!r})", timeout=5000)
     try:
         page.wait_for_function(f"() => document.querySelector({SECOND!r}).value.endsWith('qz')", timeout=5000)
-        wait_mirror(page, SECOND, field_value(page, SECOND), "Second=[")
+        second = field_value(page, SECOND)
+        wait_mirror(page, SECOND, second, f"Second=[{second}]")
     except Exception:
-        raise AssertionError(f"Keys typed after Tab: the second field holds {field_value(page, SECOND)!r}") from None
-    second = field_value(page, SECOND)
-    assert f"Second=[{second}]" in mirror(page), f"The application has {mirror(page)!r}, the field {second!r}"
+        raise AssertionError(f"Keys typed after Tab: the second field holds {field_value(page, SECOND)!r}, the application {mirror(page)!r}") from None
     assert field_value(page, PRIMARY) == primary, f"The field Tab left took keys: {primary!r} -> {field_value(page, PRIMARY)!r}"
 
     # A Tab among the keys held holds those after it in turn: Tab and Shift+Tab come back to the field, which takes the
