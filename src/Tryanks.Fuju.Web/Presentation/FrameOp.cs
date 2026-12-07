@@ -34,6 +34,12 @@ internal enum FrameOp : byte
     /// <see cref="BeginNode"/>s, up to its <see cref="EndNode"/>.
     /// </summary>
     KeepNode = 24,
+
+    /// <summary>
+    /// A clip to a vector path, ended by <see cref="PopClip"/>: the path's data as <see cref="DrawPath"/> writes it, its
+    /// fill rule and placement, and its bounds in the node's coordinates.
+    /// </summary>
+    PushClipPath = 25,
 }
 
 /// <summary>What <see cref="DomPaintSink"/> does with the core's <c>contentChanged</c> hint.</summary>

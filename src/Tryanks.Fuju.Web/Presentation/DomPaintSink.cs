@@ -844,25 +844,7 @@ internal sealed unsafe class DomPaintSink : IPaintSink
             return;
 
         _writer.WriteOp(FrameOp.DrawPath);
-        if (path.Source is { } source)
-        {
-            PathSvgBuilder.Resolve(source, path.Commands, path.Coordinates, out int pathKey, out string svgD);
-            _writer.WriteInt32(pathKey);
-            _writer.WriteStringRef(svgD);
-        }
-        else
-        {
-            Span<char> destination = _writer.ReserveString(PathSvgBuilder.MaxChars(path.Commands, path.Coordinates));
-            int length = PathSvgBuilder.Format(path.Commands, path.Coordinates, destination);
-            _writer.WriteInt32(0);
-            _writer.CommitStringRef(length);
-        }
-
-        _writer.WriteByte((byte)path.FillRule);
-        _writer.WriteSingle(path.Origin.X);
-        _writer.WriteSingle(path.Origin.Y);
-        _writer.WriteSingle(path.Scale);
-        _writer.WriteSingle(path.MirrorAxis);
+        WritePath(in path);
 
         _writer.WriteByte((byte)brush.Kind);
         _writer.WriteByte(brush.IsStroke ? (byte)1 : (byte)0);
@@ -899,6 +881,30 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         }
     }
 
+    // The path's data (with the key of an immutable path), fill rule and placement, as DrawPath and PushClipPath write them.
+    private void WritePath(in PaintPath path)
+    {
+        if (path.Source is { } source)
+        {
+            PathSvgBuilder.Resolve(source, path.Commands, path.Coordinates, out int pathKey, out string svgD);
+            _writer.WriteInt32(pathKey);
+            _writer.WriteStringRef(svgD);
+        }
+        else
+        {
+            Span<char> destination = _writer.ReserveString(PathSvgBuilder.MaxChars(path.Commands, path.Coordinates));
+            int length = PathSvgBuilder.Format(path.Commands, path.Coordinates, destination);
+            _writer.WriteInt32(0);
+            _writer.CommitStringRef(length);
+        }
+
+        _writer.WriteByte((byte)path.FillRule);
+        _writer.WriteSingle(path.Origin.X);
+        _writer.WriteSingle(path.Origin.Y);
+        _writer.WriteSingle(path.Scale);
+        _writer.WriteSingle(path.MirrorAxis);
+    }
+
     private void WriteGradientStops(ReadOnlySpan<GradientStop> stops, float opacity)
     {
         _writer.WriteInt32(stops.Length);
@@ -917,6 +923,44 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         _writer.WriteOp(FrameOp.PushClip);
         _writer.WriteRect(bounds);
         _writer.WriteCornerRadii(cornerRadii);
+    }
+
+    // The page clips with an SVG clipPath on an element as large as the path's bounds (those of its points, curves'
+    // control points included, which hold the curves), so that what is inside it is placed as in any other container.
+    // The core ends every clip it starts, so one is written whatever the path: an empty path clips everything away.
+    public void PushClip(in PaintPath path)
+    {
+        if (_skipOwn)
+            return;
+
+        _writer.WriteOp(FrameOp.PushClipPath);
+        WritePath(in path);
+        _writer.WriteRect(PathBounds(path.Coordinates, path.Origin, path.Scale, path.MirrorAxis));
+    }
+
+    // The bounds of a path's points in the node's coordinates, placed and mirrored as the page places it; empty, at the
+    // path's origin, for a path without points.
+    internal static Rect PathBounds(ReadOnlySpan<float> coordinates, Point origin, float scale, float mirrorAxis)
+    {
+        float minX = float.PositiveInfinity, minY = float.PositiveInfinity;
+        float maxX = float.NegativeInfinity, maxY = float.NegativeInfinity;
+        for (int i = 0; i + 1 < coordinates.Length; i += 2)
+        {
+            float x = coordinates[i], y = coordinates[i + 1];
+            if (!float.IsFinite(x) || !float.IsFinite(y))
+                continue;
+            minX = MathF.Min(minX, x);
+            maxX = MathF.Max(maxX, x);
+            minY = MathF.Min(minY, y);
+            maxY = MathF.Max(maxY, y);
+        }
+
+        if (minX > maxX || !(scale > 0f) || !float.IsFinite(scale))
+            return new Rect(origin.X, origin.Y, 0, 0);
+
+        if (float.IsFinite(mirrorAxis))
+            (minX, maxX) = (2 * mirrorAxis - maxX, 2 * mirrorAxis - minX);
+        return new Rect(origin.X + minX * scale, origin.Y + minY * scale, (maxX - minX) * scale, (maxY - minY) * scale);
     }
 
     public void PopClip()

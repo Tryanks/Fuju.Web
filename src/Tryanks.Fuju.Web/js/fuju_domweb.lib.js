@@ -25,6 +25,7 @@ addToLibrary({
     uriFrame: null,
     safeAreaProbe: null,
     nextGradId: 1,
+    nextClipId: 0,
     frameLog: null,
 
     // Must match Browser.Callbacks in Interop/Browser.cs.
@@ -74,6 +75,7 @@ addToLibrary({
     OP_PLACE_TEXT_FIELD: 22,
     OP_RELEASE_GLYPH_IMAGE: 23,
     OP_KEEP_NODE: 24,
+    OP_PUSH_CLIP_PATH: 25,
 
     call(slot, ...args) {
       return FujuDomWeb.callbacks[slot](...args);
@@ -1670,7 +1672,7 @@ addToLibrary({
         ? document.createElementNS('http://www.w3.org/2000/svg', tag)
         : document.createElement(tag);
       el.__fujuKind = kind;
-      if (kind !== 'node' && kind !== 'clip' && kind !== 'layer' && kind !== 'transform' && kind !== 'field') {
+      if (kind !== 'node' && kind !== 'clip' && kind !== 'clip-path' && kind !== 'layer' && kind !== 'transform' && kind !== 'field') {
         el.setAttribute('aria-hidden', 'true');
       }
       if (existing) {
@@ -2005,6 +2007,59 @@ addToLibrary({
           FujuDomWeb.setStyle(el, 'height', height + 'px');
           FujuDomWeb.setStyle(el, 'borderRadius', FujuDomWeb.radiiCss(rTL, rTR, rBR, rBL));
           stack.push({ el, cursor: 0, ox: x, oy: y, kept: false });
+          break;
+        }
+        // A path clip is an element as large as the path's bounds whose clip-path is an SVG clipPath (userSpaceOnUse:
+        // its units are the element's pixels, from its top-left corner) holding the path, placed as a drawn path is and
+        // filled by its rule. The clipPath's <svg> is the element's first child, before what the clip holds. A clip-path
+        // makes the element a backdrop root: a backdrop blur inside blurs only what is inside.
+        case FujuDomWeb.OP_PUSH_CLIP_PATH: {
+          const pathKey = dv.getInt32(p, true); p += 4;
+          const dOff = dv.getInt32(p, true); p += 4;
+          const dLen = dv.getInt32(p, true); p += 4;
+          const fillRule = HEAPU8[p++] === 1 ? 'evenodd' : 'nonzero';
+          const originX = dv.getFloat32(p, true); p += 4;
+          const originY = dv.getFloat32(p, true); p += 4;
+          const scale = dv.getFloat32(p, true); p += 4;
+          const mirrorAxis = dv.getFloat32(p, true); p += 4;
+          const x = dv.getFloat32(p, true); p += 4;
+          const y = dv.getFloat32(p, true); p += 4;
+          const width = dv.getFloat32(p, true); p += 4;
+          const height = dv.getFloat32(p, true); p += 4;
+          const el = FujuDomWeb.reconcileElement(top, 'clip-path', 'div', false);
+          if (!el.__fujuStyled) {
+            const ns = 'http://www.w3.org/2000/svg';
+            const id = 'fuju-clip-' + (++FujuDomWeb.nextClipId);
+            el.className = 'fuju-clip-path';
+            el.style.cssText = 'position:absolute;pointer-events:none;overflow:visible;clip-path:url(#' + id + ');';
+            const svg = document.createElementNS(ns, 'svg');
+            svg.setAttribute('aria-hidden', 'true');
+            svg.style.cssText = 'position:absolute;width:0;height:0;overflow:hidden;';
+            const clipPathEl = document.createElementNS(ns, 'clipPath');
+            clipPathEl.setAttribute('id', id);
+            clipPathEl.setAttribute('clipPathUnits', 'userSpaceOnUse');
+            const pathEl = document.createElementNS(ns, 'path');
+            clipPathEl.appendChild(pathEl);
+            svg.appendChild(clipPathEl);
+            el.appendChild(svg);
+            el.__fujuPath = pathEl;
+            el.__fujuStyled = true;
+          }
+          FujuDomWeb.setStyle(el, 'left', (x - top.ox) + 'px');
+          FujuDomWeb.setStyle(el, 'top', (y - top.oy) + 'px');
+          FujuDomWeb.setStyle(el, 'width', width + 'px');
+          FujuDomWeb.setStyle(el, 'height', height + 'px');
+          const pathEl = el.__fujuPath;
+          const dx = originX - x, dy = originY - y;
+          FujuDomWeb.setAttr(pathEl, 'transform', Number.isFinite(mirrorAxis)
+            ? 'translate(' + (dx + 2 * mirrorAxis * scale) + ',' + dy + ') scale(' + (-scale) + ',' + scale + ')'
+            : 'translate(' + dx + ',' + dy + ') scale(' + scale + ')');
+          FujuDomWeb.setAttr(pathEl, 'clip-rule', fillRule);
+          if (pathKey === 0 || el.__fujuPathKey !== pathKey) {
+            el.__fujuPathKey = pathKey;
+            FujuDomWeb.setAttr(pathEl, 'd', readString(dOff, dLen));
+          }
+          stack.push({ el, cursor: 1, ox: x, oy: y, kept: false });
           break;
         }
         case FujuDomWeb.OP_POP_CLIP:

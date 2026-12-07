@@ -197,6 +197,48 @@ public sealed class DomPaintSinkTests
     }
 
     [TestMethod]
+    public void APathClipIsSentWithItsPathRuleAndBoundsAndEndedAsARectangleClipIs()
+    {
+        // A clip to a vector path (a node's clip shape here) is a PushClipPath with the path's data, fill rule, placement
+        // and bounds in the node's coordinates, ended by PopClip; an immutable path goes with its key, a path built for
+        // the node's size without one. A shape that is a rounded rectangle stays a rectangle clip.
+        var shape = new Signal<VectorPath>(VectorPath.Parse("M20 0 L40 20 L20 40 L0 20 Z"));
+        using var ui = DomSinkHarness.Open(() => UI.Column(
+            UI.Stack(UI.Stack().Width(40).Height(40).Background(Red)).Width(40).Height(40)
+                .Clip(() => Shapes.Path(shape.Value)).TestId("diamond"),
+            UI.Stack(UI.Stack().Width(40).Height(20).Background(Blue)).Width(40).Height(20)
+                .Clip((b, size) => b.MoveTo(0, 0).LineTo(size.Width, 0).LineTo(0, size.Height).Close()).TestId("triangle"),
+            UI.Stack().Width(20).Height(20).Background(Green).Clip(Shapes.Circle).TestId("circle")).Padding(8).Gap(4));
+
+        FrameOpCounts counts = ui.Decoder.LastCounts;
+        Assert.AreEqual(2, counts.PushClipPath);
+        Assert.AreEqual(1, counts.PushClip);
+        Assert.AreEqual(counts.PushClip + counts.PushClipPath, counts.PopClip);
+        string tree = ui.Decoder.DescribeTree();
+        StringAssert.Contains(tree, "PushClipPath 'M20 0 L40 20 L20 40 L0 20 Z' keyed=True rule=0 (0.00,0.00) s=1.00 m=NaN [0.00,0.00,40.00,40.00]");
+        StringAssert.Contains(tree, "PushClipPath 'M0 0 L40 0 L0 20 Z' keyed=False rule=0 (0.00,0.00) s=1.00 m=NaN [0.00,0.00,40.00,20.00]");
+        AssertSameAsFullRepaint(ui, "path clips");
+
+        // A new path, with a hole by the even-odd rule, is sent in its place.
+        shape.Value = VectorPath.Parse("M0 0 H40 V40 H0 Z M10 10 H30 V30 H10 Z", FillRule.EvenOdd);
+        ui.Settle();
+        StringAssert.Contains(ui.Decoder.DescribeTree(), "PushClipPath 'M0 0 L40 0 L40 40 L0 40 Z M10 10 L30 10 L30 30 L10 30 Z' keyed=True rule=1");
+        AssertSameAsFullRepaint(ui, "a changed path clip");
+    }
+
+    [TestMethod]
+    public void APathClipsBoundsArePlacedScaledAndMirroredAsThePathIs()
+    {
+        // The page places the clip's element at these bounds and the path inside it as a drawn path is placed: from the
+        // origin, scaled, and mirrored around the axis (in path units) when there is one.
+        // A move, a line and a cubic curve, whose control points bound it.
+        float[] coordinates = [0, 0, 4, 0, 4, 2, 1, 8, 0, 6];
+        Assert.AreEqual(new Rect(5, 6, 8, 16), DomPaintSink.PathBounds(coordinates, new Point(5, 6), 2, float.NaN));
+        Assert.AreEqual(new Rect(37, 6, 8, 16), DomPaintSink.PathBounds(coordinates, new Point(5, 6), 2, 10));
+        Assert.AreEqual(new Rect(5, 6, 0, 0), DomPaintSink.PathBounds([], new Point(5, 6), 2, float.NaN));
+    }
+
+    [TestMethod]
     public void DeepLeafChangeRetainsSiblingsAndSkippedChildDropsCleanly()
     {
         var tab0 = UI.Stack(UI.Text("Tab A")).Width(80).Height(30).Background(Red).TestId("tab0");
@@ -524,6 +566,7 @@ public sealed class DomPaintSinkTests
         Assert.AreEqual(0, ui.Decoder.LastCounts.DefineGlyphImage, "a glyph image is sent once");
         Assert.AreEqual(1, ui.Decoder.LastCounts.DrawGlyphImage);
         Assert.AreEqual(2, ui.Decoder.LastCounts.DrawPath);
+        Assert.AreEqual(1, ui.Decoder.LastCounts.PushClipPath);
         Assert.AreEqual(0, bytes);
     }
 
@@ -541,6 +584,8 @@ public sealed class DomPaintSinkTests
                 UI.Text(UI.Span("bold").Bold(), UI.Span(" and "), UI.Span("underlined").Underline()),
                 UI.Text("\u05E9\u05DC\u05D5\u05DD").TextDirection(TextDirection.RightToLeft),
                 UI.Stack(box).Clip().Width(60).Height(30).Opacity(0.5f),
+                UI.Stack(UI.Stack().Width(30).Height(30).Background(Blue))
+                    .Clip(VectorPath.Parse("M15 0 L30 15 L15 30 L0 15 Z M15 8 L22 15 L15 22 L8 15 Z", FillRule.EvenOdd)),
                 new SteadyPainter()).Gap(4);
         });
         ui.Decoder.Recording = true;
@@ -567,8 +612,9 @@ public sealed class DomPaintSinkTests
         Assert.IsGreaterThan(0, last.DrawGlyphImage);
         Assert.IsGreaterThan(0, last.DrawPath);
         Assert.IsGreaterThan(0, last.PushClip);
+        Assert.IsGreaterThanOrEqualTo(2, last.PushClipPath, "an immutable path and one built while painting");
         File.WriteAllText(Path.Combine(directory, "expect.json"), string.Create(CultureInfo.InvariantCulture,
-            $$"""{"frames":{{frames.Count}},"text":{{last.DrawGlyphSpan}},"glyphImage":{{last.DrawGlyphImage}},"svg":{{last.DrawPath}},"image":{{last.DrawImage}},"quad":{{last.FillQuad}},"shadow":{{last.DrawShadow}},"clip":{{last.PushClip}},"layer":{{last.PushLayer}},"node":{{last.BeginNode}}}"""));
+            $$"""{"frames":{{frames.Count}},"text":{{last.DrawGlyphSpan}},"glyphImage":{{last.DrawGlyphImage}},"svg":{{last.DrawPath}},"image":{{last.DrawImage}},"quad":{{last.FillQuad}},"shadow":{{last.DrawShadow}},"clip":{{last.PushClip}},"clipPath":{{last.PushClipPath}},"layer":{{last.PushLayer}},"node":{{last.BeginNode}}}"""));
     }
 
     // Paints the sink's costlier primitives: a glyph run without text, a path built while painting, an immutable path
@@ -582,6 +628,7 @@ public sealed class DomPaintSinkTests
         ];
 
         private readonly PathBuilder _builder = new();
+        private readonly PathBuilder _clip = new();
         private readonly VectorPath _path = new PathBuilder().MoveTo(0, 0).LineTo(8, 0).LineTo(4, 8).Close().ToPath();
         private readonly Bitmap _bitmap = new(2, 2, [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]);
         private float _phase;
@@ -595,7 +642,12 @@ public sealed class DomPaintSinkTests
             _builder.Clear().MoveTo(_phase, 0).LineTo(_phase + 10, 0).LineTo(_phase + 5, 10.5f).Close();
             context.FillPath(_builder, new Point(30, 0), 1, Red);
             context.FillPath(_path, new Point(50, 0), 1, Green);
-            context.DrawImage(_bitmap, new Rect(60, 0, 10, 10));
+            _clip.Clear().MoveTo(60, 0).LineTo(70 - _phase * 0.5f, 0).LineTo(60, 10).Close();
+            if (context.PushClip(_clip))
+            {
+                context.DrawImage(_bitmap, new Rect(60, 0, 10, 10));
+                context.PopClip();
+            }
             context.DrawShadow(new Rect(0, 24, 30, 12), new CornerRadii(4), new BoxShadow(0, 2, 6, 0, Color.Rgba(0, 0, 0, 80)));
         }
     }
@@ -858,6 +910,7 @@ public sealed class DomPaintSinkTests
         public int DrawShadow;
         public int DrawUnderline;
         public int PushClip;
+        public int PushClipPath;
         public int PopClip;
         public int PushLayer;
         public int PopLayer;
@@ -1092,6 +1145,22 @@ public sealed class DomPaintSinkTests
                         string r = ReadRect(ops, ref pos);
                         string radii = ReadCornerRadii(ops, ref pos);
                         current.Commands.Add($"PushClip {r} r={radii}");
+                        break;
+                    }
+
+                    case FrameOp.PushClipPath:
+                    {
+                        counts.PushClipPath++;
+                        int key = ReadInt32(ops, ref pos);
+                        string d = ReadStringRef(ops, strings, ref pos);
+                        byte fillRule = ops[pos++];
+                        float ox = ReadSingle(ops, ref pos);
+                        float oy = ReadSingle(ops, ref pos);
+                        float scale = ReadSingle(ops, ref pos);
+                        float mirror = ReadSingle(ops, ref pos);
+                        string bounds = ReadRect(ops, ref pos);
+                        current.Commands.Add(string.Create(CultureInfo.InvariantCulture,
+                            $"PushClipPath '{d}' keyed={key != 0} rule={fillRule} ({ox:F2},{oy:F2}) s={scale:F2} m={mirror:F2} {bounds}"));
                         break;
                     }
 

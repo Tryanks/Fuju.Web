@@ -33,5 +33,6 @@ Import `Fuju.Sdk` around `<RuntimeIdentifier>browser-wasm</RuntimeIdentifier>` a
 - Keeps Fuju's `LayoutPass` as the only layout; DOM, CSS and SVG elements and the native text fields are placed at the
   end of each frame.
 - `IPaintSink.SupportsEffect` returns `false`: custom shader effects use the core's fallback; layer opacity, rounded
-  clips, content blur and backdrop blur are drawn directly.
+  and path clips, content blur and backdrop blur are drawn directly. A path clip is an SVG `<clipPath>` the clipped
+  element refers to with `clip-path`; a backdrop blur inside one blurs only what is inside it.
 - `Fuju.Web`'s registry of external images (`globalThis.__fujuExternalImages`) is not supported.

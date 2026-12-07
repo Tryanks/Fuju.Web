@@ -2,7 +2,7 @@
 // page's own frame reader, loaded from src/Tryanks.Fuju.Web/js/fuju_domweb.lib.js into a minimal DOM: every frame must
 // be read to its end without an error; a frame cut short must be refused, logged once, and followed by refusals until a
 // frame that starts with a reset; and the last (full) frame must leave one element per drawing operation the C# side
-// counted. Run after the unit tests:
+// counted, each path clip clipping by a clipPath of its own. Run after the unit tests:
 //
 //   node tools/verify/check_frame_reader.mjs
 //
@@ -228,10 +228,30 @@ const found = {
   quad: count('div.fuju-quad'),
   shadow: count('div.fuju-shadow'),
   clip: count('div.fuju-clip'),
+  clipPath: count('div.fuju-clip-path'),
   layer: count('div.fuju-layer'),
   node: count('div.fuju-node'),
 };
 for (const [key, value] of Object.entries(found)) {
   if (value !== expect[key]) fail(key + ': the page has ' + value + ' elements, the sink drew ' + expect[key]);
+}
+// Each path clip clips by the clipPath its first child holds, whose path has data, and holds what it clips after it.
+const clipIds = new Set();
+for (const el of surface.querySelectorAll('div.fuju-clip-path')) {
+  const svg = el.children[0];
+  const clipPath = svg && svg.tagName === 'SVG' ? svg.children[0] : null;
+  const id = clipPath && clipPath.tagName === 'CLIPPATH' ? clipPath.getAttribute('id') : null;
+  if (!id || clipIds.has(id)) fail('a path clip without a clipPath of its own: ' + id);
+  clipIds.add(id);
+  if (clipPath.getAttribute('clipPathUnits') !== 'userSpaceOnUse') fail('clipPath ' + id + ' is not in the element\'s units');
+  if (!el.style.cssText.includes('clip-path:url(#' + id + ')')) fail('a path clip does not clip by its clipPath ' + id);
+  const pathEl = clipPath.children[0];
+  if (!pathEl || !pathEl.getAttribute('d') || !/^(nonzero|evenodd)$/.test(pathEl.getAttribute('clip-rule') || '')) {
+    fail('clipPath ' + id + ' has no path data or rule');
+  }
+  if (el.children.length < 2) fail('path clip ' + id + ' holds nothing');
+}
+if (![...clipIds].length || !surface.querySelectorAll('path').some((p) => p.getAttribute('clip-rule') === 'evenodd')) {
+  fail('no path clip by the even-odd rule');
 }
 console.log('FRAME_READER_PASS frames=' + expect.frames + ' kept-frames=' + keptFrames + ' failure-recovery=ok ' + JSON.stringify(found));

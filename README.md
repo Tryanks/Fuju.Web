@@ -76,6 +76,10 @@ The application's settings are stored in the page's `localStorage` under its id:
 - **Vector graphics and images.** Paths and icons are inline `<svg>` elements; raster images and mutable bitmaps are 2D
   `<canvas>` elements. A bitmap's pixels are uploaded again at the end of a frame in which its version changed, even
   when no node painted it again (`Bitmap.Update` alone).
+- **Clips.** A rounded-rectangle clip is an element with `overflow: clip` and a `border-radius`; a clip to a vector
+  path (a node's `.Clip(shape)` with a path, `PaintContext.PushClip` with a path) is an element as large as the path's
+  bounds whose `clip-path` refers to an SVG `<clipPath>` holding the path, with its fill rule as `clip-rule`. What a
+  clip holds is placed inside its element, so clips, layers and transforms nest as they are pushed.
 - **Native text input.** `TextField`, `PasswordBox` and `TextArea` are browser `<input>` and `<textarea>` elements,
   with the browser's IME, selection, clipboard, password reveal and accessibility; a multiline field
   scrolls itself. Focus moves between them and the rest of the window without the window losing it, and the page's
@@ -147,6 +151,8 @@ and in Firefox, which emboldens with wider advances itself, by -1.2% to 2.5% on 
 
 - **Custom shaders.** `IPaintSink.SupportsEffect` returns `false`; custom shader effects use the core's fallback.
   Opacity, rounded clips, `filter: blur(...)` and `backdrop-filter: blur(...)` are drawn directly.
+- **Backdrop blur inside a path clip** blurs only what is drawn inside the clip: an element with a `clip-path` is a
+  backdrop root, so the blur does not reach what is behind the clip.
 - **Text in the browser's own fonts.** Characters the bundled fonts lack (CJK, for instance) are drawn in the browser's
   fallback fonts, which HarfRust cannot read; their width comes from the browser's own measurement, so their glyphs
   are where the browser puts them, not where HarfRust would.

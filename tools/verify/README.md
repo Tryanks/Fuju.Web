@@ -61,7 +61,8 @@ application starts when they need it: `contentHint` (`verify` or `ignore`), `fra
 `check_frame_reader.mjs` needs no browser: it loads `fuju_domweb.lib.js` into a minimal DOM in Node and applies the
 frames the unit test `FramesForThePageReaderAreWrittenOut` writes to `artifacts/frame-fixtures`, so a change to the
 frame format on one side only fails it; it also checks that a frame cut short is refused and logged once, and that the
-page refuses every frame after it until one that starts with a reset. Run it after the unit tests:
+page refuses every frame after it until one that starts with a reset, and that each path clip (one by the even-odd
+rule among them) clips by an SVG `<clipPath>` of its own. Run it after the unit tests:
 
 ```sh
 dotnet test --project tests/Tryanks.Fuju.Web.Tests
