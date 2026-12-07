@@ -113,6 +113,8 @@ public sealed class RemoteProtocolTests
             ("FRAME_HEADER", RemoteProtocol.FrameHeader), ("BITMAP_HEADER", RemoteProtocol.BitmapHeader),
             ("HELLO", RemoteProtocol.Hello), ("CALLBACK", RemoteProtocol.Callback), ("FRAME_REFUSED", RemoteProtocol.FrameRefused),
             ("MAX_STRING", RemoteProtocol.MaxPageString),
+            ("FIELD_CREATE", RemoteProtocol.FieldCreate), ("FIELD_UPDATE", RemoteProtocol.FieldUpdate), ("FIELD_TEXT", RemoteProtocol.FieldText),
+            ("FIELD_SELECTION", RemoteProtocol.FieldSelection), ("FIELD_FOCUS", RemoteProtocol.FieldFocus), ("FIELD_DESTROY", RemoteProtocol.FieldDestroy),
         ];
         foreach ((string name, int value) in expected)
         {

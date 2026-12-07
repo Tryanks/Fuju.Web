@@ -17,14 +17,10 @@ dotnet run --project samples/ShowcaseDesktop        # prints SHOWCASE_URL http:/
 uv run --with playwright python3 tools/verify/verify_all.py 'http://127.0.0.1:<port>/?t=<token>'
 ```
 
-`verify_all.py`, `verify_text.py`, `verify_frames.py` and `verify_accessibility.py` apply. On such a page
-`verify_all.py` skips the native text fields (the page has none yet), and `check_text_spans` reports instead of
-failing a span in the browser's fonts whose natural width differs by up to 15% from the desktop text system's (the
-span is drawn at the latter). `verify_accessibility.py` takes a text field Fuju draws, there being no native field, for
-the mirror's element of its role, whose focus the window's hidden input has, named after it (typing into it keeps
-that focus and every mirror element), and skips the checks of native fields (a number box's field, a composition in a
-field). `verify_textfields.py` checks what such a
-page does not have.
+`verify_all.py`, `verify_text.py`, `verify_frames.py`, `verify_textfields.py` and `verify_accessibility.py` apply. On
+such a page `check_text_spans` reports instead of failing a span in the browser's fonts whose natural width differs by
+up to 15% from the desktop text system's (the span is drawn at the latter), and the text field checks find each field
+by its painted node's test id and skip the setting, which such a page does not store yet.
 
 - `verify_all.py <wwwroot> [--screenshots-dir <dir>] [--content-hint verify]`: every Showcase tab: start-up without
   presentation canvases, DOM text width and baseline, hover changing elements in place, buttons and toggles, native
@@ -48,7 +44,9 @@ page does not have.
   Escape and Tab act as usual after one, a composition ended by the loss of focus leaves the field and the value
   agreeing, text the application sets during one ends it without the end being reported, and a field disabled during
   one agrees with its value. Also: an email and a number field (their purpose set through the page's debug hook)
-  report a keyboard selection to Fuju; a focused field that is disabled gives up the focus without the window losing
+  report a keyboard selection to Fuju; typing fast into a field whose binding rewrites every edit (upper case) keeps
+  every letter in its place and ends with the rewritten text, on a served page with what the application sends held
+  back 250 ms meanwhile, and there letters typed after a click that empties a field stay in it; a focused field that is disabled gives up the focus without the window losing
   it, and so does one the page focuses after Fuju disabled it but before the frame that disables its element (the
   page's frames held in between); the page's loss of focus reaches Fuju before the field's, which Fuju does not take
   for the user's, and when the page has the focus back Fuju focuses the field again and it takes keys; the keys that move the caret in a text area inside a

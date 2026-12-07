@@ -146,6 +146,14 @@ def unnamed_textboxes(app):
             && getComputedStyle(el).display !== 'none').length""")
 
 
+def has_mirror(app, what):
+    """Whether the page has an accessibility mirror, which ``what`` needs; a page without one says it was skipped."""
+    if app.page.evaluate("() => Boolean(document.querySelector('.fuju-a11y'))"):
+        return True
+    print(f"SKIPPED_NO_MIRROR: {what}")
+    return False
+
+
 def wait_mirror(page, selector, value, mirror_part):
     page.wait_for_function(
         f"() => document.querySelector({selector!r}).value === {value!r} && "
@@ -158,20 +166,23 @@ def verify_text_fields_tab(app):
     """The Text Fields tab: typing, deleting, select-all and paste, programmatic text without echo, Tab between fields
     without the window losing focus, password reveal, multiline input, and one accessible text box per field."""
     page = app.page
-    primary_sel = 'input[data-fuju-field][data-testid="tf-primary"]'
-    second_sel = 'input[data-fuju-field][data-testid="tf-second"]'
-    pw_sel = 'input[data-fuju-field][data-testid="tf-password"]'
-    multi_sel = 'textarea[data-fuju-field][data-testid="tf-multiline"]'
+    primary_sel = '[data-fuju-testid="tf-primary"] input[data-fuju-field]'
+    second_sel = '[data-fuju-testid="tf-second"] input[data-fuju-field]'
+    pw_sel = '[data-fuju-testid="tf-password"] input[data-fuju-field]'
+    multi_sel = '[data-fuju-testid="tf-multiline"] textarea[data-fuju-field]'
     for sel in (primary_sel, second_sel, pw_sel, multi_sel):
         page.locator(sel).wait_for(state="attached", timeout=15000)
 
-    counts = page.evaluate("""() => ({
-        primary: document.querySelectorAll('[data-testid="tf-primary"]').length,
-        second: document.querySelectorAll('[data-testid="tf-second"]').length,
-        password: document.querySelectorAll('[data-testid="tf-password"]').length,
-        multiline: document.querySelectorAll('[data-testid="tf-multiline"]').length,
-        a11yInputs: document.querySelectorAll('.fuju-a11y input[data-testid], .fuju-a11y textarea[data-testid]').length,
-    })""")
+    # Each field is one element, which the mirror (where there is one) names and does not repeat.
+    counts = page.evaluate("""() => {
+        const mirror = Boolean(document.querySelector('.fuju-a11y'));
+        const count = (id) => document.querySelectorAll(`[data-fuju-testid="${id}"] [data-fuju-field]`).length
+            + (mirror ? document.querySelectorAll(`[data-testid="${id}"]:not([data-fuju-field])`).length : 0);
+        return {
+            primary: count('tf-primary'), second: count('tf-second'), password: count('tf-password'), multiline: count('tf-multiline'),
+            a11yInputs: document.querySelectorAll('.fuju-a11y input[data-testid], .fuju-a11y textarea[data-testid]').length,
+        };
+    }""")
     print("FIELD_COUNTS:", counts)
     assert counts == {"primary": 1, "second": 1, "password": 1, "multiline": 1, "a11yInputs": 0}, f"Unexpected field counts: {counts}"
 
@@ -188,7 +199,7 @@ def verify_text_fields_tab(app):
     page.keyboard.press("ControlOrMeta+a")
     page.wait_for_function(f"() => {{ const el = document.querySelector({primary_sel!r}); return el.selectionStart === 0 && el.selectionEnd === el.value.length; }}", timeout=5000)
     page.evaluate("""(pasteText) => {
-        const el = document.querySelector('input[data-fuju-field][data-testid="tf-primary"]');
+        const el = document.querySelector('[data-fuju-testid="tf-primary"] input[data-fuju-field]');
         el.setRangeText(pasteText, el.selectionStart, el.selectionEnd, 'end');
         el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste', data: pasteText }));
     }""", "Pasted!")
@@ -196,7 +207,7 @@ def verify_text_fields_tab(app):
 
     # Text set by the application reaches the element without coming back as a user edit.
     edits_before = page.evaluate("""() => {
-        const el = document.querySelector('input[data-fuju-field][data-testid="tf-primary"]');
+        const el = document.querySelector('[data-fuju-testid="tf-primary"] input[data-fuju-field]');
         window.__domInputCount = 0;
         el.addEventListener('input', () => { window.__domInputCount++; });
         return Number(/Edits=(\\d+)/.exec(document.querySelector('[data-fuju-testid="tf-mirror"]').textContent)[1]);
@@ -273,11 +284,12 @@ def verify_text_fields_tab(app):
     page.wait_for_function(f"() => document.querySelector({multi_sel!r}).scrollTop > 0", timeout=5000)
 
     # Tab out of the last field goes to a button: the focus moves to the button's element in the accessibility mirror
-    # without the window reporting a loss of focus, and the button has Fuju's focus (Space presses it).
+    # (on a page without one, to the window's element) without the window reporting a loss of focus, and the button has
+    # Fuju's focus (Space presses it).
     reports_before = page.evaluate(reports)
     page.keyboard.press("Tab")
     page.wait_for_function(
-        "() => { const a = document.activeElement; return a && a.closest('.fuju-a11y') && a.tagName === 'BUTTON' && a.hasAttribute('data-fuju-focused'); }",
+        "() => { const a = document.activeElement; return a && (document.querySelector('.fuju-a11y') ? a.closest('.fuju-a11y') && a.tagName === 'BUTTON' && a.hasAttribute('data-fuju-focused') : a.closest('.fuju-main-window') && !a.hasAttribute('data-fuju-field')); }",
         timeout=5000,
     )
     page.keyboard.press("Space")
@@ -285,6 +297,8 @@ def verify_text_fields_tab(app):
     reports_after = page.evaluate(reports)
     assert reports_after == reports_before, f"The window reported {reports_after - reports_before} focus changes on Tab out of a field"
 
+    if not has_mirror(app, "the accessible text boxes"):
+        return
     # One accessible text box per field (the field itself, which no mirror element repeats), and no unnamed one.
     ax_counts = {name: count_textboxes(app, name) for name in ("Primary Input", "Second Input", "Password", "Multiline")}
     print("FIELD_AX_COUNTS:", ax_counts, "source:", "CDP" if app.is_chromium else "Playwright roles")
@@ -297,7 +311,9 @@ def verify_focused_field_removal(app, other_tab_testid):
     """A field removed while it has focus (here by switching tabs through the accessibility mirror, which moves no
     DOM focus) hands the page's focus to the window's element in the mirror, and the window reports no loss of focus."""
     page = app.page
-    primary_sel = 'input[data-fuju-field][data-testid="tf-primary"]'
+    if not has_mirror(app, "a focused field removed through the mirror"):
+        return
+    primary_sel = '[data-fuju-testid="tf-primary"] input[data-fuju-field]'
     click_center(page, primary_sel)
     page.wait_for_function(f"() => document.activeElement === document.querySelector({primary_sel!r})", timeout=5000)
     reports = "() => document.querySelector('.fuju-main-window').__fujuFocusReports || 0"
@@ -312,8 +328,8 @@ def verify_focused_field_removal(app, other_tab_testid):
     assert reports_after == reports_before, f"The window reported {reports_after - reports_before} focus changes when a focused field went away"
 
 
-PRIMARY = 'input[data-fuju-field][data-testid="tf-primary"]'
-SECOND = 'input[data-fuju-field][data-testid="tf-second"]'
+PRIMARY = '[data-fuju-testid="tf-primary"] input[data-fuju-field]'
+SECOND = '[data-fuju-testid="tf-second"] input[data-fuju-field]'
 MIRROR = "() => document.querySelector('[data-fuju-testid=\"tf-mirror\"]').textContent"
 WINDOW_HAS_FOCUS = "() => { const a = document.activeElement; return !!a && !!a.closest('.fuju-main-window') && !a.hasAttribute('data-fuju-field'); }"
 FOCUS_REPORTS = "() => document.querySelector('.fuju-main-window').__fujuFocusReports || 0"
@@ -431,6 +447,14 @@ def verify_composition(app):
     page.keyboard.type("z")
     wait_mirror(page, PRIMARY, after_blur + "z", f"Mirror=[{after_blur}z]")
 
+    if has_mirror(app, "text set and a field disabled during a composition, through the mirror's buttons"):
+        verify_composition_ended_by_the_core(app)
+    print(f"COMPOSITION_PASS source={'CDP IME' if app.is_chromium else 'page events'} after-blur={after_blur!r}")
+
+
+def verify_composition_ended_by_the_core(app):
+    """A composition the core ends: by setting the text, or by taking the focus of a field it disables."""
+    page = app.page
     # Text the application sets during a composition ends it: the composed text is gone, the end is not reported (the
     # core ended it), nothing composed comes back later (not even with a compositionend the browser might still send),
     # and the field takes keys at once.
@@ -485,7 +509,47 @@ def verify_composition(app):
     wait_mirror(page, SECOND, second_after + "y", f"Second=[{second_after}y]")
     assert second_after == second_before + "かな", f"What was composed was not committed: {second_before!r} -> {second_after!r}"
 
-    print(f"COMPOSITION_PASS source={'CDP IME' if app.is_chromium else 'page events'} after-blur={after_blur!r}")
+
+def verify_rewritten_typing(app):
+    """Typing fast into a field whose binding rewrites every edit (the Showcase's upper-case field) keeps every letter in
+    its place and ends with the rewritten text. On a served page what the application sends is held back meanwhile, so
+    each rewritten text reaches the field after more was typed: it applies to what the application had read and does
+    not overwrite what was typed since; so does a field the application empties as the user types on."""
+    page = app.page
+    upper = '[data-fuju-testid="tf-upper"] input[data-fuju-field]'
+    value = "() => document.querySelector('[data-fuju-testid=\"tf-upper-value\"]').textContent"
+    focus_field(page, upper)
+    # The arrows move the caret in every browser (Home and End do not on macOS).
+    for keys, expected in ((["abc def"], "ABC DEF"), (["ArrowLeft"] * 7 + ["xy"] + ["ArrowRight"] * 7 + ["!"], "XYABC DEF!")):
+        page.evaluate("() => { window.__fujuSocketDelay = 250; }")
+        for key in keys:
+            if key.startswith("Arrow"):
+                page.keyboard.press(key)
+            else:
+                page.keyboard.type(key, delay=40)
+        page.evaluate("() => { window.__fujuSocketDelay = 0; }")
+        try:
+            page.wait_for_function(f"() => document.querySelector({upper!r}).value === {expected!r} && ({value})().includes('Upper=[{expected}]')",
+                                   timeout=5000)
+        except Exception:
+            raise AssertionError(f"Typed {keys}: the field holds {field_value(page, upper)!r}, the application {page.evaluate(value)!r}, "
+                                 f"expected {expected!r}") from None
+    if app.remote:
+        # Letters typed after a click empties the field, before what the application sends arrives: the field is
+        # emptied and keeps them (in WebAssembly the click has moved the focus away before the next key).
+        clear_primary(page)
+        focus_field(page, PRIMARY)
+        page.keyboard.type("hello")
+        wait_mirror(page, PRIMARY, "hello", "Mirror=[hello]")
+        page.evaluate("() => { window.__fujuSocketDelay = 250; }")
+        click_center(page, '[data-fuju-testid="tf-clear-btn"]')
+        page.keyboard.type("xy", delay=20)
+        page.evaluate("() => { window.__fujuSocketDelay = 0; }")
+        try:
+            wait_mirror(page, PRIMARY, "xy", "Mirror=[xy]")
+        except Exception:
+            raise AssertionError(f"Typed after emptying: the field holds {field_value(page, PRIMARY)!r}, the application {mirror(page)!r}") from None
+    print(f"REWRITTEN_TYPING_PASS delayed={app.remote}")
 
 
 def read_selection(page):
@@ -532,6 +596,8 @@ def verify_disabled_focused_field(app):
     the page's focus, and the window reports no loss of focus; enabled again, the field takes the focus on a click. Runs after
     verify_purpose_selection, which clicks that button last."""
     page = app.page
+    if not has_mirror(app, "a focused field disabled through the mirror"):
+        return
     focus_field(page, SECOND)
     text = field_value(page, SECOND)
     reports_before = page.evaluate(FOCUS_REPORTS)
@@ -556,6 +622,8 @@ def verify_field_focused_as_it_is_disabled(app):
     that frame moves the page's focus off the field to the window's element, Fuju's focused one, without the window
     reporting a loss of focus; the disabled field takes no key. The page's frames are held so the focus comes in between."""
     page = app.page
+    if not has_mirror(app, "a field focused as the mirror's button disables it"):
+        return
     focus_field(page, PRIMARY)
     page.wait_for_timeout(300)  # no frame pending
     reports_before = page.evaluate(FOCUS_REPORTS)
@@ -618,7 +686,7 @@ def verify_window_blur_order(app):
     page.wait_for_function("() => window.__focusLog.length >= 2", timeout=5000)
     page.wait_for_timeout(200)
     # Fuju's focus is still the field's: the mirror marks it as the focused element.
-    marked = page.evaluate(f"() => document.querySelector({PRIMARY!r}).hasAttribute('data-fuju-focused')")
+    marked = page.evaluate(f"() => !document.querySelector('.fuju-a11y') || document.querySelector({PRIMARY!r}).hasAttribute('data-fuju-focused')")
     assert marked, "The field's loss of focus as the page lost it was taken for the user's: Fuju's focus left the field"
     # The page gets the focus back; nothing focuses the field but Fuju.
     page.evaluate("""() => {
@@ -646,7 +714,7 @@ def verify_scrolled_text_area_keys(app):
     scroll themselves on those keys instead (the text area has more lines than it shows, and its own scroll offset must
     change). The wheel then scrolls the view, so the check can see it move."""
     page = app.page
-    area = 'textarea[data-fuju-field][data-testid="tf-scrolled-area"]'
+    area = '[data-fuju-testid="tf-scrolled-area"] textarea[data-fuju-field]'
     focus_field(page, area)
     page.keyboard.type("one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\ntwelve")
     page.wait_for_function(f"() => document.querySelector({area!r}).value.endsWith('twelve')", timeout=5000)

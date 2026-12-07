@@ -62,7 +62,7 @@ internal sealed unsafe class DomPaintSink : IPaintSink
     private readonly ResourceIds _bitmapIds = new();
     private readonly ResourceIds _glyphImageIds = new();
     private readonly List<ResourceSlot> _releaseScratch = [];
-    private readonly Dictionary<WebTextField, NodeRecord> _fieldOwners = [];
+    private readonly Dictionary<IDomTextField, NodeRecord> _fieldOwners = [];
     private NodeRecord[] _stack = new NodeRecord[32];
     private int _stackDepth;
     private int _nextId = 1;
@@ -1058,7 +1058,7 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         if (_skipOwn)
             return;
 
-        if (field is not WebTextField nativeField || _stackDepth <= 0)
+        if (field is not IDomTextField nativeField || _stackDepth <= 0)
             return;
 
         NodeRecord current = _stack[_stackDepth - 1];
@@ -1194,7 +1194,7 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         {
             for (int i = 0; i < previous.Count; i++)
             {
-                WebTextField field = previous[i].Field;
+                IDomTextField field = previous[i].Field;
                 if (!Contains(next, field) && _fieldOwners.TryGetValue(field, out NodeRecord? owner) && ReferenceEquals(owner, record))
                 {
                     _fieldOwners.Remove(field);
@@ -1207,7 +1207,7 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         {
             for (int i = 0; i < next.Count; i++)
             {
-                WebTextField field = next[i].Field;
+                IDomTextField field = next[i].Field;
                 if (!_fieldOwners.TryGetValue(field, out NodeRecord? owner) || !ReferenceEquals(owner, record))
                 {
                     _fieldOwners[field] = record;
@@ -1219,7 +1219,7 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         (record.Fields, record.NextFields) = (next, previous);
         record.NextFields?.Clear();
 
-        static bool Contains(List<PlacedTextField>? list, WebTextField field)
+        static bool Contains(List<PlacedTextField>? list, IDomTextField field)
         {
             if (list is null)
                 return false;
@@ -1353,9 +1353,9 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         }
     }
 
-    private readonly struct PlacedTextField(WebTextField field, Rect localBounds)
+    private readonly struct PlacedTextField(IDomTextField field, Rect localBounds)
     {
-        public WebTextField Field { get; } = field;
+        public IDomTextField Field { get; } = field;
         public Rect LocalBounds { get; } = localBounds;
     }
 
@@ -1379,10 +1379,10 @@ internal sealed unsafe class DomPaintSink : IPaintSink
 }
 
 /// <summary>A native text field placed in a frame: its bounds in the window and the node that placed it.</summary>
-internal readonly struct PlacedField(WebTextField field, Rect bounds, Node? owner)
+internal readonly struct PlacedField(IDomTextField field, Rect bounds, Node? owner)
 {
     /// <summary>The field.</summary>
-    public WebTextField Field { get; } = field;
+    public IDomTextField Field { get; } = field;
 
     /// <summary>Where the field is, in the window.</summary>
     public Rect Bounds { get; } = bounds;

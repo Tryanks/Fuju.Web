@@ -33,22 +33,6 @@ def text_center_when_still(page, container, text):
     return handle.json_value()
 
 
-def text_center(page, text):
-    """The centre of the first text span in the window whose text is ``text``."""
-    box = page.evaluate("""(text) => {
-        const span = Array.from(document.querySelectorAll('.fuju-surface span.fuju-text')).find(s => s.textContent.trim() === text);
-        if (!span) return null;
-        const r = span.getBoundingClientRect();
-        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-    }""", text)
-    assert box, f"No text span '{text}'"
-    return box
-
-
-def skipped(app, what, why):
-    print(f"SKIPPED_REMOTE: {what}: {why}")
-
-
 def save_shot(page, shots_dir, name):
     if not shots_dir:
         return
@@ -164,14 +148,11 @@ def main():
         page.wait_for_function("() => document.body.textContent.includes('Live slider=')", timeout=5000)
 
         # 3. Text Fields tab
-        if app.remote:
-            skipped(app, "text fields", "a served page has no native text fields yet")
-        else:
-            click_center(page, '[data-fuju-testid="tab-textfields"]')
-            page.locator('input[data-fuju-field][data-testid="tf-primary"]').wait_for(state="attached", timeout=10000)
-            page.wait_for_timeout(120)
-            save_shot(page, args.screenshots_dir, "03-textfields.png")
-            verify_text_fields_tab(app)
+        click_center(page, '[data-fuju-testid="tab-textfields"]')
+        page.locator('[data-fuju-testid="tf-primary"] input[data-fuju-field]').wait_for(state="attached", timeout=10000)
+        page.wait_for_timeout(120)
+        save_shot(page, args.screenshots_dir, "03-textfields.png")
+        verify_text_fields_tab(app)
 
         # 4. List tab (250-item virtualized ListView)
         click_center(page, '[data-fuju-testid="tab-list"]')
@@ -309,8 +290,7 @@ def main():
         save_shot(page, args.screenshots_dir, "07-graphics-dark.png")
 
         app.assert_clean()
-        skipped_note = " textfields=skipped (served page)" if app.remote else " textfields=ok"
-        print(f"SHOWCASE_PASS browser={args.browser} tabs=7 theme=dark graphics=ok list_virtualized=ok{skipped_note} typography=ok")
+        print(f"SHOWCASE_PASS browser={args.browser} tabs=7 theme=dark graphics=ok list_virtualized=ok textfields=ok typography=ok")
 
 
 if __name__ == "__main__":

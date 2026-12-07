@@ -54,7 +54,7 @@ The application's settings are stored in the page's `localStorage` under its id:
 A desktop application (macOS, Windows or Linux, Native AOT included) can also serve its interface to browsers: every
 page that opens the address it prints gets the application's main window again, painted with the DOM as in
 WebAssembly and sharing the application's state, while the desktop window runs as usual. No WebAssembly is involved:
-the page downloads about 140 KB of HTML and script and the fonts its text is laid out in (the Showcase's page: 520 KB
+the page downloads about 155 KB of HTML and script and the fonts its text is laid out in (the Showcase's page: 536 KB
 uncompressed, of which 380 KB fonts, against 17 MB for its WebAssembly site, 13.4 MB of it `dotnet.native.wasm`).
 
 Reference the package as a plain `PackageReference` (not through `FujuPlatformPackage`, which would make it the
@@ -92,10 +92,8 @@ directory alike; its WebAssembly build targets stay inert. `samples/ShowcaseDesk
   as surfaces of their own over the window, as in WebAssembly (a submenu over its menu, a secondary window's over
   that window); the application places them, the page having reported where each window is in its viewport, and a
   click elsewhere in the page dismisses them. The window's accessibility tree, its popups' content in it, goes to the
-  page when it changes and is mirrored as the "Accessibility" section says, with the same focus and actions; a text
-  field Fuju draws itself (a served page has no native fields yet) is an element of its role in the mirror, and while
-  it has the focus the window's hidden input, which takes the text, has the page's focus, named after the field (so
-  Chromium's tree shows the field twice then).
+  page when it changes and is mirrored as the "Accessibility" section says, with the same focus and actions: a text
+  field, in the window or in a popup, is its native element, owned by its place in the mirror.
 - **Frames.** The page's animation frame is the clock: the window asks for a frame, the page answers at its next
   animation frame after applying what it has received, and only then is the frame painted, so frames never queue. A
   connection that falls 64 MB behind is closed.
@@ -108,6 +106,20 @@ directory alike; its WebAssembly build targets stay inert. `samples/ShowcaseDesk
 - **Errors.** A page that leaves, a broken connection or a malformed message closes that page's window and nothing
   else; the package's own errors never reach the application's run loop. A page reloaded opens a new window, painted
   in full. A version mismatch between page and application ends the connection with a message.
+- **Text fields and input methods.** `TextField`, `PasswordBox`, `TextArea` and number boxes are the page's own
+  `<input>` and `<textarea>` elements, as in WebAssembly: the browser's caret, selection, clipboard, password reveal
+  and input method, a composition reported as it starts and ends, so that composed text reaches the bound value as
+  one edit and one undo step. Focus moves between them and the rest of the window, and the page's loss of focus
+  reaches Fuju before the field's, as in WebAssembly. The field's text and selection live in the page, which never
+  waits for the application: keys in a field act at once (only Tab, which moves Fuju's focus, is kept from the
+  browser), and each edit then goes to the application. Text the application sets applies to the text it had read:
+  what was typed since stays and is moved past the change, and the result is reported back, so an echo of older text
+  changes nothing, a field emptied after Enter keeps the letters typed after it, and a binding that rewrites the
+  input rewrites them in turn; text set during a composition ends it, and what was composed that the application had
+  not read stays as typed text. A selection or focus the application sets is not applied when the user has changed
+  it since without the application having read it. Keys typed after Tab, before the application has moved the
+  focus, go to the field Tab left. An editor Fuju draws itself takes its text through a hidden input, with the input
+  method's composition and its range.
 - **Text the bundled fonts lack** (Chinese, Japanese, Korean, emoji) is measured by the text system given as
   `FallbackTextSystem`, and the browser draws it in its own fonts at that width; without one, an em per ideograph or
   emoji is assumed. Where the browser's fallback font differs from the desktop's (in the Showcase on macOS, up to 8%
@@ -117,8 +129,7 @@ directory alike; its WebAssembly build targets stay inert. `samples/ShowcaseDesk
   WebSocket (`WebSocket.CreateFromStream`); `HttpListener` would add three times as much, Kestrel seven times as
   much and an ASP.NET Core framework reference.
 
-Not yet in a served page: native text fields (Fuju draws its own text fields, which take typed text but no input
-method's composition), the clipboard, file pickers, opening links, settings storage (nothing is saved), input methods,
+Not yet in a served page: the clipboard, file pickers, opening links, settings storage (nothing is saved),
 and the synchronous answer whether a key was handled (keys go to the application asynchronously; the page itself
 keeps the browser from acting on Tab, Enter, Backspace, Delete, the arrow and paging keys and the primary modifier
 with Z or Y). A secondary window opens in the same page, over the main one.

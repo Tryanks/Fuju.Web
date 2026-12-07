@@ -1426,6 +1426,178 @@ addToLibrary({
       el.setAttribute('inputmode', FujuDomWeb.INPUT_MODES[purpose] || 'text');
     },
 
+    // ---- Native text fields: what the application asks of a field, in a WebAssembly page (fuju_domweb_textfield_*)
+    // and in a page a desktop application serves (fuju_remote.js) alike ----
+
+    // Field `id`, placed by the frames of surface `surfaceId` in window `rootWindowId`.
+    createField(id, surfaceId, rootWindowId) {
+      const f = {
+        id,
+        surfaceId,
+        rootWindowId,
+        isMultiline: false,
+        el: null,
+        value: '',
+        selStart: 0,
+        selEnd: 0,
+        composing: false,
+        suppressFocus: false,
+        suppressSelection: false,
+        pendingFocus: false,
+        focused: false,
+        disposed: false,
+        a11yAttrs: null,
+        a11yKey: null,
+        a11yFocused: false,
+      };
+      f.el = FujuDomWeb.createFieldElement(f, false);
+      FujuDomWeb.fields.set(id, f);
+    },
+
+    // The field's purpose (TextInputPurpose), flags (1 multiline, 2 wraps lines, 4 read-only, 8 enabled, 16 right to
+    // left, 32 italic, 64 synthetic bold, 128 synthetic italic), length limit (0: none), weight, colours (0xRRGGBBAA),
+    // alignment (TextAlignment), font size and line height in CSS pixels, CSS family and language ('' for none).
+    updateField(id, purpose, flags, lengthLimit, weight, fgRgba, selRgba, caretRgba, alignment, fontSize, lineHeight, family, lang) {
+      const f = FujuDomWeb.fields.get(id);
+      if (!f || f.disposed) return;
+      const isMultiline = (flags & 1) !== 0;
+      const wrapsLines = (flags & 2) !== 0;
+      const isReadOnly = (flags & 4) !== 0;
+      const isEnabled = (flags & 8) !== 0;
+      const isRtl = (flags & 16) !== 0;
+      const italic = (flags & 32) !== 0;
+      const synBold = (flags & 64) !== 0;
+      const synItalic = (flags & 128) !== 0;
+
+      if (isMultiline !== f.isMultiline) {
+        const oldEl = f.el;
+        const wasFocused = document.activeElement === oldEl;
+        const [a, c] = oldEl ? FujuDomWeb.getFieldSelection(oldEl) : [f.selStart, f.selEnd];
+        f.isMultiline = isMultiline;
+        const newEl = FujuDomWeb.createFieldElement(f, isMultiline);
+        FujuDomWeb.applyFieldA11yToElement(f, newEl);
+        f.el = newEl;
+        if (oldEl && oldEl.parentNode) oldEl.parentNode.replaceChild(newEl, oldEl);
+        if (wasFocused) {
+          f.suppressFocus = true;
+          f.suppressSelection = true;
+          newEl.focus({ preventScroll: true });
+          FujuDomWeb.setFieldSelectionDom(newEl, a, c);
+          f.suppressSelection = false;
+          f.suppressFocus = false;
+        }
+      }
+
+      const el = f.el;
+      FujuDomWeb.applyFieldPurpose(el, purpose);
+      if (isMultiline) {
+        el.wrap = wrapsLines ? 'soft' : 'off';
+        FujuDomWeb.setStyle(el, 'whiteSpace', wrapsLines ? 'pre-wrap' : 'pre');
+      }
+      el.readOnly = isReadOnly;
+      if (!isEnabled) FujuDomWeb.handFocusToWindow(f);
+      el.disabled = !isEnabled;
+      if (lengthLimit > 0) el.maxLength = lengthLimit;
+      else if (el.hasAttribute('maxlength')) el.removeAttribute('maxlength');
+      el.dir = isRtl ? 'rtl' : 'ltr';
+
+      const cssFamily = family || 'sans-serif';
+      if (lang) {
+        if (el.lang !== lang) el.lang = lang;
+      } else if (el.hasAttribute('lang')) {
+        el.removeAttribute('lang');
+      }
+
+      FujuDomWeb.setStyle(el, 'fontFamily', cssFamily);
+      FujuDomWeb.setStyle(el, 'fontSize', fontSize + 'px');
+      FujuDomWeb.setStyle(el, 'lineHeight', (lineHeight > 0 ? lineHeight : fontSize * 1.33) + 'px');
+      FujuDomWeb.setStyle(el, 'fontWeight', String(weight));
+      FujuDomWeb.setStyle(el, 'fontStyle', italic ? 'italic' : 'normal');
+      const syn = (synBold && synItalic) ? 'weight style' : synBold ? 'weight' : synItalic ? 'style' : 'none';
+      FujuDomWeb.setStyle(el, 'fontSynthesis', syn);
+      FujuDomWeb.setStyle(el, 'color', FujuDomWeb.rgbaUintCss(fgRgba));
+      FujuDomWeb.setStyle(el, 'caretColor', FujuDomWeb.rgbaUintCss(caretRgba));
+      FujuDomWeb.setStyle(el, 'textAlign', alignment === 1 ? 'center' : alignment === 2 ? 'right' : alignment === 3 ? 'justify' : 'start');
+      FujuDomWeb.updateFieldSelectionStyle(id, FujuDomWeb.rgbaUintCss(selRgba));
+    },
+
+    // Text the application sets, which reaches the element without being reported back.
+    setFieldText(id, text) {
+      const f = FujuDomWeb.fields.get(id);
+      if (!f || f.disposed || !f.el) return;
+      // Text set by the core ends a composition, and the core needs no report of it: the browser's is ended by taking
+      // the focus away and giving it back, and what the browser commits as it ends is replaced by the text, not reported.
+      const refocus = f.composing && document.activeElement === f.el;
+      if (f.composing) FujuDomWeb.handFocusToWindow(f);
+      f.composing = false;
+      f.value = text;
+      if (f.el.value !== text) {
+        f.suppressSelection = true;
+        f.el.value = text;
+        f.suppressSelection = false;
+      }
+      if (refocus) {
+        f.suppressFocus = true;
+        f.suppressSelection = true;
+        try {
+          f.el.focus({ preventScroll: true });
+          FujuDomWeb.setFieldSelectionDom(f.el, f.selStart, f.selEnd);
+        } finally {
+          f.suppressSelection = false;
+          f.suppressFocus = false;
+        }
+      }
+    },
+
+    setFieldSelection(id, anchor, caret) {
+      const f = FujuDomWeb.fields.get(id);
+      if (!f || f.disposed || !f.el) return;
+      f.selStart = anchor;
+      f.selEnd = caret;
+      if (f.el.isConnected) {
+        f.suppressSelection = true;
+        FujuDomWeb.setFieldSelectionDom(f.el, anchor, caret);
+        f.suppressSelection = false;
+      }
+    },
+
+    // Gives the field the page's focus, or hands it to its window.
+    setFieldFocused(id, focused) {
+      const f = FujuDomWeb.fields.get(id);
+      if (!f || f.disposed || !f.el) return;
+      f.focused = focused;
+      if (focused) {
+        if (!f.el.isConnected) {
+          f.pendingFocus = true;
+          return;
+        }
+        f.pendingFocus = false;
+        if (document.activeElement !== f.el) {
+          f.suppressFocus = true;
+          f.suppressSelection = true;
+          f.el.focus({ preventScroll: true });
+          FujuDomWeb.setFieldSelectionDom(f.el, f.selStart, f.selEnd);
+          f.suppressSelection = false;
+          f.suppressFocus = false;
+        }
+      } else {
+        f.pendingFocus = false;
+        FujuDomWeb.handFocusToWindow(f);
+      }
+    },
+
+    destroyField(id) {
+      const f = FujuDomWeb.fields.get(id);
+      if (!f) return;
+      FujuDomWeb.handFocusToWindow(f);
+      f.disposed = true;
+      f.pendingFocus = false;
+      FujuDomWeb.fields.delete(id);
+      FujuDomWeb.updateFieldSelectionStyle(id, null);
+      if (f.el && f.el.parentNode) f.el.remove();
+      f.el = null;
+    },
+
     radiiCss(tl, tr, br, bl) {
       if (tl === 0 && tr === 0 && br === 0 && bl === 0) return '0px';
       return tl + 'px ' + tr + 'px ' + br + 'px ' + bl + 'px';
