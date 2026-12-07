@@ -389,10 +389,10 @@ Measured with `samples/ShowcaseServer` published with Native AOT:
 
 | | `linux-arm64` | `linux-x64` | `osx-arm64` |
 |---|---|---|---|
-| Executable | 9.05 MiB (9,486,784 bytes) | 9.62 MiB (10,087,344 bytes) | 8.06 MiB (8,446,288 bytes); the desktop sample with the server is 8.83 MiB |
+| Executable | 9.05 MiB (9,486,784 bytes) | 9.62 MiB (10,087,344 bytes) | 8.07 MiB (8,462,848 bytes); the desktop sample with the server is 8.83 MiB |
 | `fuju-web/` | 568 KB | 568 KB | 568 KB |
 | Memory, idle with no page / two pages | 29 MB / 29 MB resident | not measured | |
-| Processor time in 60 s, no page / idle pages | 0.00 s / 0.00 s (two pages) | not measured | 0.00 s / 0.01 s (one page) |
+| Processor time in 60 s, no page / idle pages | 0.00 s / 0.00 s (two pages) | not measured | 0.00 s / 0.00 s (one page) |
 
 (`linux-arm64` run in an `ubuntu:26.04` container with no fonts and no libssl, driven from browsers on the host. The
 `linux-x64` executable was built and its `ldd` read, but not run: under Rosetta on an Apple silicon Mac, which has no
