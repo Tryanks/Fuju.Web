@@ -134,13 +134,13 @@ applied when the user has changed it since without the application having read i
 Keys typed after Tab are held until the application has moved the focus (a round trip, at most a second), then go
 where it is, a Tab among them holding those after it again. In a field the page applies characters, Backspace, Delete
 and a multiline field's Enter itself; the other keys of that interval (the caret keys, select-all, paste, undo) reach
-the application but do nothing in the field, and an input method's composition started in it is not held. Only Tab
-holds keys: a click focuses a field in the browser at once.
+the application but do nothing in the field, and an input method's composition started in it is not held. A click
+in a field holds nothing: the browser focuses the field at once.
 
 An editor Fuju draws itself (not a text field: a control of another package that takes text) takes its text through
-a hidden input, with the input method's composition and its range. It takes text only once the application has
-focused it, a round trip after the click: characters typed within that round trip of the click are lost, and keys
-typed after a Tab into it are held as above.
+a hidden input, with the input method's composition and its range, once the application has focused it. Keys typed
+after a click in the window, as after Tab, are held until the application has acted on the click, then go to the
+editor it focused.
 
 Keys go to the application without waiting for it, so a page never learns whether one was handled; the page itself
 keeps the browser from acting on Tab, Enter, Backspace, Delete, the arrow and paging keys and the primary modifier with

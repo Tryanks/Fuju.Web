@@ -81,6 +81,8 @@
       sendCallback(slot, args, strings);
       if (slot === core.RESIZE) reportViewport(args[0]);
       if (slot === core.KEY && args[1] === 0 && strings[0] === 'Tab') holdKeys();
+      if (slot === core.POINTER && args[1] === core.DOWN && holdAfterPointer) holdKeys();
+      if (slot === core.POINTER) holdAfterPointer = false;
       return slot === core.KEY && strings.length === 2 && keyPrevented(strings[0], strings[1], args[4]) ? 1 : 0;
     },
     writeStrings(strings) {
@@ -286,6 +288,10 @@
   // to the element that has the page's focus. The page dispatches them as its own events, which the browser gives no
   // default action, so in a field the page applies a key's editing itself: a character, Backspace, Delete, and Enter in
   // a multiline field. A Tab among them holds the keys after it again.
+  //
+  // A press in a window moves Fuju's focus as well, and an editor Fuju draws takes text in its hidden input only once
+  // the application has focused it, so the keys after a press are held in the same way, from the press's message on;
+  // not after a press in a native field, which the browser focuses at once and whose keys need no wait.
 
   const HOLD_LIMIT = 1000;
   let hold = null;     // { number, keys: [{ type, init }], timer }
@@ -316,6 +322,9 @@
   }
   window.addEventListener('keydown', heldKey, true);
   window.addEventListener('keyup', heldKey, true);
+
+  let holdAfterPointer = false; // the press being reported is not in a native field
+  window.addEventListener('pointerdown', (e) => { holdAfterPointer = !core.isNativeFieldTarget(e.target); }, true);
 
   function releaseKeys(number) {
     if (!hold || hold.number !== number) return;
