@@ -61,7 +61,10 @@ same with a desktop window (`tools/verify/README.md`):
 dotnet build tools/ShowcaseHeadless
 python3 tools/verify/served.py artifacts/bin/ShowcaseHeadless/debug/ShowcaseHeadless tools/verify/verify_all.py --browser chromium --bare-server
 python3 tools/verify/served.py artifacts/bin/ShowcaseHeadless/debug/ShowcaseHeadless tools/verify/verify_two_pages.py --browser chromium
+python3 tools/verify/verify_served.py artifacts/bin/ShowcaseHeadless/debug/ShowcaseHeadless --browser chromium
 ```
+
+`verify_served.py` starts the application itself, quits it, kills it and starts it again.
 
 ## The package as an application consumes it
 

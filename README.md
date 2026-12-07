@@ -69,112 +69,155 @@ protected override void OnStarted()
 {
     var server = RemoteBrowserServer.Start(this, new RemoteBrowserOptions
     {
-        // The system's text system measures text the page's fonts lack, and its decoder decodes images. On macOS:
+        // The system's text system measures text the page's fonts lack, and its decoder decodes images.
         FallbackTextSystem = new Fuju.Apple.Typography.CoreTextSystem(),
         ImageDecoder = new Fuju.Apple.Imaging.ImageIODecoder(),
-        // On Windows: new Fuju.Windows.Typography.DirectWriteTextSystem() and new Fuju.Windows.Imaging.WicDecoder().
-        // On Linux: new Fuju.Linux.Typography.LinuxTextSystem() and new Fuju.Imaging.NativeImageDecoder().
     });
     Console.WriteLine(server.Url); // http://127.0.0.1:<port>/?t=<token>
 }
 ```
 
+The two option lines on each system:
+
+| System | `FallbackTextSystem` | `ImageDecoder` |
+|---|---|---|
+| macOS | `new Fuju.Apple.Typography.CoreTextSystem()` | `new Fuju.Apple.Imaging.ImageIODecoder()` |
+| Windows | `new Fuju.Windows.Typography.DirectWriteTextSystem()` | `new Fuju.Windows.Imaging.WicDecoder()` |
+| Linux | `new Fuju.Linux.Typography.LinuxTextSystem()` | `new Fuju.Imaging.NativeImageDecoder()` |
+
 The application passes these two itself: Fuju gives a package no public way to the running application's platform
 (its text system and decoder), so the package cannot take them as defaults. Without them, text the bundled fonts lack
-gets an assumed width and only PNG images decode.
+gets an assumed width (an em per ideograph or emoji) and only PNG images decode.
 
 The package's build files copy the page, its two scripts and the fonts (`default.ttf` unless `FujuWebDefaultFont` is
 `false`, and the `FujuWebFont` items) to `fuju-web/` beside the executable, in the build output and the publish
 directory alike; its WebAssembly build targets stay inert. `samples/ShowcaseDesktop` runs the Showcase this way
 (`dotnet run --project samples/ShowcaseDesktop`).
 
-- **How.** Each connection is a platform of its own (`IPlatform`), on which the application opens its main window
+### What a served page is
+
+- **Windows.** Each connection is a platform of its own (`IPlatform`), on which the application opens its main window
   (`App.OpenMainWindow(IPlatform)`) on the application's UI thread; its window paints through the same `DomPaintSink`
   as in WebAssembly, and the frames go to the page over a WebSocket, where the same `fuju_domweb.core.js` applies them.
   The page's pointer, wheel, keys and focus come back the same way. Each page has its own window, size and pixel
   ratio; what the application keeps outside its components (a `Signal<T>` in a static field, a model object) is shared
-  by every window, desktop and browser, and what a component keeps (`[State]`) belongs to its window.
-- **Popups and accessibility.** Menus, context menus, tooltips, flyouts and the lists and pickers of controls open
-  as surfaces of their own over the window, as in WebAssembly (a submenu over its menu, a secondary window's over
-  that window); the application places them, the page having reported where each window is in its viewport, and a
-  click elsewhere in the page dismisses them. The window's accessibility tree, its popups' content in it, goes to the
-  page when it changes and is mirrored as the "Accessibility" section says, with the same focus and actions: a text
-  field, in the window or in a popup, is its native element, owned by its place in the mirror.
+  by every window, desktop and browser, and what a component keeps (`[State]`) belongs to its window. A secondary
+  window opens in the same page, over the main one.
 - **Frames.** The page's animation frame is the clock: the window asks for a frame, the page answers at its next
-  animation frame after applying what it has received, and only then is the frame painted, so frames never queue. A
-  connection that falls 64 MB behind is closed.
-- **Safety.** The server listens on the loopback address, on a free port unless told otherwise, and every request
-  must carry the token made when it starts (`?t=` in `Url`). On the loopback address it answers only to the names
-  `127.0.0.1`, `[::1]` and `localhost` (against DNS rebinding), and the WebSocket must come from the server's own page
-  (its `Origin`). `RemoteBrowserOptions.Address` listens elsewhere (`IPAddress.Any` for other computers, which open
-  `Url` with this computer's network address in place of `127.0.0.1`): then the token is the only lock, there is no TLS, and a page over plain HTTP from another computer is not a secure context
-  (no clipboard API, for one).
-- **Errors.** A page that leaves, a broken connection or a malformed message closes that page's window and nothing
-  else; the package's own errors never reach the application's run loop. A page reloaded opens a new window, painted
-  in full. A version mismatch between page and application ends the connection with a message.
-- **Text fields and input methods.** `TextField`, `PasswordBox`, `TextArea` and number boxes are the page's own
-  `<input>` and `<textarea>` elements, as in WebAssembly: the browser's caret, selection, clipboard, password reveal
-  and input method, a composition reported as it starts and ends, so that composed text reaches the bound value as
-  one edit and one undo step. Focus moves between them and the rest of the window, and the page's loss of focus
-  reaches Fuju before the field's, as in WebAssembly. The field's text and selection live in the page, which never
-  waits for the application: keys in a field act at once (only Tab, which moves Fuju's focus, is kept from the
-  browser), and each edit then goes to the application. Text the application sets applies to the text it had read:
-  what was typed since stays and is moved past the change, and the result is reported back, so an echo of older text
-  changes nothing, a field emptied after Enter keeps the letters typed after it, and a binding that rewrites the
-  input rewrites them in turn; text set during a composition ends it, and what was composed that the application had
-  not read stays as typed text. A selection or focus the application sets is not applied when the user has changed
-  it since without the application having read it. Keys typed after Tab are held until the application has moved
-  the focus (a round trip, at most a second), then go where it is, a Tab among them holding those after it again: in
-  a field, the page applies characters, Backspace, Delete and a multiline field's Enter itself; the other keys of
-  that interval (the caret keys, select-all, paste, undo) reach the application but do nothing in the field, and an
-  input method's composition started in it is not held. Only Tab holds keys. An editor Fuju draws itself takes its text through a hidden input, with the input
-  method's composition and its range.
-- **What the person at the browser asks for happens in their browser**, never on the computer the application runs on:
-  - *Clipboard.* A window's clipboard (`AppWindow.Clipboard`) is the browser's, text and HTML, as in WebAssembly. The
-    page writes when the application's request arrives, a round trip after the user's key or click; browsers allow a
-    write for a while after the gesture (five seconds in Chromium, Firefox and WebKit), so a copy the application makes
-    while it handles the key or click succeeds, and a write the browser refuses (made later, or without a gesture)
-    returns `false`. A paste the user starts (Ctrl+V, Command+V) is answered from the browser's own paste event, without
-    a prompt; a read at another time asks `navigator.clipboard.readText`, which the browser may refuse or prompt for.
-  - *Files.* `FilePicker` opens the browser's pickers: the File System Access API's in Chromium (open, save, folders),
-    an `<input type="file">` and a download elsewhere. The picker opens within the same time after the user's gesture;
-    asked later, it answers as cancelled. The files' bytes go over the connection in chunks of 60 KB the reader asks
-    for, a few ahead, and are written in chunks the page acknowledges, so neither side holds more than a few chunks;
-    reads seek. The items work for as long as the page stays connected, and fail with an `IOException` once it is gone;
-    none can be remembered for a later run (`Remember` returns null).
-  - *Links.* `UriLauncher.Open` opens a new tab of the browser, without an opener or a referrer; when the browser
-    refuses (its popup blocker, a link opened long after the click) the result is `false`.
-  - *Notifications* are not shown: the WebAssembly platform shows none either, and the application's computer shows
-    none on a page's behalf (`SystemNotification.IsSupported` is `false` in a page's window).
-  - *Settings* are the application's (`AppSettings`): a setting changed from a page is stored where the application
-    stores its settings and shows in every window, desktop and browser.
+  animation frame after applying what it has received, and only then is the frame painted, so frames never queue.
+- **Popups and accessibility.** Menus, context menus, tooltips, flyouts and the lists and pickers of controls open as
+  surfaces of their own over the window, as in WebAssembly (a submenu over its menu, a secondary window's over that
+  window); the application places them, the page having reported where each window is in its viewport, and a click
+  elsewhere in the page dismisses them. The window's accessibility tree, its popups' content in it, goes to the page
+  when it changes and is mirrored as the "Accessibility" section says, with the same focus and actions.
+- **Text the bundled fonts lack** (Chinese, Japanese, Korean, emoji) is measured by the `FallbackTextSystem`, and the
+  browser draws it in its own fonts at that width. Where the browser's fallback font differs from the desktop's (in
+  the Showcase on macOS, up to 8% for kana), the glyphs are spaced to fit; the layout is the desktop's.
 
-  | | Loopback (`127.0.0.1`, a secure context) | Another computer over plain HTTP |
-  |---|---|---|
-  | Copy | Clipboard API, or `execCommand('copy')` where refused | `execCommand('copy')`: Chromium and Firefox; WebKit refuses (`false`) |
-  | Paste the user starts | the paste event | the paste event |
-  | Read at another time | `navigator.clipboard.readText` (may prompt) | none (`null`) |
-  | File pickers, download, links | as above | as above (no File System Access API: `<input>` and download) |
-- **Lifetime.** When the application ends (Cmd+Q, `App.Quit`, its last window closed where that ends it) the pages'
-  windows close and each page shows that the application ended; the process waits up to a second for the pages to have
-  been told. `Dispose` tells each page the application stopped serving it and closes its window. A page that answers
-  no ping for 20 seconds (its computer slept, its network went away) loses its window. A page whose connection drops
-  without a word keeps trying the same address and loads afresh, with a new window, once the application answers it
-  again; an application started again has a new token, so the page then says to open the address it printed.
-  `RemoteBrowserServer.ConnectionCount` is tracked: a binding that reads it (`Text(() => $"{server.ConnectionCount}
+### Text fields and keys
+
+`TextField`, `PasswordBox`, `TextArea` and number boxes, in the window or in a popup, are the page's own `<input>` and
+`<textarea>` elements, as in WebAssembly, each owned by its place in the accessibility mirror: the browser's caret,
+selection, clipboard (copy, cut and paste are the browser's, once each), password reveal and input method, a
+composition reported as it starts and ends, so that composed text reaches the bound value as one edit and one undo
+step. Focus moves between them and the rest of the window, and the page's loss of focus reaches Fuju before the
+field's.
+
+The field's text and selection live in the page, which never waits for the application: keys in a field act at once
+(only Tab, which moves Fuju's focus, is kept from the browser), and each edit then goes to the application. Text the
+application sets applies to the text it had read: what was typed since stays and is moved past the change, and the
+result is reported back, so an echo of older text changes nothing, a field emptied after Enter keeps the letters typed
+after it, and a binding that rewrites the input rewrites them in turn; text set during a composition ends it, and what
+was composed that the application had not read stays as typed text. A selection or focus the application sets is not
+applied when the user has changed it since without the application having read it.
+
+Keys typed after Tab are held until the application has moved the focus (a round trip, at most a second), then go
+where it is, a Tab among them holding those after it again. In a field the page applies characters, Backspace, Delete
+and a multiline field's Enter itself; the other keys of that interval (the caret keys, select-all, paste, undo) reach
+the application but do nothing in the field, and an input method's composition started in it is not held. Only Tab
+holds keys: a click focuses a field in the browser at once.
+
+An editor Fuju draws itself (not a text field: a control of another package that takes text) takes its text through
+a hidden input, with the input method's composition and its range. It takes text only once the application has
+focused it, a round trip after the click: characters typed within that round trip of the click are lost, and keys
+typed after a Tab into it are held as above.
+
+Keys go to the application without waiting for it, so a page never learns whether one was handled; the page itself
+keeps the browser from acting on Tab, Enter, Backspace, Delete, the arrow and paging keys and the primary modifier with
+Z or Y.
+
+### What the person at the browser asks for
+
+It happens in their browser, never on the computer the application runs on. The browser allows the clipboard, a
+picker and a new tab for a while after the user's click or key (five seconds in Chromium, Firefox and WebKit); the
+application's request arrives a round trip after it, so asking while handling the click or key, from a button or a
+menu's item alike, succeeds, and asking later is refused, as the request's result says.
+
+- *Clipboard.* A window's clipboard (`AppWindow.Clipboard`) is the browser's, text and HTML, as in WebAssembly; a
+  write the browser refuses returns `false`. A paste the user starts (Ctrl+V, Command+V, Shift+Insert) is answered from
+  the browser's own paste event, without a prompt; a read at another time asks `navigator.clipboard.readText`, which
+  the browser may refuse or prompt for.
+- *Files.* `FilePicker` opens the browser's pickers, as Fuju's WebAssembly platform does (Fuju's
+  `docs/guide/desktop-integration.md`): the File System Access API's in Chromium (open, save, folders), elsewhere an
+  `<input type="file">` to open, and saving offers the content as a download. The files' bytes go over the connection
+  in chunks of 60 KB the reader asks for, a few ahead, and are written in chunks the page acknowledges, so neither side
+  holds more than a few chunks; reads seek. The items work for as long as the page stays connected, and fail with an
+  `IOException` once it is gone; none can be remembered for a later run (`Remember` returns null).
+- *Links.* `UriLauncher.Open` opens a new tab of the browser, without an opener or a referrer; when the browser refuses
+  (its popup blocker, a link opened long after the click) the result is `false`.
+- *Notifications* are not shown: the WebAssembly platform shows none either, and the application's computer shows none
+  on a page's behalf (`SystemNotification.IsSupported` is `false` in a page's window).
+- *Settings* are the application's (`AppSettings`): a setting changed from a page is stored where the application
+  stores its settings and shows in every window, desktop and browser; the page stores nothing.
+
+### Loopback or another computer
+
+The server listens on the loopback address, on a free port unless told otherwise, and every request must carry the
+token made when it starts (`?t=` in `Url`). On the loopback address it answers only to the names `127.0.0.1`, `[::1]`
+and `localhost` (against DNS rebinding), and the WebSocket must come from the server's own page (its `Origin`).
+`RemoteBrowserOptions.Address` listens elsewhere (`IPAddress.Any` for other computers, which open `Url` with this
+computer's network address in place of `127.0.0.1`): then the token is the only lock and there is no TLS, and a page
+over plain HTTP from another computer is not a secure context, which the browser's services feel:
+
+| | Loopback (`127.0.0.1`, a secure context) | Another computer over plain HTTP |
+|---|---|---|
+| Copy | the Clipboard API, or `execCommand('copy')` where refused | `execCommand('copy')` |
+| Paste the user starts | the paste event | the paste event |
+| Read at another time | `navigator.clipboard.readText` (may prompt) | none (`null`) |
+| File pickers | Chromium's File System Access pickers; `<input>` and download elsewhere | `<input>` and download in every browser |
+| Links | a new tab | a new tab |
+
+### Per browser
+
+| | Chromium | Firefox | WebKit (Safari) |
+|---|---|---|---|
+| Open, save | File System Access pickers (secure context); files opened can be written again | `<input type="file">`; saving is a download | `<input type="file">`; saving is a download |
+| Pick a folder | yes (secure context) | no (`CanPickFolder` is `false`) | no (`CanPickFolder` is `false`) |
+| Copy over plain HTTP | `execCommand('copy')` | `execCommand('copy')` | refused (`false`) |
+| Read at another time | asks for the clipboard permission | shows its own Paste prompt | shows its own Paste prompt |
+
+### Lifetime and errors
+
+- When the application ends (Cmd+Q, `App.Quit`, its last window closed where that ends it) the pages' windows close
+  and each page shows that the application ended; the process waits up to a second for the pages to have been told.
+  `Dispose` tells each page the application stopped serving it and closes its window.
+- A page that leaves, a broken connection or a malformed message closes that page's window and nothing else; the
+  package's own errors never reach the application's run loop. A page reloaded opens a new window, painted in full. A
+  version mismatch between page and application ends the connection with a message.
+- A page that answers no ping for 20 seconds (its computer slept, its network went away) loses its window, as does a
+  page that falls 64 MB behind what the application sends, or sends 16 MB more than the application has taken.
+- A page whose connection drops without a word keeps trying the same address and loads afresh, with a new window,
+  once the application answers it again; an application started again has a new token, so the page then says to open
+  the address it printed.
+- `RemoteBrowserServer.ConnectionCount` is tracked: a binding that reads it (`Text(() => $"{server.ConnectionCount}
   browsers")`) follows pages as they come and go.
-- **Text the bundled fonts lack** (Chinese, Japanese, Korean, emoji) is measured by the text system given as
-  `FallbackTextSystem`, and the browser draws it in its own fonts at that width; without one, an em per ideograph or
-  emoji is assumed. Where the browser's fallback font differs from the desktop's (in the Showcase on macOS, up to 8%
-  for kana), the glyphs are spaced to fit, the layout is the desktop's.
-- **Size.** The Showcase's desktop sample, published with Native AOT for `osx-arm64`, is 8.67 MB with the server and
-  6.85 MB without it (`-p:ServeBrowsers=false`). The server is a socket, a minimal HTTP reader and .NET's own
-  WebSocket (`WebSocket.CreateFromStream`); `HttpListener` or Kestrel would each add more than the whole mode does,
-  Kestrel with an ASP.NET Core framework reference.
 
-Not in a served page: the synchronous answer whether a key was handled (keys go to the application asynchronously; the page itself
-keeps the browser from acting on Tab, Enter, Backspace, Delete, the arrow and paging keys and the primary modifier
-with Z or Y). A secondary window opens in the same page, over the main one.
+### Size
+
+The Showcase's desktop sample, published with Native AOT for `osx-arm64`, is 8.67 MB with the server and 6.85 MB
+without it (`-p:ServeBrowsers=false`). The server is a socket, a minimal HTTP reader and .NET's own WebSocket
+(`WebSocket.CreateFromStream`); `HttpListener` or Kestrel would each add more than the whole mode does, Kestrel with an
+ASP.NET Core framework reference.
 
 ## How it draws
 
