@@ -12,7 +12,7 @@ namespace Tryanks.Fuju.Web.Remote;
 /// A window of <see cref="RemotePlatform"/>: an element of the page, painted through a <see cref="DomPaintSink"/> whose
 /// frames and bitmaps go to the page, and paced by it (<see cref="RemoteProtocol"/>).
 /// </summary>
-internal sealed class RemoteWindow : IPlatformWindow
+internal sealed partial class RemoteWindow : IPlatformWindow
 {
     private readonly RemotePlatform _platform;
     private readonly IWindowEvents _events;

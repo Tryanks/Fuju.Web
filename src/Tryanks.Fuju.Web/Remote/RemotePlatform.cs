@@ -30,6 +30,8 @@ internal sealed class RemotePlatform : IPlatform, IPlatformUriLauncher, IPlatfor
     private readonly Dictionary<int, RemoteWindow> _windows = [];
     private readonly MessageWriter _writer = new();
     private readonly Action _drain;
+    private readonly RemoteServices _services;
+    private readonly RemoteClipboard _clipboard;
     private int _drainPosted;
     private int _nextWindowId;
     private volatile bool _failed;
@@ -42,6 +44,8 @@ internal sealed class RemotePlatform : IPlatform, IPlatformUriLauncher, IPlatfor
         _host = host;
         _channel = channel;
         _drain = Drain;
+        _services = new RemoteServices(channel, Fail);
+        _clipboard = new RemoteClipboard(_services);
     }
 
     /// <summary>Whether the page has said hello and its window was opened.</summary>
@@ -84,19 +88,42 @@ internal sealed class RemotePlatform : IPlatform, IPlatformUriLauncher, IPlatfor
         AccentColor: null,
         HighContrastColors: null);
 
-    /// <summary>No link is opened for a page yet; the application's desktop is not the user's.</summary>
-    public bool CanOpenUris => false;
+    /// <summary>What the page does for the application: its clipboard, file pickers and links.</summary>
+    internal RemoteServices Services => _services;
 
-    /// <inheritdoc/>
-    public Task<bool> OpenUriAsync(Uri uri, IPlatformWindow? owner) => s_refused;
+    /// <summary>The clipboard of the page's browser (<see cref="RemoteClipboard"/>), not the application's computer's.</summary>
+    public IClipboard? Clipboard => _clipboard;
 
-    /// <summary>No notification is shown for a page yet.</summary>
+    /// <summary>Links open in the page's browser, in a new tab.</summary>
+    public bool CanOpenUris => true;
+
+    /// <summary>
+    /// Opens the link in a new tab of the page's browser: a web address with <c>window.open</c> (without an opener or a
+    /// referrer), another scheme through the browser's handler for it. The browser opens a tab only for a short time
+    /// after the user's click or key (its transient activation), which a round trip leaves; when it does not (its popup
+    /// blocker, a link opened later), the result is <see langword="false"/>. Never on the application's computer.
+    /// </summary>
+    public Task<bool> OpenUriAsync(Uri uri, IPlatformWindow? owner)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        if (_ended || !uri.IsAbsoluteUri || string.Equals(uri.Scheme, "javascript", StringComparison.OrdinalIgnoreCase))
+            return s_refused;
+        return _services.OpenUri(uri.AbsoluteUri);
+    }
+
+    /// <summary>
+    /// No notification is shown for a page, as in WebAssembly, whose platform shows none: the page's own Notification
+    /// API is not offered, and the application's computer does not show one on the page's behalf.
+    /// </summary>
     public bool CanShowNotifications => false;
 
     /// <inheritdoc/>
     public IPlatformNotification? ShowNotification(string title, string? body, INotificationEvents events) => null;
 
-    /// <summary>A page restores no stored item yet.</summary>
+    /// <summary>
+    /// None: a page's files are handles that belong to it and end with the connection, so none is remembered
+    /// (<see cref="StorageItem.Remember"/> is null), and the application's computer restores none for the page.
+    /// </summary>
     public Task<StorageItem?> RestoreAsync(string token, CancellationToken cancellationToken) => s_noItem;
 
     /// <inheritdoc/>
@@ -127,6 +154,12 @@ internal sealed class RemotePlatform : IPlatform, IPlatformUriLauncher, IPlatfor
     {
         if (_failed)
             return;
+        if (message.Length > 0 && message.Length <= RemoteProtocol.MaxPageMessage && message[0] is >= 40 and <= 59)
+        {
+            _services.Receive(message); // Answers to the application's requests, read here (RemoteServices).
+            return;
+        }
+
         object item;
         try
         {
@@ -285,6 +318,7 @@ internal sealed class RemotePlatform : IPlatform, IPlatformUriLauncher, IPlatfor
         }
 
         _ended = true;
+        _services.End();
         _channel.Close();
         _host.OnEnded(this);
         foreach (RemoteWindow window in _windows.Values.ToArray())

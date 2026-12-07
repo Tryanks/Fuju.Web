@@ -78,6 +78,79 @@ internal static class RemoteProtocol
     /// <summary>u8 level (0 information, 1 warning, 3 error), text: a line for the page's console.</summary>
     public const byte Log = 12;
 
+    // ---- The page's services: clipboard, files, links (RemoteServices; 40 to 59 both ways) ----
+    // A long string is a u32 count of UTF-16 units and the units. Every request carries the application's u32 number;
+    // the page answers each once (a long answer in parts), and the application acts only on answers it waits for.
+
+    /// <summary>App: u32 request, u8 with HTML, text (long string), the HTML (long string) when with HTML. Page: <see cref="ClipboardAnswer"/>.</summary>
+    public const byte ClipboardWrite = 40;
+
+    /// <summary>App: u32 request. Page: <see cref="ClipboardAnswer"/>, in parts.</summary>
+    public const byte ClipboardRead = 41;
+
+    /// <summary>App: u32 request, the URI (long string). Page: <see cref="UriAnswer"/>.</summary>
+    public const byte OpenUri = 42;
+
+    /// <summary>App: u32 request, u8 kind (0 open, 1 save, 2 folder), u8 multiple, i32 start item, options JSON, accept (long strings).</summary>
+    public const byte FilePick = 43;
+
+    /// <summary>App: u32 request: the application no longer waits for it.</summary>
+    public const byte FileCancel = 44;
+
+    /// <summary>App: u32 request, i32 item: a snapshot of the file to read; the answer's handle and size.</summary>
+    public const byte FileOpenRead = 45;
+
+    /// <summary>App: u32 request, i32 snapshot, f64 offset, i32 count. Page: <see cref="FileData"/> (or a failed <see cref="FileAnswer"/>).</summary>
+    public const byte FileRead = 46;
+
+    /// <summary>App: i32 handle: the page forgets it.</summary>
+    public const byte FileRelease = 47;
+
+    /// <summary>App: u32 request, i32 item: a writer of the file; the answer's handle.</summary>
+    public const byte FileOpenWrite = 48;
+
+    /// <summary>App: u32 request, i32 writer, the bytes. Page: <see cref="FileAnswer"/> once they are written.</summary>
+    public const byte FileWrite = 49;
+
+    /// <summary>App: u32 request (0: no answer), i32 writer, u8 abort: closes a writer; a download's answer is the handle of what it saved.</summary>
+    public const byte FileClose = 50;
+
+    /// <summary>App: u32 request, i32 folder: the answer lists its entries.</summary>
+    public const byte FolderList = 51;
+
+    /// <summary>App: u32 request, i32 folder, name (long string): the answer lists the file.</summary>
+    public const byte FolderCreateFile = 52;
+
+    /// <summary>App: u32 request, the suggested name (long string): a writer whose content the page offers as a download when it closes.</summary>
+    public const byte DownloadOpen = 53;
+
+    /// <summary>Page: u8 status (0 refused or empty, 1 text read, 2 written), u8 last part, 2 bytes of padding, u32 request, the text's UTF-16 units.</summary>
+    public const byte ClipboardAnswer = 40;
+
+    /// <summary>Page: u8 last part, 2 bytes of padding, u32 request, i32 status, i32 handle, f64 number, the text's UTF-16 units (as the WebAssembly build's file callback).</summary>
+    public const byte FileAnswer = 41;
+
+    /// <summary>Page: 3 bytes of padding, u32 request, the bytes read.</summary>
+    public const byte FileData = 42;
+
+    /// <summary>Page: u8 opened, 2 bytes of padding, u32 request.</summary>
+    public const byte UriAnswer = 43;
+
+    /// <summary>Page, right after <see cref="Hello"/>: 3 bytes of padding, u32 file picker features (1 open, 2 save, 4 folder).</summary>
+    public const byte PageFeatures = 44;
+
+    /// <summary>The header of <see cref="ClipboardAnswer"/>; the units start here.</summary>
+    public const int ClipboardAnswerHeader = 8;
+
+    /// <summary>The header of <see cref="FileAnswer"/>; the units start here.</summary>
+    public const int FileAnswerHeader = 24;
+
+    /// <summary>The header of <see cref="FileData"/>; the bytes start here.</summary>
+    public const int FileDataHeader = 8;
+
+    /// <summary>The most bytes the application asks for in one <see cref="FileRead"/>: an answer stays within <see cref="MaxPageMessage"/>.</summary>
+    public const int FileChunk = 60 * 1024;
+
     /// <summary>The header of <see cref="Frame"/>; the operations start here.</summary>
     public const int FrameHeader = 16;
 
