@@ -10,7 +10,7 @@ through `IPaintSink`, and hosts text inputs as real `<input>` and `<textarea>` e
 The package links native code into the WebAssembly runtime, which needs the .NET WebAssembly workload:
 `dotnet workload install wasm-tools`. Start from Fuju's browser template, whose project file already has the shape
 below and whose `global.json` gives the version of `Fuju.Sdk` (`msbuild-sdks`); this version of the package depends on
-Fuju `0.1.0-preview.11`:
+Fuju `0.1.0-preview.12`:
 
 ```sh
 dotnet new install Fuju.Templates

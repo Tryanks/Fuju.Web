@@ -34,19 +34,8 @@ artifacts/publish/Tryanks.Fuju.Web.Tests/release_linux-x64/Tryanks.Fuju.Web.Test
 The second and last lines run the unit tests under the JIT and as a Native AOT executable (use your system's RID). The
 frame reader check reads the frames the unit tests wrote with the page's own JavaScript, so it runs after them.
 
-The unit tests shape and draw text with HarfRust through Fuju's native library, which on macOS (and Windows) Fuju
-builds without HarfRust's drawing (`hr_draw_*`), so a test that paints text fails there to find it. Build the library
-from the Fuju sources of the pinned version with it, and point the tests at it:
-
-```sh
-FEATURES=accesskit,resvg,harfrust-paint OUT=<dir>/aarch64-apple-darwin sh native/build.sh aarch64-apple-darwin
-dotnet test --project tests/Tryanks.Fuju.Web.Tests/Tryanks.Fuju.Web.Tests.csproj -p:FujuNativeDir=<dir>/
-dotnet publish tests/Tryanks.Fuju.Web.Tests/Tryanks.Fuju.Web.Tests.csproj -c Release -r osx-arm64 -p:FujuNativeDir=<dir>/
-```
-
-The tests run under the JIT with a shared library linked from that archive, and linked again only when the archive is
-newer than the library: after a build with Fuju's own library (`dotnet build Tryanks.Fuju.Web.slnx`, for instance),
-`touch <dir>/aarch64-apple-darwin/libfuju_native.a` before the tests.
+The unit tests shape and draw text with HarfRust through Fuju's native library, which carries HarfRust on macOS,
+Windows and Linux.
 
 ## Browser checks
 
