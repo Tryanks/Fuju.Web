@@ -7,7 +7,9 @@ message is one imperative line.
 
 Two GitHub Actions workflows build, verify and release the package; what runs there is what you run here.
 `.github/workflows/build.yml` runs on every push to `main` and every pull request; `.github/workflows/release.yml` packs,
-checks and publishes.
+checks and publishes. CI runs in jobs: one publishes the Showcase and one builds `tools/ShowcaseHeadless`, each browser
+runs the browser checks in a job of its own on the published Showcase and in another on a served page, and the build
+with the unit tests and the package's consumption by an application run beside them.
 
 ## What you need
 
@@ -49,7 +51,7 @@ python3 tools/verify/verify_accessibility.py artifacts/publish/Showcase/release/
 python3 tools/verify/verify_all.py artifacts/publish/Showcase/release/wwwroot --browser chromium --content-hint verify
 ```
 
-Each script runs in any of `chromium`, `firefox` and `webkit`; CI runs all three in each. `tools/verify/README.md`
+Each script runs in any of `chromium`, `firefox` and `webkit`; CI runs each in all three. `tools/verify/README.md`
 describes what each one checks.
 
 The same scripts check the Showcase served by an application, each against an application started afresh by
@@ -85,12 +87,18 @@ The version is `FujuVersionPrefix` in `src/Directory.Build.props` with a suffix:
 `-p:VersionSuffix=preview.1`, a release `-p:FujuRelease=true`. A release depends on a stable Fuju: `global.json` must
 pin one, or the pack stops (NU5104).
 
-1. Make sure CI passed on the commit to release.
-2. Actions > Release > Run workflow on that commit, with the suffix (`preview.1`) or `release` ticked and `publish` not
-   ticked. The run packs the package and checks its version, commit, licence, notices and symbols, and consumes it as
-   an application does; the package is kept as the run's `packages` artifact.
-3. When that passes, run it again with `publish` ticked (or push the tag `v<version>`, such as `v0.1.0-preview.1`).
-   Publishing uses nuget.org's trusted publishing; there is no API key. The nuget.org account is the `nuget-user` input
-   or, without it, the repository variable `NUGET_USER`; its trusted publishing policy must name this repository and
-   `release.yml`.
-4. Raise `FujuVersionPrefix` after a release.
+1. Push the commit to `main` and wait for CI ("Build and test") to pass on it. Of the pushes to `main` made while a
+   run is going, only the newest is run after it, so a commit superseded meanwhile has no run: release the one whose run
+   passed.
+2. Push the tag `v<version>`, such as `v0.1.0-preview.1`, on that commit. The run packs the package and checks its
+   version, commit, licence, notices and symbols, and publishes it once its job `gate` has found the commit on `main`
+   (or an ancestor of it) and a successful CI run of a push of that commit; a gate that fails before CI has passed is
+   run again with Re-run failed jobs. The run does not consume the package as an application again: CI did that on the
+   same commit, with a package that differs only by its version, which the run checks. Publishing uses nuget.org's
+   trusted publishing; there is no API key. The nuget.org account is the repository variable `NUGET_USER`; its trusted
+   publishing policy must name this repository and `release.yml`.
+3. Raise `FujuVersionPrefix` after a release.
+
+Actions > Release > Run workflow packs and checks the package of any commit, with the suffix (`preview.1`) or `release`
+ticked, and keeps it as the run's `packages` artifact; with `publish` ticked it publishes as a tag does, through the
+same gate, as the account given in `nuget-user` or `NUGET_USER`.
