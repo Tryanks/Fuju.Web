@@ -5,32 +5,8 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from checks import check_text_spans, click_center, get_box, sample_pixels, verify_text_fields_tab
+from checks import check_text_spans, click_center, get_box, sample_pixels, text_center_when_still, verify_text_fields_tab
 from harness import argument_parser, open_app
-
-
-def text_center_when_still(page, container, text):
-    """The centre of the text span ``text`` in the first ``container`` once it lies inside the container and has not
-    moved for 300 ms. A popup or a dialog opens with an animation Fuju draws (a menu's items slide in from above the
-    popup), which can start late when the browser is busy: a click at a position read before it ends misses."""
-    handle = page.wait_for_function(
-        """([container, text]) => {
-            const c = document.querySelector(container);
-            const span = c && Array.from(c.querySelectorAll('span.fuju-text')).find(s => s.textContent.trim() === text);
-            if (!span) return null;
-            const r = span.getBoundingClientRect(), b = c.getBoundingClientRect();
-            const key = container + '|' + text + '|' + r.left + ',' + r.top + ',' + r.width;
-            const now = performance.now(), last = window.__fujuStill;
-            if (r.left < b.left || r.top < b.top || r.right > b.right || r.bottom > b.bottom || !last || last.key !== key) {
-                window.__fujuStill = { key, since: now };
-                return null;
-            }
-            return now - last.since >= 300 ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
-        }""",
-        arg=[container, text],
-        timeout=5000,
-    )
-    return handle.json_value()
 
 
 def save_shot(page, shots_dir, name):

@@ -4,7 +4,8 @@ Runs the served Showcase itself (the executable ``dotnet build tools/ShowcaseHea
 wrote), on a port of its own, and in one browser checks that the clipboard is the browser's (a copy and a cut in one native text field
 and a paste in another go through it), that a file picked in the browser is read by the application, that a file the
 application saves is offered as the browser's download and read back, that a link opens in a new tab of the browser
-and that a link the browser refuses (its popup blocker) is reported refused; that a setting saved from the page is the
+and that a link the browser refuses (its popup blocker) is reported refused; that the same three work from a menu's
+items, a click in the menu's popup being the user's activation; that a setting saved from the page is the
 application's, read back after the application starts again; that quitting the application while two pages are open
 ends both, each saying the application ended, and that the process ends; and that a page whose application went away
 without a word (killed) keeps trying, and says to open the new address once the application is started again.
@@ -26,7 +27,7 @@ import time
 
 from playwright.sync_api import sync_playwright
 
-from checks import click_center
+from checks import click_center, text_center_when_still
 
 PRIMARY = '[data-fuju-testid="tf-primary"]'
 SECOND = '[data-fuju-testid="tf-second"]'
@@ -179,6 +180,43 @@ def check_link(page, browser):
     print(f"LINK_PASS {browser}: the link opened in a new tab without an opener, and a refused one was reported")
 
 
+def menu_item(page, text):
+    """Opens the Files & Links card's menu and clicks its item ``text``, in the menu's popup surface. The menu an item
+    was last clicked in closes a moment after the application has acted on it: a click on the button before then would
+    close it instead."""
+    page.wait_for_function("() => !document.querySelector('.fuju-popup')", timeout=5000)
+    click_center(page, '[data-fuju-testid="files-menu"]')
+    page.locator('.fuju-popup').first.wait_for(state="attached", timeout=5000)
+    item = text_center_when_still(page, '.fuju-popup', text)
+    page.mouse.click(item["x"], item["y"])
+
+
+def check_from_menu(page, browser, directory):
+    """The picker, the download and the new tab again, asked for from a menu's item: the click in the menu's popup is
+    the user's activation the browser asks of them."""
+    tab(page, "tab-controls")
+    picked = os.path.join(directory, "from menu.txt")
+    with open(picked, "w", encoding="utf-8") as f:
+        f.write("picked from the menu\n")
+    with page.expect_file_chooser(timeout=10000) as chooser:
+        menu_item(page, "Open a File")
+    chooser.value.set_files(picked)
+    wait_text(page, "files-state", "Open=from menu.txt:21:picked from the menu", timeout=20000)
+
+    with page.expect_download(timeout=10000) as download:
+        menu_item(page, "Save a File")
+    with open(download.value.path(), encoding="utf-8") as f:
+        assert f.read() == "Saved by the Showcase\n"
+
+    with page.context.expect_page(timeout=10000) as popup:
+        menu_item(page, "Open the Link")
+    popup.value.wait_for_url("https://example.com/fuju-showcase", timeout=10000)
+    wait_text(page, "files-state", "Link=opened")
+    popup.value.close()
+    page.wait_for_function("() => !document.querySelector('.fuju-popup')", timeout=5000)
+    print(f"MENU_SERVICES_PASS {browser}: a file picked, a file saved and a link opened from a menu's items")
+
+
 def check_setting_saved(page, browser):
     tab(page, "tab-textfields")
     note = f"note {browser} {secrets.token_hex(3)}"
@@ -211,6 +249,7 @@ def main():
             check_clipboard(page, args.browser)
             check_files(page, args.browser, directory)
             check_link(page, args.browser)
+            check_from_menu(page, args.browser, directory)
             note = check_setting_saved(page, args.browser)
 
             # Quit with two pages open: both are told, and the process ends.

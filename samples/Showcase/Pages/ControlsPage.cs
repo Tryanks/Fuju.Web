@@ -101,7 +101,13 @@ public sealed partial class ControlsPage : Component
                         Row(
                             Button("Open File", () => _ = OpenFile()).TestId("files-open"),
                             Button("Save File", () => _ = SaveFile()).TestId("files-save"),
-                            Button("Open Link", () => _ = OpenLink()).TestId("link-open")
+                            Button("Open Link", () => _ = OpenLink()).TestId("link-open"),
+                            Button("More", () => { })
+                                .TestId("files-menu")
+                                .MenuFlyout(
+                                    MenuFlyoutItem("Open a File", () => _ = OpenFile()),
+                                    MenuFlyoutItem("Save a File", () => _ = SaveFile()),
+                                    MenuFlyoutItem("Open the Link", () => _ = OpenLink()))
                         ).Gap(8).AlignItems(Align.Center),
                         Text(() => FilesState)
                             .TextStyle(FluentTextStyles.Caption)
@@ -112,7 +118,8 @@ public sealed partial class ControlsPage : Component
             ).Gap(14).Grow().AlignItems(Align.Stretch)
         ).Gap(16).AlignItems(Align.Start);
 
-    // The browser checks pick a file, save one and open a link; each reports here what the application got.
+    // The browser checks pick a file, save one and open a link, from the buttons and from the menu; each reports here what
+    // the application got.
     private async Task OpenFile()
     {
         try
