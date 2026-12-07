@@ -19,7 +19,7 @@ namespace Tryanks.Fuju.Web.Remote;
 /// measure once it has laid it out (a resize callback), which corrects them. A click elsewhere in the page asks the
 /// popup to close (light dismiss, in the page's core), as does a change of its window's size.
 /// </remarks>
-internal sealed class RemotePopup : IPlatformPopup, IRemotePopupOwner
+internal sealed class RemotePopup : IPlatformPopup, IPlatformNativeTextFields, IRemotePopupOwner
 {
     private readonly RemotePlatform _platform;
     private readonly IRemotePopupOwner _owner;
@@ -154,6 +154,16 @@ internal sealed class RemotePopup : IPlatformPopup, IRemotePopupOwner
     {
         if (!_closed)
             _owner.ForwardPopupTextInput(this, state, _originInOwner);
+    }
+
+    /// <summary>
+    /// A field the page holds as an <c>&lt;input&gt;</c> or <c>&lt;textarea&gt;</c> in this popup's surface, whose keys
+    /// go to its window (<see cref="RemoteTextFields"/>).
+    /// </summary>
+    public IPlatformNativeTextField? CreateTextField(INativeTextFieldClient client)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        return _closed ? null : _platform.Fields.Create(Id, _owner.RootWindow.Id, client);
     }
 
     /// <inheritdoc/>

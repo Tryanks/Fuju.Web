@@ -152,6 +152,31 @@ public sealed class RemotePopupTests
     }
 
     [TestMethod]
+    public void AFieldInAPopupIsANativeFieldPlacedByThePopupWhoseKeysGoToItsWindow()
+    {
+        using var fixture = new RemoteFixture();
+        (MemoryChannel channel, RemotePlatform connection) = fixture.Connect();
+        RemoteWindow window = connection.Windows.Single();
+        var menu = (RemotePopup)window.CreatePopup(new PopupRequest(new Rect(0, 0, 10, 10), new Size(100, 40)), new Events())!;
+        var flyout = (RemotePopup)menu.CreatePopup(new PopupRequest(new Rect(0, 0, 10, 10), new Size(100, 40)), new Events())!;
+
+        var client = new FieldClient();
+        using IPlatformNativeTextField? field = ((IPlatformNativeTextFields)flyout).CreateTextField(client);
+        Assert.IsNotNull(field);
+        byte[] create = channel.OfKind(RemoteProtocol.FieldCreate).Single();
+        int id = BinaryPrimitives.ReadInt32LittleEndian(create.AsSpan(1));
+        Assert.AreEqual((flyout.Id, window.Id), (BinaryPrimitives.ReadInt32LittleEndian(create.AsSpan(5)), BinaryPrimitives.ReadInt32LittleEndian(create.AsSpan(9))),
+            "placed by the flyout's frames, its keys and its mirror the window's");
+
+        connection.Receive(PageMessages.Callback(Browser.Callbacks.TextField, [id, 0, 0, 0, 1, 1, 0], "a"));
+        fixture.Platform.DrainPosted();
+        Assert.AreEqual("a", client.Text);
+
+        flyout.Close();
+        Assert.IsNull(((IPlatformNativeTextFields)flyout).CreateTextField(client), "a closed popup makes no field");
+    }
+
+    [TestMethod]
     public void ThePopupsOfTwoPagesAreTheirOwn()
     {
         using var fixture = new RemoteFixture();
@@ -232,6 +257,26 @@ public sealed class RemotePopupTests
     }
 
     /// <summary>What Fuju hears of a surface, counted.</summary>
+    private sealed class FieldClient : INativeTextFieldClient
+    {
+        public string Text { get; private set; } = "";
+
+        public void OnTextReplaced(int start, int length, ReadOnlySpan<char> text) =>
+            Text = string.Concat(Text.AsSpan(0, start), text, Text.AsSpan(start + length));
+
+        public void OnSelectionChanged(int anchor, int caret)
+        {
+        }
+
+        public void OnFocusChanged(bool focused)
+        {
+        }
+
+        public void OnCompositionChanged(bool composing)
+        {
+        }
+    }
+
     private sealed class Events : IWindowEvents
     {
         public int Frames { get; private set; }

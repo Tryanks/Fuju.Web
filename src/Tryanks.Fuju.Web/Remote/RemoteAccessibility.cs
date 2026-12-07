@@ -9,9 +9,9 @@ namespace Tryanks.Fuju.Web.Remote;
 /// core reconciles it by element id; the page's actions on mirror elements come back as the Accessibility callback.
 /// </summary>
 /// <remarks>
-/// The native text fields placed in the window and its popups take the place of their elements, as in WebAssembly; a
-/// text field Fuju draws itself (no native field of the page) is a plain element of its role, which the window's hidden
-/// input stands for while it has the focus (the page's core names that input after it).
+/// The native text fields placed in the window and its popups (<see cref="RemoteTextFields"/>) take the place of their
+/// elements, as in WebAssembly: the page's core finds each by its id, in its window, and gives it the element's
+/// attributes and an owner at its place.
 /// </remarks>
 internal sealed class RemoteAccessibility : IPlatformAccessibility
 {
