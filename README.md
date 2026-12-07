@@ -54,7 +54,7 @@ The application's settings are stored in the page's `localStorage` under its id:
 A desktop application (macOS, Windows or Linux, Native AOT included) can also serve its interface to browsers: every
 page that opens the address it prints gets the application's main window again, painted with the DOM as in
 WebAssembly and sharing the application's state, while the desktop window runs as usual. No WebAssembly is involved:
-the page downloads about 155 KB of HTML and script and the fonts its text is laid out in (the Showcase's page: 536 KB
+the page downloads about 166 KB of HTML and script and the fonts its text is laid out in (the Showcase's page: 546 KB
 uncompressed, of which 380 KB fonts, against 17 MB for its WebAssembly site, 13.4 MB of it `dotnet.native.wasm`).
 
 Reference the package as a plain `PackageReference` (not through `FujuPlatformPackage`, which would make it the
@@ -127,10 +127,10 @@ directory alike; its WebAssembly build targets stay inert. `samples/ShowcaseDesk
   `FallbackTextSystem`, and the browser draws it in its own fonts at that width; without one, an em per ideograph or
   emoji is assumed. Where the browser's fallback font differs from the desktop's (in the Showcase on macOS, up to 8%
   for kana), the glyphs are spaced to fit, the layout is the desktop's.
-- **Size.** The Showcase's desktop sample, published with Native AOT for `osx-arm64`, is 8.48 MB with the server and
+- **Size.** The Showcase's desktop sample, published with Native AOT for `osx-arm64`, is 8.67 MB with the server and
   6.85 MB without it (`-p:ServeBrowsers=false`). The server is a socket, a minimal HTTP reader and .NET's own
-  WebSocket (`WebSocket.CreateFromStream`); `HttpListener` would add three times as much, Kestrel seven times as
-  much and an ASP.NET Core framework reference.
+  WebSocket (`WebSocket.CreateFromStream`); `HttpListener` or Kestrel would each add more than the whole mode does,
+  Kestrel with an ASP.NET Core framework reference.
 
 Not yet in a served page: the clipboard, file pickers, opening links, settings storage (nothing is saved),
 and the synchronous answer whether a key was handled (keys go to the application asynchronously; the page itself
