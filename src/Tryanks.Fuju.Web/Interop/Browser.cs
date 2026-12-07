@@ -3,7 +3,8 @@ using System.Runtime.InteropServices;
 namespace Tryanks.Fuju.Web.Interop;
 
 /// <summary>
-/// Direct WebAssembly P/Invoke imports implemented in <c>js/fuju_domweb.lib.js</c>.
+/// Direct WebAssembly P/Invoke imports implemented in <c>js/fuju_domweb.lib.js</c> over the page's core,
+/// <c>js/fuju_domweb.core.js</c>.
 /// </summary>
 internal static unsafe class Browser
 {
@@ -222,7 +223,7 @@ internal static unsafe class Browser
             fuju_domweb_log(level, text, message.Length);
     }
 
-    /// <summary>The order of callback function pointers passed to <see cref="fuju_domweb_init"/>; mirrored in <c>fuju_domweb.lib.js</c>.</summary>
+    /// <summary>The order of callback function pointers passed to <see cref="fuju_domweb_init"/>; mirrored in <c>fuju_domweb.core.js</c>.</summary>
     public static class Callbacks
     {
         public const int Frame = 0;

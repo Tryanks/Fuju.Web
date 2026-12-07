@@ -32,7 +32,10 @@ public sealed partial class WebPlatformContractTests
     {
         string root = Build.RepositoryPaths.FindRepoRoot();
         string browserCs = File.ReadAllText(Path.Combine(root, "src/Tryanks.Fuju.Web/Interop/Browser.cs"));
-        string js = File.ReadAllText(Path.Combine(root, "src/Tryanks.Fuju.Web/js/fuju_domweb.lib.js"));
+        // The page's core (fuju_domweb.core.js) holds the slots, operations and tables; the module's imports are in
+        // fuju_domweb.lib.js.
+        string js = File.ReadAllText(Path.Combine(root, "src/Tryanks.Fuju.Web/js/fuju_domweb.core.js")) +
+            File.ReadAllText(Path.Combine(root, "src/Tryanks.Fuju.Web/js/fuju_domweb.lib.js"));
         string props = File.ReadAllText(Path.Combine(root, "src/Tryanks.Fuju.Web/build/Tryanks.Fuju.Web.props"));
         string targets = File.ReadAllText(Path.Combine(root, "src/Tryanks.Fuju.Web/build/Tryanks.Fuju.Web.targets"));
 
@@ -58,12 +61,12 @@ public sealed partial class WebPlatformContractTests
         Match cursorsMatch = Regex.Match(js, @"CURSORS:\s*\[(?<items>[^\]]+)\]", RegexOptions.Singleline);
         Assert.IsTrue(cursorsMatch.Success);
         int cursorCount = cursorsMatch.Groups["items"].Value.Split(',', StringSplitOptions.RemoveEmptyEntries).Length;
-        Assert.AreEqual(Enum.GetValues<CursorShape>().Length, cursorCount, "CURSORS count in fuju_domweb.lib.js must match CursorShape.");
+        Assert.AreEqual(Enum.GetValues<CursorShape>().Length, cursorCount, "CURSORS count in fuju_domweb.core.js must match CursorShape.");
 
         Match inputModesMatch = Regex.Match(js, @"INPUT_MODES:\s*\[(?<items>[^\]]+)\]", RegexOptions.Singleline);
         Assert.IsTrue(inputModesMatch.Success);
         int inputModeCount = inputModesMatch.Groups["items"].Value.Split(',', StringSplitOptions.RemoveEmptyEntries).Length;
-        Assert.AreEqual(Enum.GetValues<TextInputPurpose>().Length, inputModeCount, "INPUT_MODES count in fuju_domweb.lib.js must match TextInputPurpose.");
+        Assert.AreEqual(Enum.GetValues<TextInputPurpose>().Length, inputModeCount, "INPUT_MODES count in fuju_domweb.core.js must match TextInputPurpose.");
 
         Match slotsMatch = Regex.Match(js, @"// Must match Browser\.Callbacks[^\n]*\n(?<slots>.*?)\n\s*// Must match FrameOp", RegexOptions.Singleline);
         Assert.IsTrue(slotsMatch.Success);
@@ -78,7 +81,7 @@ public sealed partial class WebPlatformContractTests
             int value = int.Parse(constant.Groups["value"].Value, CultureInfo.InvariantCulture);
             if (name == "Count")
             {
-                Assert.AreEqual(jsSlots.Count, value, "Browser.Callbacks.Count must match slot count in fuju_domweb.lib.js.");
+                Assert.AreEqual(jsSlots.Count, value, "Browser.Callbacks.Count must match slot count in fuju_domweb.core.js.");
                 continue;
             }
 

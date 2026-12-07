@@ -1,7 +1,7 @@
 namespace Tryanks.Fuju.Web.Presentation;
 
 /// <summary>
-/// Binary frame protocol opcodes shared between <see cref="DomPaintSink"/> and <c>fuju_domweb.lib.js</c>.
+/// Binary frame protocol opcodes shared between <see cref="DomPaintSink"/> and <c>fuju_domweb.core.js</c>.
 /// </summary>
 internal enum FrameOp : byte
 {

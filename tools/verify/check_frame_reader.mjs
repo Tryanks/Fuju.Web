@@ -1,5 +1,5 @@
 // Applies the frames DomPaintSinkTests.FramesForThePageReaderAreWrittenOut wrote (artifacts/frame-fixtures) with the
-// page's own frame reader, loaded from src/Tryanks.Fuju.Web/js/fuju_domweb.lib.js into a minimal DOM: every frame must
+// page's own frame reader, loaded from src/Tryanks.Fuju.Web/js/fuju_domweb.core.js into a minimal DOM: every frame must
 // be read to its end without an error; a frame cut short must be refused, logged once, and followed by refusals until a
 // frame that starts with a reset; and the last (full) frame must leave one element per drawing operation the C# side
 // counted, each path clip clipping by a clipPath of its own. Run after the unit tests:
@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const fixtures = path.join(root, 'artifacts', 'frame-fixtures');
-const libPath = path.join(root, 'src', 'Tryanks.Fuju.Web', 'js', 'fuju_domweb.lib.js');
+const libPath = path.join(root, 'src', 'Tryanks.Fuju.Web', 'js', 'fuju_domweb.core.js');
 
 function fail(message) {
   console.error('FRAME_READER_FAIL ' + message);
@@ -131,7 +131,6 @@ class ImageData {
 // ---- The library ----
 
 let library = null;
-const memory = new ArrayBuffer(64 * 1024 * 1024);
 const context = {
   addToLibrary: (obj) => { library = obj; },
   document,
@@ -143,14 +142,9 @@ const context = {
   console,
   queueMicrotask,
   performance: { now: () => 0 },
-  HEAPU8: new Uint8Array(memory),
-  HEAPU16: new Uint16Array(memory),
-  HEAP32: new Int32Array(memory),
-  HEAPU32: new Uint32Array(memory),
 };
 vm.createContext(context);
-const source = fs.readFileSync(libPath, 'utf8').replace(/\{\{\{[^}]*\}\}\}/g, '(() => 0)');
-vm.runInContext(source, context, { filename: libPath });
+vm.runInContext(fs.readFileSync(libPath, 'utf8'), context, { filename: libPath });
 if (!library || !library.$FujuDomWeb) fail('the library did not register $FujuDomWeb');
 const FujuDomWeb = library.$FujuDomWeb;
 context.FujuDomWeb = FujuDomWeb;
@@ -166,7 +160,9 @@ context.console = { ...console, error: (...args) => errors.push(args.join(' ')) 
 const w = { id: 1, closed: false, surface, nodes: new Map([[0, surface]]), bitmaps: new Map(), glyphImages: new Map() };
 FujuDomWeb.windows.set(w.id, w);
 
-const opsAt = 64;
+// Each frame is read from a buffer of its own, its operations after some bytes that are not the frame's, as a socket's
+// message holds them.
+const opsAt = 13;
 function load(name) {
   return {
     name,
@@ -175,12 +171,11 @@ function load(name) {
   };
 }
 function place(frame, opsLength) {
-  const stringsAt = (opsAt + frame.ops.length + 7) & ~7;
-  if (stringsAt + frame.strings.length > memory.byteLength) fail('frame ' + frame.name + ' does not fit');
-  context.HEAPU8.fill(0, opsAt, stringsAt);
-  context.HEAPU8.set(frame.ops.subarray(0, opsLength), opsAt);
-  context.HEAPU8.set(frame.strings, stringsAt);
-  return [opsAt, opsLength, stringsAt, frame.strings.length / 2];
+  const bytes = new Uint8Array(opsAt + opsLength);
+  bytes.set(frame.ops.subarray(0, opsLength), opsAt);
+  const chars = new Uint16Array(frame.strings.length / 2);
+  new Uint8Array(chars.buffer).set(frame.strings);
+  return [bytes, opsAt, opsLength, chars];
 }
 function apply(frame, opsLength = frame.ops.length) {
   return FujuDomWeb.applyFrame(w.id, ...place(frame, opsLength));

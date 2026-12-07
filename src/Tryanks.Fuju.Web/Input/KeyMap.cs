@@ -56,7 +56,7 @@ internal static partial class KeyMap
             : global::Fuju.Key.FromNamed(NamedKey.Unidentified);
     }
 
-    /// <summary>The modifiers of the contract from the bits <c>fuju_domweb.lib.js</c> sends (the same values).</summary>
+    /// <summary>The modifiers of the contract from the bits <c>fuju_domweb.core.js</c> sends (the same values).</summary>
     public static KeyModifiers Modifiers(int bits) =>
         (KeyModifiers)bits & (KeyModifiers.Shift | KeyModifiers.Control | KeyModifiers.Alt | KeyModifiers.Meta | KeyModifiers.CapsLock | KeyModifiers.NumLock);
 

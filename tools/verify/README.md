@@ -60,7 +60,7 @@ Playwright's role computation, which the scripts print. The scripts set the page
 application starts when they need it: `contentHint` (`verify` or `ignore`), `frameLog` (each frame's numbers) and
 `exposeApi` (the page's library as `FujuDomWebDebug.api`).
 
-`check_frame_reader.mjs` needs no browser: it loads `fuju_domweb.lib.js` into a minimal DOM in Node and applies the
+`check_frame_reader.mjs` needs no browser: it loads the page's core, `fuju_domweb.core.js`, into a minimal DOM in Node and applies the
 frames the unit test `FramesForThePageReaderAreWrittenOut` writes to `artifacts/frame-fixtures`, so a change to the
 frame format on one side only fails it; it also checks that a frame cut short is refused and logged once, and that the
 page refuses every frame after it until one that starts with a reset, and that each path clip (one by the even-odd

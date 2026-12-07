@@ -31,6 +31,7 @@
     <NativeFileReference Include="$(_FujuDomWebIntermediateDir)fuju_domweb.a" />
     <NativeFileReference Include="$(_FujuDomWebIntermediateDir)fuju_domweb_stubs.a" ScanForPInvokes="false" />
 
+    <Content Include="$(_FujuDomWebRoot)js/fuju_domweb.core.js" Kind="js-library" CopyToOutputDirectory="Never" CopyToPublishDirectory="Never" Visible="false" />
     <Content Include="$(_FujuDomWebRoot)js/fuju_domweb.lib.js" Kind="js-library" CopyToOutputDirectory="Never" CopyToPublishDirectory="Never" Visible="false" />
     <Content Include="$(_FujuDomWebRoot)host/fuju.js" Link="wwwroot/fuju.js" CopyToPublishDirectory="PreserveNewest" Visible="false" />
     <StaticWebAssetFingerprintPattern Include="FujuJavaScript" Pattern="*.js" Expression="#[.{fingerprint}]!" />

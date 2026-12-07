@@ -18,7 +18,7 @@ namespace Tryanks.Fuju.Web;
 /// <para>
 /// Each element becomes the HTML element whose role (implicit, or an ARIA role HTML allows on it) supports the states
 /// the element carries, and only states its role supports are written (WAI-ARIA 1.2's supported states and properties,
-/// ARIA in HTML's allowed roles and attributes). The page (<c>fuju_domweb.lib.js</c>) keeps the DOM elements by element
+/// ARIA in HTML's allowed roles and attributes). The page (<c>fuju_domweb.core.js</c>) keeps the DOM elements by element
 /// identifier and moves the browser's focus to the mirror of the focused element.
 /// </para>
 /// <para>

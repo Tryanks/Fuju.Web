@@ -574,7 +574,7 @@ public sealed class DomPaintSinkTests
     public void FramesForThePageReaderAreWrittenOut()
     {
         // The frames a varied window paints, for tools/verify/check_frame_reader.mjs: it applies them with the page's
-        // own reader (fuju_domweb.lib.js) and compares the elements of the last, full frame with the counts below.
+        // own reader (fuju_domweb.core.js) and compares the elements of the last, full frame with the counts below.
         StackLayout box = null!;
         using var ui = DomSinkHarness.Open(() =>
         {
