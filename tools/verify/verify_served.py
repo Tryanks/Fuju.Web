@@ -1,15 +1,15 @@
 """What a page a desktop application serves asks of the browser it is open in, and the application's lifetime.
 
-Runs the desktop Showcase itself (the executable ``dotnet build samples/ShowcaseDesktop`` or ``dotnet publish`` wrote),
-on a port of its own, and in one browser checks that the clipboard is the browser's (a copy in one drawn text field and
-a paste in another go through it), that a file picked in the browser is read by the application, that a file the
+Runs the served Showcase itself (the executable ``dotnet build tools/ShowcaseHeadless`` or ``samples/ShowcaseDesktop``
+wrote), on a port of its own, and in one browser checks that the clipboard is the browser's (a copy and a cut in one native text field
+and a paste in another go through it), that a file picked in the browser is read by the application, that a file the
 application saves is offered as the browser's download and read back, that a link opens in a new tab of the browser
 and that a link the browser refuses (its popup blocker) is reported refused; that a setting saved from the page is the
 application's, read back after the application starts again; that quitting the application while two pages are open
 ends both, each saying the application ended, and that the process ends; and that a page whose application went away
 without a word (killed) keeps trying, and says to open the new address once the application is started again.
 
-    uv run --with playwright python3 tools/verify/verify_served.py artifacts/bin/ShowcaseDesktop/debug/ShowcaseDesktop --browser webkit
+    uv run --with playwright python3 tools/verify/verify_served.py artifacts/bin/ShowcaseHeadless/debug/ShowcaseHeadless --browser webkit
 
 The pages use the browser's ``<input type="file">`` and download (``FujuDomWebDebug.filePickers = 'input'``) in every
 browser: Chromium's File System Access pickers cannot be answered by a test.
@@ -35,8 +35,9 @@ SECOND = '[data-fuju-testid="tf-second"]'
 class Desktop:
     """The desktop Showcase, started on a port; ``url`` is the address it printed."""
 
-    def __init__(self, executable, port):
-        env = dict(os.environ, SHOWCASE_PORT=str(port))
+    def __init__(self, executable, port, settings):
+        # SHOWCASE_SETTINGS: where tools/ShowcaseHeadless keeps its settings across runs (a desktop platform has its own).
+        env = dict(os.environ, SHOWCASE_PORT=str(port), SHOWCASE_SETTINGS=settings)
         self.process = subprocess.Popen([executable], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                         env=env, text=True, bufsize=1)
         deadline = time.time() + 60
@@ -108,8 +109,8 @@ def type_into(page, field, text):
 
 
 def check_clipboard(page, browser):
-    """A copy in one drawn field and a paste in another: the application writes the browser's clipboard as the copy key
-    reaches it, and reads the paste the browser's paste event carried, inserted once."""
+    """A copy in one native field and a paste in another, then a cut and a paste: the fields copy, cut and paste as the
+    browser does, and the application, which leaves those keys to a native field, inserts nothing more."""
     tab(page, "tab-textfields")
     text = f"copied {secrets.token_hex(3)}"
     type_into(page, PRIMARY, text)
@@ -122,7 +123,20 @@ def check_clipboard(page, browser):
     wait_text(page, "tf-mirror", f"Second=[{text}]")
     page.wait_for_timeout(300)
     assert f"Second=[{text}]" in text_of(page, "tf-mirror"), f"pasted more than once: {text_of(page, 'tf-mirror')!r}"
-    print(f"CLIPBOARD_PASS {browser}: copied and pasted {text!r} through the browser's clipboard, once")
+    click_center(page, PRIMARY)
+    page.wait_for_timeout(250)
+    page.keyboard.press("ControlOrMeta+A")
+    page.keyboard.press("ControlOrMeta+X")
+    wait_text(page, "tf-mirror", "Mirror=[]")
+    click_center(page, SECOND)
+    page.wait_for_timeout(250)
+    page.keyboard.press("ControlOrMeta+A")
+    page.keyboard.press("ArrowRight")
+    page.keyboard.press("ControlOrMeta+V")
+    wait_text(page, "tf-mirror", f"Second=[{text}{text}]")
+    page.wait_for_timeout(300)
+    assert f"Second=[{text}{text}]" in text_of(page, "tf-mirror"), f"pasted more than once: {text_of(page, 'tf-mirror')!r}"
+    print(f"CLIPBOARD_PASS {browser}: copied, cut and pasted {text!r} through the browser's clipboard, once each")
 
 
 def check_files(page, browser, directory):
@@ -190,7 +204,8 @@ def main():
         browser = getattr(p, args.browser).launch()
         context = browser.new_context(accept_downloads=True, viewport={"width": 1100, "height": 760})
         context.add_init_script("window.FujuDomWebDebug = Object.assign(window.FujuDomWebDebug || {}, { filePickers: 'input' });")
-        desktop = Desktop(args.executable, port)
+        settings = os.path.join(directory, "settings")
+        desktop = Desktop(args.executable, port, settings)
         try:
             page = open_page(context, desktop.url)
             check_clipboard(page, args.browser)
@@ -208,7 +223,7 @@ def main():
             print(f"QUIT_PASS {args.browser}: quitting with two pages open told both the application ended, and it exited with 0")
 
             # The setting was the application's: it reads it back when it starts again.
-            desktop = Desktop(args.executable, port)
+            desktop = Desktop(args.executable, port, settings)
             page = open_page(context, desktop.url)
             tab(page, "tab-textfields")
             wait_text(page, "tf-state", f"Saved=[{note}]")
@@ -221,7 +236,7 @@ def main():
             # again (with a new token) it says to open the new address.
             desktop.kill()
             page.wait_for_function("() => document.querySelector('.fuju-exited')?.textContent.includes('Reconnecting')", timeout=15000)
-            desktop = Desktop(args.executable, port)
+            desktop = Desktop(args.executable, port, settings)
             wait_ended(page, "open the address it printed")
             print(f"RECONNECT_PASS {args.browser}: a page whose application was killed kept trying and found it started again")
             assert not page.errors, page.errors
