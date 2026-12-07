@@ -49,9 +49,76 @@ generates the browser entry point. `dotnet publish -c Release` writes the site t
 The application's settings are stored in the page's `localStorage` under its id: `FujuApplicationId`, else
 `FujuBundleIdentifier`, else the assembly name.
 
+## Serving a desktop application to browsers
+
+A desktop application (macOS, Windows or Linux, Native AOT included) can also serve its interface to browsers: every
+page that opens the address it prints gets the application's main window again, painted with the DOM as in
+WebAssembly and sharing the application's state, while the desktop window runs as usual. No WebAssembly is involved:
+the page downloads about 140 KB of HTML and script and the fonts its text is laid out in (the Showcase's page: 520 KB
+uncompressed, of which 380 KB fonts, against 17 MB for its WebAssembly site, 13.4 MB of it `dotnet.native.wasm`).
+
+Reference the package as a plain `PackageReference` (not through `FujuPlatformPackage`, which would make it the
+application's platform) and start the server from `OnStarted`:
+
+```xml
+<PackageReference Include="Tryanks.Fuju.Web" Version="0.1.0-preview.3" />
+```
+
+```csharp
+protected override void OnStarted()
+{
+    var server = RemoteBrowserServer.Start(this, new RemoteBrowserOptions
+    {
+        // On macOS: the system's text system measures text the page's fonts lack, and ImageIO decodes images.
+        FallbackTextSystem = new Fuju.Apple.Typography.CoreTextSystem(),
+        ImageDecoder = new Fuju.Apple.Imaging.ImageIODecoder(),
+    });
+    Console.WriteLine(server.Url); // http://127.0.0.1:<port>/?t=<token>
+}
+```
+
+The package's build files copy the page, its two scripts and the fonts (`default.ttf` unless `FujuWebDefaultFont` is
+`false`, and the `FujuWebFont` items) to `fuju-web/` beside the executable, in the build output and the publish
+directory alike; its WebAssembly build targets stay inert. `samples/ShowcaseDesktop` runs the Showcase this way
+(`dotnet run --project samples/ShowcaseDesktop`).
+
+- **How.** Each connection is a platform of its own (`IPlatform`), on which the application opens its main window
+  (`App.OpenMainWindow(IPlatform)`) on the application's UI thread; its window paints through the same `DomPaintSink`
+  as in WebAssembly, and the frames go to the page over a WebSocket, where the same `fuju_domweb.core.js` applies them.
+  The page's pointer, wheel, keys and focus come back the same way. Each page has its own window, size and pixel
+  ratio; what the application keeps outside its components (a `Signal<T>` in a static field, a model object) is shared
+  by every window, desktop and browser, and what a component keeps (`[State]`) belongs to its window.
+- **Frames.** The page's animation frame is the clock: the window asks for a frame, the page answers at its next
+  animation frame after applying what it has received, and only then is the frame painted, so frames never queue. A
+  connection that falls 64 MB behind is closed.
+- **Safety.** The server listens on the loopback address, on a free port unless told otherwise, and every request
+  must carry the token made when it starts (`?t=` in `Url`). On the loopback address it answers only to the names
+  `127.0.0.1`, `[::1]` and `localhost` (against DNS rebinding), and the WebSocket must come from the server's own page
+  (its `Origin`). `RemoteBrowserOptions.Address` listens elsewhere (`IPAddress.Any` for other computers): then the
+  token is the only lock, there is no TLS, and a page over plain HTTP from another computer is not a secure context
+  (no clipboard API, for one).
+- **Errors.** A page that leaves, a broken connection or a malformed message closes that page's window and nothing
+  else; the package's own errors never reach the application's run loop. A page reloaded opens a new window, painted
+  in full. A version mismatch between page and application ends the connection with a message.
+- **Text the bundled fonts lack** (Chinese, Japanese, Korean, emoji) is measured by the text system given as
+  `FallbackTextSystem`, and the browser draws it in its own fonts at that width; without one, an em per ideograph or
+  emoji is assumed. Where the browser's fallback font differs from the desktop's (in the Showcase on macOS, up to 8%
+  for kana), the glyphs are spaced to fit, the layout is the desktop's.
+- **Size.** The Showcase's desktop sample, published with Native AOT for `osx-arm64`, is 8.48 MB with the server and
+  6.85 MB without it (`-p:ServeBrowsers=false`). The server is a socket, a minimal HTTP reader and .NET's own
+  WebSocket (`WebSocket.CreateFromStream`); `HttpListener` would add three times as much, Kestrel seven times as much and an
+  ASP.NET Core framework reference.
+
+Not yet in a served page: native text fields (Fuju draws its own text fields, which take typed text but no input
+method's composition), popups (menus,
+tooltips, flyouts and dialogs do not open), the accessibility mirror, the clipboard, file pickers, opening links,
+settings storage, input methods, and the synchronous answer whether a key was handled (keys go to the application
+asynchronously; the page itself keeps the browser from acting on Tab, Enter, Backspace, Delete, the arrow and paging
+keys and the primary modifier with Z or Y). A secondary window opens in the same page, over the main one.
+
 ## How it draws
 
-- **Frames.** `DomPaintSink` writes each frame as one binary buffer of operations, and `js/fuju_domweb.lib.js` applies
+- **Frames.** `DomPaintSink` writes each frame as one binary buffer of operations, and `js/fuju_domweb.core.js` applies
   it to the page. Nodes Fuju retains from the previous frame are kept as they are; a node Fuju paints only because
   something inside it changed (`IPaintSink.BeginNode`'s `contentChanged` is false) keeps its own elements, and only
   the nodes inside it that changed are sent; content whose resources did not change (paths, images, rasterized glyph

@@ -9,6 +9,20 @@ uv run --with playwright python3 -m playwright install chromium firefox webkit
 uv run --with playwright python3 tools/verify/verify_all.py artifacts/publish/Showcase/release/wwwroot --browser firefox
 ```
 
+A page a desktop application serves (`samples/ShowcaseDesktop`, see the README) is checked by passing its address,
+token included, instead of a `wwwroot`; start the application afresh for each script, as they expect its first state:
+
+```sh
+dotnet run --project samples/ShowcaseDesktop        # prints SHOWCASE_URL http://127.0.0.1:<port>/?t=<token>
+uv run --with playwright python3 tools/verify/verify_all.py 'http://127.0.0.1:<port>/?t=<token>'
+```
+
+`verify_all.py`, `verify_text.py` and `verify_frames.py` apply. On such a page `verify_all.py` skips the native text
+fields and the menu, tooltip and dialog (the page has neither yet), clicks the link and the TabView's tab where their
+text is drawn (it has no accessibility mirror), and `check_text_spans` reports instead of failing a span in the
+browser's fonts whose natural width differs by up to 15% from the desktop text system's (the span is drawn at the
+latter). `verify_textfields.py` and `verify_accessibility.py` check what such a page does not have.
+
 - `verify_all.py <wwwroot> [--screenshots-dir <dir>] [--content-hint verify]`: every Showcase tab: start-up without
   presentation canvases, DOM text width and baseline, hover changing elements in place, buttons and toggles, native
   text fields, the virtualized list under the wheel, menus, tooltips, dialogs, a secondary window, vector and bitmap

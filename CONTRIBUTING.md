@@ -52,6 +52,9 @@ python3 tools/verify/verify_all.py artifacts/publish/Showcase/release/wwwroot --
 Each script runs in any of `chromium`, `firefox` and `webkit`; CI runs all three in each. `tools/verify/README.md`
 describes what each one checks.
 
+A desktop application serving the Showcase (`samples/ShowcaseDesktop`) is checked with the same scripts, given its
+address (`tools/verify/README.md`).
+
 ## The package as an application consumes it
 
 ```sh
