@@ -9,18 +9,29 @@ uv run --with playwright python3 -m playwright install chromium firefox webkit
 uv run --with playwright python3 tools/verify/verify_all.py artifacts/publish/Showcase/release/wwwroot --browser firefox
 ```
 
-A page a desktop application serves (`samples/ShowcaseDesktop`, see the README) is checked by passing its address,
-token included, instead of a `wwwroot`; start the application afresh for each script, as they expect its first state:
+A page an application serves (see the README) is checked by passing its address, token included, instead of a
+`wwwroot`; each script expects the application's first state, so `served.py` starts the application afresh for one
+script, passes the address it prints (`SHOWCASE_URL <url>`) and stops it afterwards. Two applications serve the
+Showcase: `tools/ShowcaseHeadless`, which runs on `Fuju.Testing`'s `TestPlatform` and needs no desktop session (what CI
+runs), and `samples/ShowcaseDesktop`, a desktop application with its own window:
 
 ```sh
-dotnet run --project samples/ShowcaseDesktop        # prints SHOWCASE_URL http://127.0.0.1:<port>/?t=<token>
-uv run --with playwright python3 tools/verify/verify_all.py 'http://127.0.0.1:<port>/?t=<token>'
+dotnet build tools/ShowcaseHeadless
+uv run --with playwright python3 tools/verify/served.py artifacts/bin/ShowcaseHeadless/debug/ShowcaseHeadless \
+    tools/verify/verify_all.py --browser firefox --bare-server
+dotnet build samples/ShowcaseDesktop
+uv run --with playwright python3 tools/verify/served.py artifacts/bin/ShowcaseDesktop/debug/ShowcaseDesktop \
+    tools/verify/verify_textfields.py --browser webkit
 ```
 
-`verify_all.py`, `verify_text.py`, `verify_frames.py`, `verify_textfields.py` and `verify_accessibility.py` apply. On
-such a page `check_text_spans` reports instead of failing a span in the browser's fonts whose natural width differs by
-up to 15% from the desktop text system's (the span is drawn at the latter), and the text field checks find each field
-by its painted node's test id and skip the setting, which such a page does not store yet.
+`verify_all.py`, `verify_text.py`, `verify_frames.py`, `verify_textfields.py` and `verify_accessibility.py` apply, and
+`verify_two_pages.py` applies only there. On such a page `check_text_spans` reports instead of failing a span in the
+browser's fonts whose natural width differs by up to 15% from the desktop text system's (the span is drawn at the
+latter), and the text field checks find each field by its painted node's test id and skip the setting, which such a
+page does not store yet. `--bare-server` says the application was given no `FallbackTextSystem` or `ImageDecoder`
+(`tools/ShowcaseHeadless`): the width of text the bundled fonts lack is then an estimate, which a span's natural width
+is not compared with (it is still drawn at it), and the Graphics tab's BMP image, which only a system decoder reads, is
+not checked.
 
 - `verify_all.py <wwwroot> [--screenshots-dir <dir>] [--content-hint verify]`: every Showcase tab: start-up without
   presentation canvases, DOM text width and baseline, hover changing elements in place, buttons and toggles, native
@@ -65,6 +76,9 @@ by its painted node's test id and skip the setting, which such a page does not s
   focus is on Fuju's focused element (a mirror element or the native field), never inside `aria-hidden`, and in
   Chromium it is the accessibility tree's focused node; typing and an IME composition keep the field focused and every
   mirror element in place, and the composition commits. `--keep-going` runs every check and lists each failure.
+- `verify_two_pages.py <address>`: two pages of one served application: a click in one changes what the application
+  keeps outside its components (the Controls tab's count) in both, each window shows its own tab, and a page that leaves
+  takes only its own window.
 - `verify_frames.py <wwwroot>`: while the Graphics tab's busy ring turns (a change of paint only), with the sinks using
   the core's hint of what changed, verifying it, and ignoring it: no element outside the ring changes, frames keep
   nodes and are smaller with the hint than without, and bitmap pixels updated with no node painting them again reach

@@ -52,8 +52,16 @@ python3 tools/verify/verify_all.py artifacts/publish/Showcase/release/wwwroot --
 Each script runs in any of `chromium`, `firefox` and `webkit`; CI runs all three in each. `tools/verify/README.md`
 describes what each one checks.
 
-A desktop application serving the Showcase (`samples/ShowcaseDesktop`) is checked with the same scripts, given its
-address (`tools/verify/README.md`).
+The same scripts check the Showcase served by an application, each against an application started afresh by
+`served.py`; CI serves it from `tools/ShowcaseHeadless`, which runs on `Fuju.Testing`'s `TestPlatform` and needs no
+desktop session (`--bare-server`: it has no system text system or image decoder), and `samples/ShowcaseDesktop` is the
+same with a desktop window (`tools/verify/README.md`):
+
+```sh
+dotnet build tools/ShowcaseHeadless
+python3 tools/verify/served.py artifacts/bin/ShowcaseHeadless/debug/ShowcaseHeadless tools/verify/verify_all.py --browser chromium --bare-server
+python3 tools/verify/served.py artifacts/bin/ShowcaseHeadless/debug/ShowcaseHeadless tools/verify/verify_two_pages.py --browser chromium
+```
 
 ## The package as an application consumes it
 
