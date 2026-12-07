@@ -19,9 +19,56 @@ internal static class Program
 
     private static int Main()
     {
-        using var platform = new TestPlatform();
-        using AppSession session = App.Start(new ShowcaseHeadlessApp(), platform);
-        session.OpenMainWindow();
+        // The application's settings are the platform's, which keeps them in memory; with SHOWCASE_SETTINGS (a file) they
+        // are read from it at the start and written to it at the end, as a desktop platform keeps them across runs.
+        string? settingsFile = Environment.GetEnvironmentVariable("SHOWCASE_SETTINGS") is { Length: > 0 } file ? file : null;
+        using var platform = new TestPlatform(new TestOptions { Settings = ReadSettings(settingsFile) });
+        int exitCode;
+        using (AppSession session = App.Start(new ShowcaseHeadlessApp(), platform))
+        {
+            session.OpenMainWindow();
+            Run(platform);
+            exitCode = session.ExitCode;
+        }
+
+        if (settingsFile is not null)
+            File.WriteAllLines(settingsFile, platform.Settings.Select(s => s.Key + "\t" + Escape(s.Value)));
+        return exitCode;
+    }
+
+    private static Dictionary<string, string>? ReadSettings(string? file)
+    {
+        if (file is null || !File.Exists(file))
+            return null;
+        var settings = new Dictionary<string, string>();
+        foreach (string line in File.ReadAllLines(file))
+        {
+            int tab = line.IndexOf('\t', StringComparison.Ordinal);
+            if (tab > 0)
+                settings[line[..tab]] = Unescape(line[(tab + 1)..]);
+        }
+
+        return settings;
+    }
+
+    private static string Escape(string value) => value.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\n", "\\n", StringComparison.Ordinal);
+
+    private static string Unescape(string value)
+    {
+        var text = new System.Text.StringBuilder(value.Length);
+        for (int i = 0; i < value.Length; i++)
+        {
+            if (value[i] == '\\' && i + 1 < value.Length)
+                text.Append(value[++i] == 'n' ? '\n' : value[i]);
+            else
+                text.Append(value[i]);
+        }
+
+        return text.ToString();
+    }
+
+    private static void Run(TestPlatform platform)
+    {
 
         var clock = Stopwatch.StartNew();
         TimeSpan lastFrame = TimeSpan.Zero;
@@ -40,8 +87,6 @@ internal static class Program
             foreach (TestWindow window in platform.Windows.ToArray())
                 Frame(window, elapsed);
         }
-
-        return session.ExitCode;
     }
 
     /// <summary>The window's next frame, if it asked for one now or for one that is now due; its clock follows the real one.</summary>
@@ -70,5 +115,16 @@ internal sealed class ShowcaseHeadlessApp : App
         };
         RemoteBrowserServer server = RemoteBrowserServer.Start(this, options);
         Console.WriteLine($"SHOWCASE_URL {server.Url}");
+
+        // A line "quit" on standard input quits the application, as the desktop sample's does.
+        AppWindow main = AppWindow.Current;
+        new Thread(() =>
+        {
+            while (Console.In.ReadLine() is { } line)
+            {
+                if (line.Trim() == "quit")
+                    main.Post(() => _ = Quit());
+            }
+        }) { IsBackground = true, Name = "Showcase standard input" }.Start();
     }
 }
