@@ -94,6 +94,7 @@ public sealed class RemoteBrowserServer : IDisposable
     /// <param name="options">Where to listen and what to measure and decode with; the defaults listen on the loopback address on a free port.</param>
     /// <returns>The server, listening.</returns>
     /// <exception cref="InvalidOperationException">No window of the application is open on this thread, or the page's files are not beside the application.</exception>
+    /// <exception cref="SocketException">The address and port cannot be listened on (another program has the port).</exception>
     public static RemoteBrowserServer Start(App app, RemoteBrowserOptions? options = null) =>
         Start(app, options, Path.Combine(AppContext.BaseDirectory, AssetsDirectoryName));
 
