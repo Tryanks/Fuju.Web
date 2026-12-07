@@ -119,6 +119,13 @@ public sealed class RemoteProtocolTests
             ("POPUP_CREATE", RemoteProtocol.PopupCreate), ("POPUP_MOVE", RemoteProtocol.PopupMove), ("POPUP_SHOW", RemoteProtocol.PopupShow),
             ("POPUP_DESTROY", RemoteProtocol.PopupDestroy), ("A11Y_SYNC", RemoteProtocol.AccessibilitySync),
             ("A11Y_DESTROY", RemoteProtocol.AccessibilityDestroy), ("WINDOW_VIEWPORT", RemoteProtocol.WindowViewport),
+            ("CLIPBOARD_WRITE", RemoteProtocol.ClipboardWrite), ("CLIPBOARD_READ", RemoteProtocol.ClipboardRead), ("OPEN_URI", RemoteProtocol.OpenUri),
+            ("FILE_PICK", RemoteProtocol.FilePick), ("FILE_CANCEL", RemoteProtocol.FileCancel), ("FILE_OPEN_READ", RemoteProtocol.FileOpenRead),
+            ("FILE_READ", RemoteProtocol.FileRead), ("FILE_RELEASE", RemoteProtocol.FileRelease), ("FILE_OPEN_WRITE", RemoteProtocol.FileOpenWrite),
+            ("FILE_WRITE", RemoteProtocol.FileWrite), ("FILE_CLOSE", RemoteProtocol.FileClose), ("FOLDER_LIST", RemoteProtocol.FolderList),
+            ("FOLDER_CREATE_FILE", RemoteProtocol.FolderCreateFile), ("DOWNLOAD_OPEN", RemoteProtocol.DownloadOpen),
+            ("CLIPBOARD_ANSWER", RemoteProtocol.ClipboardAnswer), ("FILE_ANSWER", RemoteProtocol.FileAnswer), ("FILE_DATA", RemoteProtocol.FileData),
+            ("URI_ANSWER", RemoteProtocol.UriAnswer), ("PAGE_FEATURES", RemoteProtocol.PageFeatures),
         ];
         foreach ((string name, int value) in expected)
         {
