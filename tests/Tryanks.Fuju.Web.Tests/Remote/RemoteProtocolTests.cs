@@ -1,0 +1,107 @@
+using System.Buffers.Binary;
+using Tryanks.Fuju.Web.Interop;
+using Tryanks.Fuju.Web.Remote;
+
+namespace Tryanks.Fuju.Web.Tests.Remote;
+
+/// <summary>The messages between a served page and the application: read as written, and refused when malformed.</summary>
+[TestClass]
+public sealed class RemoteProtocolTests
+{
+    [TestMethod]
+    public void AHelloAndACallbackReadAsThePageWritesThem()
+    {
+        PageHello hello = PageMessageReader.ReadHello(PageMessages.Hello(800, 600, 2));
+        Assert.AreEqual(RemoteProtocol.Version, hello.Version);
+        Assert.AreEqual(800, hello.CssWidth);
+        Assert.AreEqual(1200, hello.PixelHeight);
+        Assert.AreEqual(2, hello.Ratio);
+
+        PageCallback? key = PageMessageReader.ReadCallback(PageMessages.Callback(Browser.Callbacks.Key, [1, 0, 0, 0, 0, 0], "KeyA", "a"));
+        Assert.IsNotNull(key);
+        Assert.AreEqual(Browser.Callbacks.Key, key.Slot);
+        CollectionAssert.AreEqual(new[] { "KeyA", "a" }, key.Strings);
+
+        Assert.IsNull(PageMessageReader.ReadCallback(PageMessages.Callback(Browser.Callbacks.Clipboard, [1])),
+            "a callback the application does not act on in this version is read and dropped");
+    }
+
+    [TestMethod]
+    public void MalformedMessagesAreRefused()
+    {
+        byte[] pointer = PageMessages.Click(1, 10, 10, global::Fuju.Platform.PointerEventKind.Down);
+        byte[] nan = (byte[])pointer.Clone();
+        BinaryPrimitives.WriteDoubleLittleEndian(nan.AsSpan(3 + 6 * 8), double.NaN);
+        byte[] longString = PageMessages.Callback(Browser.Callbacks.Key, [1, 0, 0, 0, 0, 0], "KeyA", "a");
+        BinaryPrimitives.WriteInt32LittleEndian(longString.AsSpan(3 + 6 * 8 + 1), RemoteProtocol.MaxPageString + 1);
+
+        byte[][] malformed =
+        [
+            [],
+            pointer[..^1],
+            [.. pointer, 0],
+            nan,
+            longString,
+            PageMessages.Callback(Browser.Callbacks.Pointer, [1, 2, 3]),
+            PageMessages.Callback(Browser.Callbacks.Resize, [1, 2e9, 0, 0, 0, 1]),
+            PageMessages.Hello(800, 600)[..^1],
+            PageMessages.Hello(-1, 600),
+            new byte[RemoteProtocol.MaxPageMessage + 1],
+        ];
+        foreach (byte[] message in malformed)
+        {
+            Assert.ThrowsExactly<RemoteProtocolException>(() =>
+            {
+                switch (PageMessageReader.Kind(message))
+                {
+                    case RemoteProtocol.Hello:
+                        PageMessageReader.ReadHello(message);
+                        break;
+                    default:
+                        PageMessageReader.ReadCallback(message);
+                        break;
+                }
+            }, $"{message.Length} bytes");
+        }
+    }
+
+    [TestMethod]
+    public void AMalformedMessageEndsItsConnectionAndClosesItsWindowWithoutThrowing()
+    {
+        using var fixture = new RemoteFixture();
+        (MemoryChannel channel, RemotePlatform connection) = fixture.Connect();
+        Assert.HasCount(1, connection.Windows);
+
+        connection.Receive([RemoteProtocol.Callback, 0xFF]);
+        connection.Receive(PageMessages.Frame(1)); // after the failure: never read
+        fixture.Platform.DrainPosted();
+
+        Assert.IsTrue(connection.HasEnded);
+        Assert.IsTrue(channel.Closed);
+        Assert.AreEqual(1, channel.Count(RemoteProtocol.Bye), "the page is told why");
+        Assert.IsEmpty(fixture.Host.Connections);
+        Assert.IsFalse(fixture.Platform.Windows[0].IsClosed, "the application's own window stays");
+    }
+
+    [TestMethod]
+    public void AHelloOfAnotherVersionIsAnsweredWithByeAndOpensNoWindow()
+    {
+        using var fixture = new RemoteFixture();
+        var channel = new MemoryChannel();
+        RemotePlatform connection = fixture.Host.Connect(channel);
+        connection.Receive(PageMessages.Hello(400, 300, version: RemoteProtocol.Version + 1));
+        fixture.Platform.DrainPosted();
+
+        Assert.IsEmpty(connection.Windows);
+        Assert.AreEqual(1, channel.Count(RemoteProtocol.Bye));
+        Assert.AreEqual(0, channel.Count(RemoteProtocol.Welcome));
+        Assert.IsTrue(channel.Closed);
+    }
+
+    [TestMethod]
+    public void TheHandshakeAcceptsAKeyAsRfc6455Does()
+    {
+        // RFC 6455, section 1.3.
+        Assert.AreEqual("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", WebSocketHandshake.Accept("dGhlIHNhbXBsZSBub25jZQ=="));
+    }
+}

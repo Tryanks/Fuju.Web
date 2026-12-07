@@ -1,0 +1,126 @@
+using System.Buffers.Binary;
+using Tryanks.Fuju.Web.Remote;
+
+namespace Tryanks.Fuju.Web.Tests.Remote;
+
+/// <summary>Connections of a served application: frame pacing, a dropped page, and two pages at once.</summary>
+[TestClass]
+public sealed class RemoteConnectionTests
+{
+    [TestMethod]
+    public void AWindowPaintsOnlyWhenThePageAsksAndAsksOnceAtATime()
+    {
+        using var fixture = new RemoteFixture();
+        (MemoryChannel channel, RemotePlatform connection) = fixture.Connect();
+
+        Assert.AreEqual(1, channel.Count(RemoteProtocol.Welcome));
+        Assert.AreEqual(1, channel.Count(RemoteProtocol.WindowCreate));
+        Assert.AreEqual(0, channel.Count(RemoteProtocol.Frame), "no frame before the page's animation frame");
+        Assert.AreEqual(1, channel.Count(RemoteProtocol.RequestFrame));
+
+        fixture.Frame(connection);
+        Assert.AreEqual(1, channel.Count(RemoteProtocol.Frame));
+        Assert.Contains("count=0", channel.FrameText());
+
+        // Many changes while the page has not answered: one request, and no frame until it does.
+        int requests = channel.Count(RemoteProtocol.RequestFrame);
+        for (int i = 0; i < 5; i++)
+            fixture.App.Count.Value++;
+        fixture.Platform.DrainPosted();
+        Assert.AreEqual(requests + 1, channel.Count(RemoteProtocol.RequestFrame), "one request outstanding");
+        for (int i = 0; i < 5; i++)
+            fixture.App.Count.Value++;
+        fixture.Platform.DrainPosted();
+        Assert.AreEqual(requests + 1, channel.Count(RemoteProtocol.RequestFrame), "still the one request");
+        Assert.AreEqual(1, channel.Count(RemoteProtocol.Frame));
+
+        int sent = channel.Sent.Count;
+        fixture.Frame(connection);
+        Assert.AreEqual(2, channel.Count(RemoteProtocol.Frame), "one frame for the answer, with every change in it");
+        Assert.Contains("count=10", channel.FrameText(sent));
+    }
+
+    [TestMethod]
+    public void AFrameThePageRefusedIsPaintedAgainFromNothing()
+    {
+        using var fixture = new RemoteFixture();
+        (MemoryChannel channel, RemotePlatform connection) = fixture.Connect();
+        fixture.Frame(connection);
+        fixture.App.Count.Value++;
+        fixture.Platform.DrainPosted();
+        fixture.Frame(connection);
+
+        // The page could not apply the frame (it lost its nodes): nothing changed since, yet a frame is asked for and
+        // it carries the whole window again, its text included.
+        int requests = channel.Count(RemoteProtocol.RequestFrame), sent = channel.Sent.Count;
+        var refusal = new byte[5];
+        refusal[0] = RemoteProtocol.FrameRefused;
+        BinaryPrimitives.WriteInt32LittleEndian(refusal.AsSpan(1), 1);
+        connection.Receive(refusal);
+        fixture.Platform.DrainPosted();
+        Assert.AreEqual(requests + 1, channel.Count(RemoteProtocol.RequestFrame));
+        fixture.Frame(connection);
+        Assert.Contains("count=1", channel.FrameText(sent));
+    }
+
+    [TestMethod]
+    public void APageDroppedWhileAFrameIsOutstandingClosesItsWindowAndNothingElse()
+    {
+        using var fixture = new RemoteFixture();
+        (MemoryChannel channel, RemotePlatform connection) = fixture.Connect();
+        fixture.Frame(connection);
+        fixture.App.Count.Value++;
+        fixture.Platform.DrainPosted();
+
+        // The page goes away with a frame asked for, and a message of it arrives after (a socket drains its buffer).
+        connection.Disconnected();
+        connection.Receive(PageMessages.Frame(1));
+        fixture.Platform.DrainPosted();
+
+        Assert.IsTrue(connection.HasEnded);
+        Assert.IsTrue(channel.Closed);
+        Assert.IsTrue(connection.Windows.All(w => w.IsClosed) || connection.Windows.Count == 0);
+        Assert.IsEmpty(fixture.Host.Connections);
+        int frames = channel.Count(RemoteProtocol.Frame);
+        fixture.App.Count.Value++;
+        fixture.Platform.DrainPosted();
+        Assert.AreEqual(frames, channel.Count(RemoteProtocol.Frame), "a closed window paints nothing");
+        Assert.IsFalse(fixture.Platform.Windows[0].IsClosed, "the application runs on");
+
+        // The page comes back: a new connection, a new window, painted in full.
+        (MemoryChannel again, RemotePlatform second) = fixture.Connect();
+        fixture.Frame(second);
+        Assert.Contains("count=2", again.FrameText());
+    }
+
+    [TestMethod]
+    public void TwoPagesEachHaveAWindowOfTheirOwnSizeShowingTheSameState()
+    {
+        using var fixture = new RemoteFixture();
+        (MemoryChannel firstChannel, RemotePlatform first) = fixture.Connect(1280, 720);
+        (MemoryChannel secondChannel, RemotePlatform second) = fixture.Connect(390, 844);
+        Assert.HasCount(2, fixture.Host.Connections);
+
+        RemoteWindow a = first.Windows.Single(), b = second.Windows.Single();
+        Assert.AreEqual(new global::Fuju.Size(1280, 720), a.Size);
+        Assert.AreEqual(new global::Fuju.Size(390, 844), b.Size);
+        fixture.Frame(first);
+        fixture.Frame(second);
+
+        int firstSent = firstChannel.Sent.Count, secondSent = secondChannel.Sent.Count;
+        fixture.Click(first);
+        Assert.AreEqual(1, fixture.App.Count.Value, "a click in the first page");
+        fixture.Frame(first);
+        fixture.Frame(second);
+        Assert.Contains("count=1", firstChannel.FrameText(firstSent));
+        Assert.Contains("count=1", secondChannel.FrameText(secondSent), "the other page shows it as well");
+
+        // One page leaves; the other keeps its window.
+        first.Disconnected();
+        fixture.Platform.DrainPosted();
+        Assert.HasCount(1, fixture.Host.Connections);
+        Assert.IsFalse(b.IsClosed);
+        fixture.Click(second);
+        Assert.AreEqual(2, fixture.App.Count.Value);
+    }
+}
