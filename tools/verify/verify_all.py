@@ -168,14 +168,11 @@ def main():
         page.wait_for_function("() => document.body.textContent.includes('Live slider=')", timeout=5000)
 
         # 3. Text Fields tab
-        if app.remote:
-            skipped(app, "text fields", "a served page has no native text fields yet")
-        else:
-            click_center(page, '[data-fuju-testid="tab-textfields"]')
-            page.locator('input[data-fuju-field][data-testid="tf-primary"]').wait_for(state="attached", timeout=10000)
-            page.wait_for_timeout(120)
-            save_shot(page, args.screenshots_dir, "03-textfields.png")
-            verify_text_fields_tab(app)
+        click_center(page, '[data-fuju-testid="tab-textfields"]')
+        page.locator('[data-fuju-testid="tf-primary"] input[data-fuju-field]').wait_for(state="attached", timeout=10000)
+        page.wait_for_timeout(120)
+        save_shot(page, args.screenshots_dir, "03-textfields.png")
+        verify_text_fields_tab(app)
 
         # 4. List tab (250-item virtualized ListView)
         click_center(page, '[data-fuju-testid="tab-list"]')
@@ -316,7 +313,7 @@ def main():
         save_shot(page, args.screenshots_dir, "07-graphics-dark.png")
 
         app.assert_clean()
-        skipped_note = " textfields=skipped menu+tooltip=skipped (served page)" if app.remote else " textfields=ok"
+        skipped_note = " textfields=ok menu+tooltip=skipped (served page)" if app.remote else " textfields=ok"
         print(f"SHOWCASE_PASS browser={args.browser} tabs=7 theme=dark graphics=ok list_virtualized=ok{skipped_note} typography=ok")
 
 

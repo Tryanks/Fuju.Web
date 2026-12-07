@@ -95,6 +95,8 @@ def open_app(site_dir, browser_name="chromium", viewport=(960, 680), debug=None)
                 try:
                     page = browser.new_page(viewport={"width": viewport[0], "height": viewport[1]})
                     app = App(page, browser_name, remote=_is_address(site_dir))
+                    if app.remote:
+                        page.add_init_script(_SOCKET_DELAY)
                     if debug:
                         page.add_init_script(
                             "window.FujuDomWebDebug = Object.assign({}, %s, { frameLog: %s ? [] : null });"
@@ -138,6 +140,35 @@ def open_app(site_dir, browser_name="chromium", viewport=(960, 680), debug=None)
                     yield app
                 finally:
                     browser.close()
+
+
+# A served page's socket hands on what it receives window.__fujuSocketDelay milliseconds late, in order: the checks'
+# stand-in for a slow network.
+_SOCKET_DELAY = """(() => {
+    const Socket = window.WebSocket;
+    window.__fujuSocketDelay = 0;
+    window.WebSocket = class extends Socket {
+        get onmessage() { return super.onmessage; }
+        set onmessage(handle) {
+            const held = [];
+            let timer = 0;
+            const release = () => {
+                timer = 0;
+                while (held.length > 0 && held[0].due <= performance.now()) handle.call(this, held.shift().event);
+                if (held.length > 0) timer = setTimeout(release, held[0].due - performance.now());
+            };
+            super.onmessage = (event) => {
+                const delay = window.__fujuSocketDelay;
+                if (!delay && held.length === 0) {
+                    handle.call(this, event);
+                    return;
+                }
+                held.push({ event, due: performance.now() + delay });
+                if (!timer) timer = setTimeout(release, Math.max(0, held[0].due - performance.now()));
+            };
+        }
+    };
+})();"""
 
 
 def _is_address(site_dir):

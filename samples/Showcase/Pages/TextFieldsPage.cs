@@ -17,6 +17,7 @@ public sealed partial class TextFieldsPage : Component
     [State] public partial string PasswordText { get; set; } = "";
     [State] public partial string MultilineText { get; set; } = "";
     [State] public partial string ScrolledText { get; set; } = "";
+    [State] public partial string UpperText { get; set; } = "";
     [State] public partial int UserEditCount { get; set; }
     [State] public partial string PrimarySelection { get; set; } = "";
     [State] public partial int SelectionReads { get; set; }
@@ -51,7 +52,13 @@ public sealed partial class TextFieldsPage : Component
                     ).Gap(12).AlignItems(Align.Center),
                     Text(() => $"Mirror=[{PrimaryText}]; Edits={UserEditCount}; Second=[{SecondText}]; Multi=[{MultilineText.Replace("\n", "\\n")}]")
                         .TextStyle(FluentTextStyles.Body)
-                        .TestId("tf-mirror")
+                        .TestId("tf-mirror"),
+                    // A binding that rewrites what is typed: the field is given the rewritten text after each edit.
+                    Row(
+                        TextField(() => UpperText, v => UpperText = v.ToUpperInvariant())
+                            .AccessibleName("Upper Case").Placeholder("Typed in capitals").Width(220).TestId("tf-upper"),
+                        Text(() => $"Upper=[{UpperText}]").TextStyle(FluentTextStyles.Caption).TestId("tf-upper-value")
+                    ).Gap(12).AlignItems(Align.Center)
                 ).Gap(14),
                 "textfields-card"),
             ShowcaseShell.Card(
