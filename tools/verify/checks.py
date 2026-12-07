@@ -618,15 +618,19 @@ def verify_field_focused_as_it_is_disabled(app):
         api.runFrame = (w, time) => {{ held.push([w, time]); }};
         return new Promise((resolve) => {{
             document.querySelector('.fuju-a11y [data-testid="tf-toggle-second"]').click();
-            // The frame the change asked for comes at the next animation frame, and is held.
-            requestAnimationFrame(() => setTimeout(() => {{
+            // The frame the change asked for is held: at the next animation frame in WebAssembly, once the application has
+            // had the click and asked for it on a served page.
+            const until = performance.now() + 3000;
+            const focusWhenHeld = () => {{
+                if (!held.length && performance.now() < until) {{ setTimeout(focusWhenHeld, 10); return; }}
                 const second = document.querySelector({SECOND!r});
                 second.focus();
                 const state = [second.disabled, document.activeElement === second, held.length];
                 api.runFrame = runFrame;
                 for (const [w, time] of held.splice(0)) runFrame.call(api, w, time);
                 resolve(state);
-            }}, 0));
+            }};
+            requestAnimationFrame(() => setTimeout(focusWhenHeld, 0));
         }});
     }}""")
     assert held[:2] == [False, True] and held[2] >= 1, f"The field was not focused between the change and its frame: {held}"
