@@ -40,11 +40,18 @@ public sealed class RemoteTextFieldTests
         Assert.AreEqual("AB", text.Value);
         Assert.AreEqual((3, 3, "AB"), LastText(channel));
 
+        // A value the application sets is the field's before the page's next report is read, though no frame came between:
+        // the report, made on the older text, is left out, and the value stays.
+        text.Value = "";
+        Edit(fixture, connection, field, 2, 0, "x", number: 4, texts: 3);
+        Assert.AreEqual("", text.Value);
+        Assert.AreEqual((4, 3, ""), LastText(channel));
+
         // A report the protocol does not have ends the connection.
-        connection.Receive(PageMessages.Callback(Browser.Callbacks.TextField, [field, 0, 0, 0, 1, 4, 3]));
+        connection.Receive(PageMessages.Callback(Browser.Callbacks.TextField, [field, 0, 0, 0, 1, 5, 4]));
         fixture.Platform.DrainPosted();
         Assert.IsTrue(channel.Closed);
-        Assert.AreEqual("AB", text.Value);
+        Assert.AreEqual("", text.Value);
     }
 
     [TestMethod]

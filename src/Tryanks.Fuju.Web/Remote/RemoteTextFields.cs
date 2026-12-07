@@ -1,3 +1,4 @@
+using Fuju;
 using Fuju.Platform;
 using Tryanks.Fuju.Web.TextFields;
 
@@ -30,6 +31,8 @@ namespace Tryanks.Fuju.Web.Remote;
 /// binding rewrote) applies and keeps the letters typed after it.</item>
 /// <item>A selection or focus the application sets is ignored when the page has reported a selection or edit of that
 /// field (a focus change of any field, for the focus) the application had not read: what the user did since wins.</item>
+/// <item>A value the application gave a field's binding reaches the field before the application reads the field's
+/// next report, not only at its next frame, which on a served page waits for the page.</item>
 /// </list>
 /// </remarks>
 internal sealed class RemoteTextFields(RemotePlatform platform)
@@ -69,6 +72,11 @@ internal sealed class RemoteTextFields(RemotePlatform platform)
             return;
         }
 
+        // A value the application gave a field's binding since its last frame reaches the field now, before the report is
+        // read: the next frame waits for the page, and an edit applied to the editor's older text in between would write
+        // that text back over the application's value.
+        if (Reactive.HasPendingWork)
+            Reactive.Flush();
         if (number > Seen)
             Seen = number;
         if (_fields.TryGetValue(id, out RemoteTextField? field))
