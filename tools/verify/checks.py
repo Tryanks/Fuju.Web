@@ -32,7 +32,8 @@ def sample_pixels(page, selector, points):
 def text_center_when_still(page, container, text):
     """The centre of the text span ``text`` in the first ``container`` once it lies inside the container and has not
     moved for 300 ms. A popup or a dialog opens with an animation Fuju draws (a menu's items slide in from above the
-    popup), which can start late when the browser is busy: a click at a position read before it ends misses."""
+    popup), which can start late when the browser is busy: a click at a position read before it ends misses. The next
+    press records its target and where the span was then (``window.__fujuPress``), which ``click_and_wait`` reports."""
     handle = page.wait_for_function(
         """([container, text]) => {
             const c = document.querySelector(container);
@@ -45,7 +46,17 @@ def text_center_when_still(page, container, text):
                 window.__fujuStill = { key, since: now };
                 return null;
             }
-            return now - last.since >= 300 ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
+            if (now - last.since < 300) return null;
+            window.__fujuPress = null;
+            window.addEventListener('mousedown', (e) => {
+                const s = c.isConnected && span.isConnected ? span.getBoundingClientRect() : null;
+                window.__fujuPress = {
+                    target: e.target.tagName.toLowerCase() + (e.target.className ? '.' + String(e.target.className).replace(/ /g, '.') : ''),
+                    inPopup: !!e.target.closest('.fuju-popup'),
+                    span: s ? `${s.left},${s.top} ${s.width}x${s.height}` : 'gone',
+                };
+            }, { capture: true, once: true });
+            return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
         }""",
         arg=[container, text],
         timeout=5000,
@@ -55,8 +66,8 @@ def text_center_when_still(page, container, text):
 
 def click_and_wait(page, point, condition, shown, timeout=5000):
     """Clicks at ``point`` and waits for ``condition`` (a page function). When it does not hold in time, fails with what
-    the page shows then: the element at the point, each popup with its text and place, the focused element and the
-    text of ``shown`` (a selector)."""
+    the page shows then: the element at the point, each popup with its text and place, the focused element, the text of
+    ``shown`` (a selector), and, after ``text_center_when_still``, what the press hit and where the span was then."""
     page.mouse.click(point["x"], point["y"])
     try:
         page.wait_for_function(condition, timeout=timeout)
@@ -73,6 +84,7 @@ def click_and_wait(page, point, condition, shown, timeout=5000):
                     }),
                     focused: describe(document.activeElement),
                     shown: document.querySelector(shown)?.textContent,
+                    press: window.__fujuPress,
                 };
             }""",
             [point["x"], point["y"], shown],
