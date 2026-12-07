@@ -41,25 +41,34 @@ public sealed class RemoteTextFieldTests
         Assert.AreEqual("AB", text.Value);
         Assert.AreEqual((3, 3, "AB"), LastText(channel));
 
-        // A value the application sets is the field's before the page's next report is read, though no frame came between:
-        // the report, made on the older text, is left out, and the value stays.
+        // A report made on text the application has replaced since is left out without running what the application left
+        // pending: that is the core's, when it handles a report it reads.
         text.Value = "";
-        Edit(fixture, connection, field, 2, 0, "x", number: 4, texts: 3);
-        Assert.AreEqual("", text.Value);
-        Assert.AreEqual((4, 3, ""), LastText(channel));
+        sent = channel.Count(RemoteProtocol.FieldText);
+        Edit(fixture, connection, field, 2, 0, "x", number: 4, texts: 2);
+        Assert.IsTrue(Reactive.HasPendingWork, "the package runs nothing pending before a report");
+        Assert.AreEqual(sent, channel.Count(RemoteProtocol.FieldText));
+
+        // A report made before the application's value reached the field: the core gives the field that value and then the
+        // edit made on it, rewritten, and the page is sent only the result, as having read the report; it applies that to what was
+        // typed since, which the value given first would have been applied to as well.
+        Edit(fixture, connection, field, 2, 0, "x", number: 5, texts: 3);
+        Assert.AreEqual("X", text.Value);
+        Assert.AreEqual(sent + 1, channel.Count(RemoteProtocol.FieldText));
+        Assert.AreEqual((4, 5, "X"), LastText(channel));
 
         // The page's focus is delivered whatever text it was reported on: the user clicked the field, which nothing the
         // application set since undoes.
         Assert.IsFalse(node!.IsFocused);
-        connection.Receive(PageMessages.Callback(Browser.Callbacks.TextField, [field, 2, 1, 0, 0, 5, 1]));
+        connection.Receive(PageMessages.Callback(Browser.Callbacks.TextField, [field, 2, 1, 0, 0, 6, 1]));
         fixture.Platform.DrainPosted();
         Assert.IsTrue(node.IsFocused);
 
         // A report the protocol does not have ends the connection.
-        connection.Receive(PageMessages.Callback(Browser.Callbacks.TextField, [field, 0, 0, 0, 1, 5, 4]));
+        connection.Receive(PageMessages.Callback(Browser.Callbacks.TextField, [field, 0, 0, 0, 1, 7, 4]));
         fixture.Platform.DrainPosted();
         Assert.IsTrue(channel.Closed);
-        Assert.AreEqual("", text.Value);
+        Assert.AreEqual("X", text.Value);
     }
 
     [TestMethod]

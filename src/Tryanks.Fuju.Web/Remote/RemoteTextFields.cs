@@ -1,4 +1,3 @@
-using Fuju;
 using Fuju.Platform;
 using Tryanks.Fuju.Web.TextFields;
 
@@ -31,9 +30,15 @@ namespace Tryanks.Fuju.Web.Remote;
 /// binding rewrote) applies and keeps the letters typed after it.</item>
 /// <item>A selection or focus the application sets is ignored when the page has reported a selection or edit of that
 /// field (a focus change of any field, for the focus) the application had not read: what the user did since wins.</item>
-/// <item>A value the application gave a field's binding reaches the field before the application reads the field's
-/// next report, not only at its next frame, which on a served page waits for the page.</item>
 /// </list>
+/// <para>
+/// A report is an event of the window (<see cref="INativeTextFieldClient"/>): the core first runs the work the
+/// application left pending, which may give the field another text (a binding's value set since the last frame, which on
+/// a served page waits for the page), then reads the report in that text, applying an edit there and giving the field
+/// the result, or giving up a selection or a change the input method composed. What the core gives the field while it
+/// handles the report is held and sent once it has, the last text and selection only, stamped as having read the
+/// report: the field's text after the report, which the page then applies to what the user typed since.
+/// </para>
 /// </remarks>
 internal sealed class RemoteTextFields(RemotePlatform platform)
 {
@@ -72,11 +77,6 @@ internal sealed class RemoteTextFields(RemotePlatform platform)
             return;
         }
 
-        // A value the application gave a field's binding since its last frame reaches the field now, before the report is
-        // read: the next frame waits for the page, and an edit applied to the editor's older text in between would write
-        // that text back over the application's value.
-        if (Reactive.HasPendingWork)
-            Reactive.Flush();
         if (number > Seen)
             Seen = number;
         if (_fields.TryGetValue(id, out RemoteTextField? field))
@@ -91,6 +91,11 @@ internal sealed class RemoteTextField : IDomTextField
     private readonly INativeTextFieldClient _client;
     private int _texts;
     private bool _disposed;
+
+    // While the core handles one of this field's reports: what it gives the field, sent once it has.
+    private bool _delivering;
+    private string? _heldText;
+    private (int Anchor, int Caret)? _heldSelection;
 
     public RemoteTextField(RemoteTextFields fields, int id, int surfaceId, int rootWindowId, INativeTextFieldClient client)
     {
@@ -129,6 +134,18 @@ internal sealed class RemoteTextField : IDomTextField
     {
         if (_disposed)
             return;
+        if (_delivering)
+        {
+            _heldText = text.ToString();
+            _heldSelection = null;
+            return;
+        }
+
+        SendText(text);
+    }
+
+    private void SendText(ReadOnlySpan<char> text)
+    {
         _texts++;
         Writer.Start(RemoteProtocol.FieldText).I32(Id).I32(_texts).I32(_fields.Seen).I32(text.Length).Chars(text);
         Send();
@@ -138,6 +155,17 @@ internal sealed class RemoteTextField : IDomTextField
     {
         if (_disposed)
             return;
+        if (_delivering)
+        {
+            _heldSelection = (anchor, caret);
+            return;
+        }
+
+        SendSelection(anchor, caret);
+    }
+
+    private void SendSelection(int anchor, int caret)
+    {
         Writer.Start(RemoteProtocol.FieldSelection).I32(Id).I32(_fields.Seen).I32(anchor).I32(caret);
         Send();
     }
@@ -162,28 +190,46 @@ internal sealed class RemoteTextField : IDomTextField
 
     internal void Deliver(int kind, int a, int b, string? text, int texts)
     {
-        if (_disposed)
+        // Made on text this application has replaced since: the page reports again once it has the new text. The focus
+        // is reported whatever the text.
+        if (_disposed || kind != 2 && texts != _texts)
             return;
-        if (kind == 2)
-        {
-            _client.OnFocusChanged(a != 0);
-            return;
-        }
 
-        // Made on text this application has replaced since: the page reports again once it has the new text.
-        if (texts != _texts)
-            return;
-        switch (kind)
+        // The core may give the field the pending work's text and then the report's result: only the last is sent, as one
+        // text the page applies to what was typed since; two would each be applied to it.
+        _delivering = true;
+        try
         {
-            case 0:
-                _client.OnTextReplaced(Math.Max(0, a), Math.Max(0, b), text);
-                break;
-            case 1:
-                _client.OnSelectionChanged(Math.Max(0, a), Math.Max(0, b));
-                break;
-            case 3:
-                _client.OnCompositionChanged(a != 0);
-                break;
+            switch (kind)
+            {
+                case 0:
+                    _client.OnTextReplaced(Math.Max(0, a), Math.Max(0, b), text);
+                    break;
+                case 1:
+                    _client.OnSelectionChanged(Math.Max(0, a), Math.Max(0, b));
+                    break;
+                case 2:
+                    _client.OnFocusChanged(a != 0);
+                    break;
+                case 3:
+                    _client.OnCompositionChanged(a != 0);
+                    break;
+            }
+        }
+        finally
+        {
+            _delivering = false;
+            string? held = _heldText;
+            (int Anchor, int Caret)? selection = _heldSelection;
+            _heldText = null;
+            _heldSelection = null;
+            if (!_disposed)
+            {
+                if (held is not null)
+                    SendText(held);
+                if (selection is { } s)
+                    SendSelection(s.Anchor, s.Caret);
+            }
         }
     }
 
