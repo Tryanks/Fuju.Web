@@ -33,10 +33,27 @@ public sealed class ShowcaseDesktopApp : App
 #if SHOWCASE_APPLE
             FallbackTextSystem = new global::Fuju.Apple.Typography.CoreTextSystem(),
             ImageDecoder = new global::Fuju.Apple.Imaging.ImageIODecoder(),
+#elif SHOWCASE_WINDOWS
+            FallbackTextSystem = new global::Fuju.Windows.Typography.DirectWriteTextSystem(),
+            ImageDecoder = new global::Fuju.Windows.Imaging.WicDecoder(),
+#elif SHOWCASE_LINUX
+            FallbackTextSystem = new global::Fuju.Linux.Typography.LinuxTextSystem(),
+            ImageDecoder = new global::Fuju.Imaging.NativeImageDecoder(),
 #endif
         };
         _server = RemoteBrowserServer.Start(this, options);
         Console.WriteLine($"SHOWCASE_URL {_server.Url}");
 #endif
+        // A line "quit" on standard input quits as Cmd+Q or the last window's close would: the browser checks quit the
+        // application this way while pages are open.
+        AppWindow main = AppWindow.Current;
+        new Thread(() =>
+        {
+            while (Console.In.ReadLine() is { } line)
+            {
+                if (line.Trim() == "quit")
+                    main.Post(() => _ = Quit());
+            }
+        }) { IsBackground = true, Name = "Showcase standard input" }.Start();
     }
 }
