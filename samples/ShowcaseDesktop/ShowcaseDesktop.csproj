@@ -1,0 +1,54 @@
+<Project>
+
+  <!--
+    The Showcase as a desktop application that also serves its interface to browsers: it runs natively in its own
+    window, and every browser that opens the address it prints gets the main window again, painted in the page.
+    It builds the Showcase's pages from ../Showcase.
+
+      dotnet run                           run it; open the printed address in a browser
+      dotnet publish -c Release -r osx-arm64    one Native AOT executable, with fuju-web/ beside it
+  -->
+
+  <Import Project="../../src/Tryanks.Fuju.Web/build/Tryanks.Fuju.Web.props" />
+  <Import Project="Sdk.props" Sdk="Fuju.Sdk" />
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <OutputType>WinExe</OutputType>
+    <PublishAot>true</PublishAot>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <RootNamespace>Showcase</RootNamespace>
+
+    <Version>1.0.0</Version>
+    <FujuAppName>Showcase Desktop</FujuAppName>
+    <FujuBundleIdentifier>dev.tryanks.fuju.web.showcasedesktop</FujuBundleIdentifier>
+
+    <!-- A build with -p:ServeBrowsers=false leaves the mode out, to measure what it costs. -->
+    <DefineConstants Condition="'$(ServeBrowsers)' != 'false'">$(DefineConstants);SERVE_BROWSERS</DefineConstants>
+    <!-- On macOS the platform package is Fuju.Apple, whose text system and image decoder the server is given. -->
+    <DefineConstants Condition="$([MSBuild]::IsOSPlatform('OSX')) and ('$(RuntimeIdentifier)' == '' or $(RuntimeIdentifier.StartsWith('osx')))">$(DefineConstants);SHOWCASE_APPLE</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="../Showcase/ShowcaseShell.cs" Link="Showcase/ShowcaseShell.cs" />
+    <Compile Include="../Showcase/Pages/*.cs" Link="Showcase/Pages/%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Fuju.Sdk references Fuju, Fuju.Fluent and the platform package of the system the build targets. -->
+    <PackageReference Include="Fuju.Icons.Fluent" Version="$(FujuVersion)" />
+    <ProjectReference Include="../../src/Tryanks.Fuju.Web/Tryanks.Fuju.Web.csproj" />
+  </ItemGroup>
+
+  <!-- The Showcase's Arabic font, which the Typography tab's sample is laid out in, is served to the page as well. -->
+  <ItemGroup>
+    <FujuWebFont Include="../Showcase/fonts/NotoSansArabic-Subset.ttf" />
+  </ItemGroup>
+
+  <Import Project="../../src/Tryanks.Fuju.Web/build/Tryanks.Fuju.Web.targets" />
+  <Import Project="Sdk.targets" Sdk="Fuju.Sdk" />
+
+</Project>

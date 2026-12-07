@@ -7,5 +7,6 @@
   </Folder>
   <Folder Name="/samples/">
     <Project Path="samples/Showcase/Showcase.csproj" />
+    <Project Path="samples/ShowcaseDesktop/ShowcaseDesktop.csproj" />
   </Folder>
 </Solution>
