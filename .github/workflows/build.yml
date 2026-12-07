@@ -3,6 +3,12 @@
 # on the Showcase served by an application (tools/ShowcaseHeadless, which needs no desktop session) in Chromium, Firefox
 # and WebKit, and consumes the package from a feed as an application does (check_package.py). Each step is what a
 # contributor runs; tools/verify/README.md describes the checks.
+#
+# The jobs: "Publish the Showcase" and "Build the served Showcase" build what the browser checks open and pass it on as
+# artifacts (tarred, which keeps the executable's mode); one job per browser runs the checks on the published Showcase
+# and one per browser those on a served page, each installing its own browser only; "Build and unit tests" and "The
+# package as an application consumes it" need nothing from another job. The run fails when any job fails, and a check
+# job whose build failed does not run.
 name: Build and test
 
 on:
@@ -24,10 +30,10 @@ env:
   PLAYWRIGHT_VERSION: 1.65.3
 
 jobs:
-  build:
-    name: Build, test and verify
+  test:
+    name: Build and unit tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -54,46 +60,162 @@ jobs:
           dotnet publish tests/Tryanks.Fuju.Web.Tests/Tryanks.Fuju.Web.Tests.csproj -c Release -r linux-x64
           artifacts/publish/Tryanks.Fuju.Web.Tests/release_linux-x64/Tryanks.Fuju.Web.Tests
 
+  publish:
+    name: Publish the Showcase
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Install the .NET WebAssembly workload
+        run: dotnet workload install wasm-tools
+
       - name: Publish the Showcase
         run: dotnet publish samples/Showcase/Showcase.csproj -c Release
 
-      - name: Install Playwright and its browsers
-        run: |
-          python3 -m venv "$RUNNER_TEMP/venv"
-          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/venv/bin/pip" install "playwright==$PLAYWRIGHT_VERSION"
-          "$RUNNER_TEMP/venv/bin/python" -m playwright install --with-deps chromium firefox webkit
+      - name: Pack the site
+        run: tar -cf "$RUNNER_TEMP/showcase.tar" artifacts/publish/Showcase/release/wwwroot
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: showcase
+          path: ${{ runner.temp }}/showcase.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  host:
+    name: Build the served Showcase
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Build the served Showcase
+        run: dotnet build tools/ShowcaseHeadless
+
+      - name: Pack the application
+        run: tar -cf "$RUNNER_TEMP/showcase-headless.tar" artifacts/bin/ShowcaseHeadless/debug
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: showcase-headless
+          path: ${{ runner.temp }}/showcase-headless.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  webassembly:
+    name: Browser checks in ${{ matrix.browser }}
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: showcase
+          path: ${{ runner.temp }}
+
+      - name: Unpack the site
+        run: tar -xf "$RUNNER_TEMP/showcase.tar"
+
+      - uses: ./.github/actions/playwright
+        with:
+          version: ${{ env.PLAYWRIGHT_VERSION }}
+          browser: ${{ matrix.browser }}
 
       - name: Browser checks
+        env:
+          BROWSER: ${{ matrix.browser }}
         run: |
           site=artifacts/publish/Showcase/release/wwwroot
-          for browser in chromium firefox webkit; do
-            for check in verify_all verify_text verify_textfields verify_frames verify_accessibility; do
-              echo "::group::$check in $browser"
-              python tools/verify/$check.py "$site" --browser "$browser"
-              echo "::endgroup::"
-            done
-            echo "::group::verify_all in $browser, the sinks verifying what they keep"
-            python tools/verify/verify_all.py "$site" --browser "$browser" --content-hint verify
+          for check in verify_all verify_text verify_textfields verify_frames verify_accessibility; do
+            echo "::group::$check in $BROWSER"
+            python tools/verify/$check.py "$site" --browser "$BROWSER"
             echo "::endgroup::"
           done
+          echo "::group::verify_all in $BROWSER, the sinks verifying what they keep"
+          python tools/verify/verify_all.py "$site" --browser "$BROWSER" --content-hint verify
+          echo "::endgroup::"
+
+  served:
+    name: Browser checks on a served page in ${{ matrix.browser }}
+    needs: host
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The application is framework-dependent: it runs on the .NET runtime the SDK brings.
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: showcase-headless
+          path: ${{ runner.temp }}
+
+      - name: Unpack the application
+        run: tar -xf "$RUNNER_TEMP/showcase-headless.tar"
+
+      - uses: ./.github/actions/playwright
+        with:
+          version: ${{ env.PLAYWRIGHT_VERSION }}
+          browser: ${{ matrix.browser }}
 
       - name: Browser checks on a served page
+        env:
+          BROWSER: ${{ matrix.browser }}
         run: |
           host=artifacts/bin/ShowcaseHeadless/debug/ShowcaseHeadless
-          for browser in chromium firefox webkit; do
-            for check in verify_all verify_text verify_textfields verify_frames verify_accessibility verify_two_pages; do
-              echo "::group::$check on a served page in $browser"
-              python tools/verify/served.py "$host" tools/verify/$check.py --browser "$browser" --bare-server
-              echo "::endgroup::"
-            done
-            echo "::group::verify_all on a served page in $browser, the sinks verifying what they keep"
-            python tools/verify/served.py "$host" tools/verify/verify_all.py --browser "$browser" --bare-server --content-hint verify
-            echo "::endgroup::"
-            echo "::group::verify_served in $browser: the browser's clipboard, files and links, settings, quitting and reconnecting"
-            python tools/verify/verify_served.py "$host" --browser "$browser"
+          for check in verify_all verify_text verify_textfields verify_frames verify_accessibility verify_two_pages; do
+            echo "::group::$check on a served page in $BROWSER"
+            python tools/verify/served.py "$host" tools/verify/$check.py --browser "$BROWSER" --bare-server
             echo "::endgroup::"
           done
+          echo "::group::verify_all on a served page in $BROWSER, the sinks verifying what they keep"
+          python tools/verify/served.py "$host" tools/verify/verify_all.py --browser "$BROWSER" --bare-server --content-hint verify
+          echo "::endgroup::"
+          echo "::group::verify_served in $BROWSER: the browser's clipboard, files and links, settings, quitting and reconnecting"
+          python tools/verify/verify_served.py "$host" --browser "$BROWSER"
+          echo "::endgroup::"
+
+  package:
+    name: The package as an application consumes it
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      # The application it publishes runs in the browser.
+      - name: Install the .NET WebAssembly workload
+        run: dotnet workload install wasm-tools
+
+      - uses: ./.github/actions/playwright
+        with:
+          version: ${{ env.PLAYWRIGHT_VERSION }}
+          browser: chromium
 
       - name: The package as an application consumes it
         run: python tools/verify/check_package.py --browser chromium
