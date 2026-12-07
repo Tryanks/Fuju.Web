@@ -166,15 +166,23 @@
     while (s.log.length > 0 && s.log[0].number <= seen) s.log.shift();
   }
 
-  // Where a position of the text before the replacement of [start, end) by `length` units is after it.
-  function mapPosition(position, start, end, length) {
-    return position < start ? position : position >= end ? position + length - (end - start) : start + length;
+  // Where a position of `before` is in `after`, which changed one part of it, as the core maps a report onto text it
+  // was not made on (TextEditorNode's MapThroughRewrite): before the changed part it stays, after it it keeps its distance
+  // from the end, and inside it it keeps its offset, within the part that replaced it.
+  function mapThrough(before, after, position) {
+    const common = Math.min(before.length, after.length);
+    let prefix = 0, suffix = 0;
+    while (prefix < common && before.charCodeAt(prefix) === after.charCodeAt(prefix)) prefix++;
+    if (position <= prefix) return position;
+    while (suffix < common - prefix && before.charCodeAt(before.length - 1 - suffix) === after.charCodeAt(after.length - 1 - suffix)) suffix++;
+    const fromEnd = before.length - position;
+    return fromEnd <= suffix ? after.length - fromEnd : Math.min(position, after.length - suffix);
   }
 
   // Text the application set, its `texts`th, having read the page's reports up to `seen`. Edits of the field it had not
-  // read stay: the page applies the application's change of the text it had (the part it replaced, moved past those
-  // edits) to what it holds, and reports the result, and the selection, as the application's text changed. Setting the
-  // text ends a composition: what was composed that the application had not read stays as typed text.
+  // read stay: each is made again on the application's text, its place mapped as the core maps a report made on older
+  // text, and the page reports the result, and the selection, as an edit of the application's text. Setting the text
+  // ends a composition: what was composed that the application had not read stays as typed text.
   function setFieldText(id, texts, seen, text) {
     flushFieldReports();
     const s = fieldState(id);
@@ -192,27 +200,21 @@
     let [anchor, caret] = core.getFieldSelection(f.el);
     let next = held;
     if (!lost) {
-      let before = held;
+      // What the application had read: what the page holds without the edits it had not.
+      let base = held;
       for (let i = unread.length - 1; i >= 0; i--) {
         const e = unread[i];
-        before = before.slice(0, e.start) + e.removed + before.slice(e.start + e.inserted.length);
+        base = base.slice(0, e.start) + e.removed + base.slice(e.start + e.inserted.length);
       }
-      const common = Math.min(before.length, text.length);
-      let prefix = 0, suffix = 0;
-      while (prefix < common && before.charCodeAt(prefix) === text.charCodeAt(prefix)) prefix++;
-      while (suffix < common - prefix && before.charCodeAt(before.length - 1 - suffix) === text.charCodeAt(text.length - 1 - suffix)) suffix++;
-      const replacement = text.slice(prefix, text.length - suffix);
-      // Letters typed where the replaced part starts or ends stay outside it.
-      let start = prefix, end = before.length - suffix;
+      next = text;
       for (const e of unread) {
-        const removedEnd = e.start + e.removed.length, delta = e.inserted.length - e.removed.length;
-        start = start < e.start ? start : start >= removedEnd ? start + delta : e.start + e.inserted.length;
-        end = end <= e.start ? end : end >= removedEnd ? end + delta : e.start;
-        if (end < start) end = start;
+        const start = mapThrough(base, next, e.start);
+        const end = Math.max(start, mapThrough(base, next, e.start + e.removed.length));
+        next = next.slice(0, start) + e.inserted + next.slice(end);
+        base = base.slice(0, e.start) + e.inserted + base.slice(e.start + e.removed.length);
       }
-      next = held.slice(0, start) + replacement + held.slice(end);
-      anchor = mapPosition(anchor, start, end, replacement.length);
-      caret = mapPosition(caret, start, end, replacement.length);
+      anchor = mapThrough(held, next, anchor);
+      caret = mapThrough(held, next, caret);
     }
     core.guard(() => {
       core.setFieldText(id, text);

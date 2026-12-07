@@ -564,6 +564,40 @@ def verify_rewritten_typing(app):
     print(f"REWRITTEN_TYPING_PASS delayed={app.remote}")
 
 
+def verify_typing_into_replaced_text(app):
+    """Letters typed inside text the application has just replaced, before the new text reaches the field (in
+    WebAssembly before a frame, on a served page while what the application sends is held back): the field holds
+    "hello" with the caret at 2, the application sets "Programmatic 42" (pressed through the accessibility mirror, which
+    leaves the focus in the field) and "x" and "y" are typed at once. The core reads the first letter's report in the
+    new text, at its offset in the part replaced; each letter is kept once, and the field and the application agree. On
+    a served page the page reads the second letter's report in the text the application sends, as the core read the
+    first, so the two stay together where the caret was. In WebAssembly the second goes where the field's caret is
+    then, which the core leaves where the application's text put it, at the end."""
+    page = app.page
+    clear_primary(page)
+    focus_field(page, PRIMARY)
+    page.keyboard.type("hello")
+    wait_mirror(page, PRIMARY, "hello", "Mirror=[hello]")
+    page.evaluate(f"() => document.querySelector({PRIMARY!r}).setSelectionRange(2, 2)")
+    page.wait_for_timeout(200)
+    if app.remote:
+        page.evaluate("() => { window.__fujuSocketDelay = 250; }")
+    page.evaluate(f"""() => {{
+        document.querySelector('.fuju-a11y [data-testid="tf-set-btn"]').click();
+        const field = document.querySelector({PRIMARY!r});
+        for (const letter of ['x', 'y']) document.execCommand('insertText', false, letter);
+    }}""")
+    if app.remote:
+        page.evaluate("() => { window.__fujuSocketDelay = 0; }")
+    expected = "Prxyogrammatic 42" if app.remote else "Prxogrammatic 42y"
+    try:
+        wait_mirror(page, PRIMARY, expected, f"Mirror=[{expected}]")
+    except Exception:
+        raise AssertionError(f"Typed into replaced text: the field holds {field_value(page, PRIMARY)!r}, the application {mirror(page)!r}, "
+                             f"expected {expected!r}") from None
+    print(f"TYPED_INTO_REPLACED_TEXT_PASS delayed={app.remote} text={expected!r}")
+
+
 def read_selection(page):
     """Fuju's selection of the primary field, as the Showcase reads it: "anchor,caret"."""
     state = "() => document.querySelector('[data-fuju-testid=\"tf-state\"]').textContent"
