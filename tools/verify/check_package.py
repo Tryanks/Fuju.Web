@@ -175,6 +175,9 @@ def main():
         sources = [("check", feed)] + [(f"extra{i}", s) for i, s in enumerate(args.source)]
         sources.append(("nuget.org", "https://api.nuget.org/v3/index.json"))
         user_cache = user_packages_folder()
+        # On a machine that has restored nothing yet the folder is not there, and NuGet fails on a fallback folder
+        # that does not exist.
+        os.makedirs(user_cache, exist_ok=True)
         packages = os.path.join(work, "packages")
         config = os.path.join(work, "nuget.config")
         with open(config, "w") as f:
