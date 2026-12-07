@@ -2619,6 +2619,79 @@ addToLibrary({
       FujuDomWeb.windows.delete(id);
     },
 
+    // ---- Popups ----
+    //
+    // A popup (a menu, a tooltip, a flyout, a combo box's list) is a surface of its own, fixed in the page's viewport
+    // above the windows, and a window of `windows` as well, where frames, bitmaps, input and frame requests find it. The
+    // WebAssembly module creates them through its imports, a page a desktop application serves from its messages.
+
+    // Surface `id`'s place in the page's viewport and the viewport's size: [left, top, width, height, viewport width,
+    // viewport height].
+    viewportRect(id) {
+      const w = FujuDomWeb.windows.get(id);
+      const vv = window.visualViewport;
+      const vw = vv ? vv.width : window.innerWidth;
+      const vh = vv ? vv.height : window.innerHeight;
+      if (!w || !w.surface) return [0, 0, 0, 0, vw, vh];
+      const r = w.surface.getBoundingClientRect();
+      return [r.left, r.top, r.width, r.height, vw, vh];
+    },
+
+    // Creates popup `id` of window or popup `ownerId`, hidden until its first frame (showPopup), and returns its size in
+    // CSS pixels, in device pixels and the device pixel ratio.
+    createPopup(id, ownerId, left, top, width, height, zIndex, opaque) {
+      const element = document.createElement('div');
+      element.className = 'fuju-popup';
+      element.setAttribute('data-fuju-popup-id', String(id));
+      element.style.cssText = 'position:fixed;left:' + left + 'px;top:' + top + 'px;width:' + width + 'px;height:' + height + 'px;' +
+        'overflow:hidden;overflow:clip;visibility:hidden;z-index:' + (2000 + zIndex) + ';background:' + (opaque ? '#fff' : 'transparent') + ';';
+      FujuDomWeb.layer().appendChild(element);
+      const w = {
+        id, ownerId, element, surface: null, closed: false, isPopup: true, cursor: 0,
+        frameRequested: false, frameHandle: 0, delayTimer: 0, metrics: null,
+      };
+      FujuDomWeb.windows.set(id, w);
+      FujuDomWeb.popups.set(id, w);
+      FujuDomWeb.createSurface(w);
+      const m = FujuDomWeb.measure(w, null);
+      w.metrics = m;
+      FujuDomWeb.watchScale(w);
+      return [m.cssWidth, m.cssHeight, m.pxWidth, m.pxHeight, m.dpr];
+    },
+
+    // Moves and sizes popup `id` and returns its metrics as createPopup does, or null for a popup that is gone.
+    movePopup(id, left, top, width, height) {
+      const w = FujuDomWeb.popups.get(id);
+      if (!w || w.closed) return null;
+      w.element.style.left = left + 'px';
+      w.element.style.top = top + 'px';
+      w.element.style.width = width + 'px';
+      w.element.style.height = height + 'px';
+      const m = FujuDomWeb.measure(w, null);
+      w.metrics = m;
+      return [m.cssWidth, m.cssHeight, m.pxWidth, m.pxHeight, m.dpr];
+    },
+
+    showPopup(id) {
+      const w = FujuDomWeb.popups.get(id);
+      if (w && !w.closed) w.element.style.visibility = 'visible';
+    },
+
+    destroyPopup(id) {
+      const w = FujuDomWeb.popups.get(id) || FujuDomWeb.windows.get(id);
+      if (!w) return;
+      w.closed = true;
+      if (w.delayTimer) { clearTimeout(w.delayTimer); w.delayTimer = 0; }
+      if (w.frameHandle) cancelAnimationFrame(w.frameHandle);
+      w.observer.disconnect();
+      if (w.scaleQuery) w.scaleQuery.removeEventListener('change', w.onScale);
+      if (w.bitmaps) w.bitmaps.clear();
+      if (w.glyphImages) w.glyphImages.clear();
+      w.element.remove();
+      FujuDomWeb.popups.delete(id);
+      FujuDomWeb.windows.delete(id);
+    },
+
     requestFrame(id) {
       const w = FujuDomWeb.windows.get(id);
       if (!w || w.closed) return;

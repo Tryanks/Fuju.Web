@@ -80,92 +80,30 @@ addToLibrary({
 
   fuju_domweb_window_viewport_rect__deps: ['$FujuDomWeb', '$FujuDomWebHeap'],
   fuju_domweb_window_viewport_rect: (id, rectOut) => {
-    const w = FujuDomWeb.windows.get(id);
-    const out = rectOut >> 3;
-    const vv = window.visualViewport;
-    const vw = vv ? vv.width : window.innerWidth;
-    const vh = vv ? vv.height : window.innerHeight;
-    if (!w || !w.surface) {
-      HEAPF64[out] = 0; HEAPF64[out + 1] = 0; HEAPF64[out + 2] = 0; HEAPF64[out + 3] = 0;
-      HEAPF64[out + 4] = vw; HEAPF64[out + 5] = vh;
-      return;
-    }
-    const r = w.surface.getBoundingClientRect();
-    HEAPF64[out] = r.left;
-    HEAPF64[out + 1] = r.top;
-    HEAPF64[out + 2] = r.width;
-    HEAPF64[out + 3] = r.height;
-    HEAPF64[out + 4] = vw;
-    HEAPF64[out + 5] = vh;
+    const r = FujuDomWeb.viewportRect(id);
+    for (let i = 0; i < r.length; i++) HEAPF64[(rectOut >> 3) + i] = r[i];
   },
 
   fuju_domweb_popup_create__deps: ['$FujuDomWeb', '$FujuDomWebHeap'],
   fuju_domweb_popup_create: (id, ownerId, left, top, width, height, zIndex, opaque, metrics) => FujuDomWeb.guard(() => {
-    const element = document.createElement('div');
-    element.className = 'fuju-popup';
-    element.setAttribute('data-fuju-popup-id', String(id));
-    element.style.cssText = 'position:fixed;left:' + left + 'px;top:' + top + 'px;width:' + width + 'px;height:' + height + 'px;' +
-      'overflow:hidden;overflow:clip;visibility:hidden;z-index:' + (2000 + zIndex) + ';background:' + (opaque ? '#fff' : 'transparent') + ';';
-    FujuDomWeb.layer().appendChild(element);
-    const w = {
-      id, ownerId, element, surface: null, closed: false, isPopup: true, cursor: 0,
-      frameRequested: false, frameHandle: 0, delayTimer: 0, metrics: null,
-    };
-    FujuDomWeb.windows.set(id, w);
-    FujuDomWeb.popups.set(id, w);
-    FujuDomWeb.createSurface(w);
-    const m = FujuDomWeb.measure(w, null);
-    w.metrics = m;
-    FujuDomWeb.watchScale(w);
-    const out = metrics >> 3;
-    HEAPF64[out] = m.cssWidth;
-    HEAPF64[out + 1] = m.cssHeight;
-    HEAPF64[out + 2] = m.pxWidth;
-    HEAPF64[out + 3] = m.pxHeight;
-    HEAPF64[out + 4] = m.dpr;
-    HEAPF64[out + 5] = 0;
+    const m = FujuDomWeb.createPopup(id, ownerId, left, top, width, height, zIndex, opaque);
+    for (let i = 0; i < m.length; i++) HEAPF64[(metrics >> 3) + i] = m[i];
+    HEAPF64[(metrics >> 3) + 5] = 0;
   }),
 
   fuju_domweb_popup_move__deps: ['$FujuDomWeb', '$FujuDomWebHeap'],
   fuju_domweb_popup_move: (id, left, top, width, height, metrics) => FujuDomWeb.guard(() => {
-    const w = FujuDomWeb.popups.get(id);
-    if (!w || w.closed) return;
-    w.element.style.left = left + 'px';
-    w.element.style.top = top + 'px';
-    w.element.style.width = width + 'px';
-    w.element.style.height = height + 'px';
-    const m = FujuDomWeb.measure(w, null);
-    w.metrics = m;
-    const out = metrics >> 3;
-    HEAPF64[out] = m.cssWidth;
-    HEAPF64[out + 1] = m.cssHeight;
-    HEAPF64[out + 2] = m.pxWidth;
-    HEAPF64[out + 3] = m.pxHeight;
-    HEAPF64[out + 4] = m.dpr;
-    HEAPF64[out + 5] = 0;
+    const m = FujuDomWeb.movePopup(id, left, top, width, height);
+    if (!m) return;
+    for (let i = 0; i < m.length; i++) HEAPF64[(metrics >> 3) + i] = m[i];
+    HEAPF64[(metrics >> 3) + 5] = 0;
   }),
 
   fuju_domweb_popup_show__deps: ['$FujuDomWeb', '$FujuDomWebHeap'],
-  fuju_domweb_popup_show: (id) => {
-    const w = FujuDomWeb.popups.get(id);
-    if (w && !w.closed) w.element.style.visibility = 'visible';
-  },
+  fuju_domweb_popup_show: (id) => FujuDomWeb.showPopup(id),
 
   fuju_domweb_popup_destroy__deps: ['$FujuDomWeb', '$FujuDomWebHeap'],
-  fuju_domweb_popup_destroy: (id) => FujuDomWeb.guard(() => {
-    const w = FujuDomWeb.popups.get(id) || FujuDomWeb.windows.get(id);
-    if (!w) return;
-    w.closed = true;
-    if (w.delayTimer) { clearTimeout(w.delayTimer); w.delayTimer = 0; }
-    if (w.frameHandle) cancelAnimationFrame(w.frameHandle);
-    w.observer.disconnect();
-    if (w.scaleQuery) w.scaleQuery.removeEventListener('change', w.onScale);
-    if (w.bitmaps) w.bitmaps.clear();
-    if (w.glyphImages) w.glyphImages.clear();
-    w.element.remove();
-    FujuDomWeb.popups.delete(id);
-    FujuDomWeb.windows.delete(id);
-  }),
+  fuju_domweb_popup_destroy: (id) => FujuDomWeb.guard(() => FujuDomWeb.destroyPopup(id)),
 
   fuju_domweb_apply_frame__deps: ['$FujuDomWeb', '$FujuDomWebHeap'],
   fuju_domweb_apply_frame: (surfaceId, opsPtr, opsLength, stringsPtr, stringChars) => FujuDomWeb.guard(() => {
