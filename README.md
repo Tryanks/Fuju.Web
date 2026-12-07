@@ -195,7 +195,8 @@ over plain HTTP from another computer is not a secure context, which the browser
   before its window closes (`App.Ending`), a page still connecting included, and the application waits up to a second
   for the pages to have been told; `Environment.Exit` tells them as well. A page whose window the application's code
   closes says so instead. `Dispose` tells each page the application stopped serving it and closes its window. A
-  signal that ends the process (SIGTERM, SIGINT) tells no page: each finds its connection gone.
+  signal that ends a desktop application's process (SIGTERM, SIGINT) tells no page: each finds its connection gone.
+  (An application served with no desktop handles both signals; see the next section.)
 - A page that leaves, a broken connection or a malformed message closes that page's window and nothing else; the
   package's own errors never reach the application's run loop. A page reloaded opens a new window, painted in full. A
   version mismatch between page and application ends the connection with a message.
@@ -213,6 +214,185 @@ The Showcase's desktop sample, published with Native AOT for `osx-arm64`, is 8.8
 without it (`-p:ServeBrowsers=false`). The server is a socket, a minimal HTTP reader and .NET's own WebSocket
 (`WebSocket.CreateFromStream`); `HttpListener` or Kestrel would each add more than the whole mode does, Kestrel with an
 ASP.NET Core framework reference.
+
+## Serving an application with no desktop
+
+An application can also run where there is no display at all (a container, a headless server) and exist only in
+browsers: it opens no window of its own, and every browser that opens its address gets its main window in a page.
+The program is one call:
+
+```csharp
+return RemoteBrowserServer.Run(new MyApp(), new RemoteBrowserOptions { Address = IPAddress.Any, Port = 8080 });
+```
+
+`MyApp` is an ordinary `App` (`MainWindow()` and the rest), without `[Main]`. The project is a plain console
+application that references the package and Fuju's native library for the runtime it is built for (HarfRust lays out
+the pages' text), with no Fuju platform package, `Fuju.Sdk` or desktop library:
+
+```xml
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <PublishAot>true</PublishAot>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <FujuNativeRid>$(RuntimeIdentifier)</FujuNativeRid>
+    <FujuNativeRid Condition="'$(FujuNativeRid)' == ''">$(NETCoreSdkRuntimeIdentifier)</FujuNativeRid>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Tryanks.Fuju.Web" Version="0.1.0-preview.4" />
+    <PackageReference Include="Fuju.Native.$(FujuNativeRid)" Version="0.1.0-preview.13" />
+  </ItemGroup>
+</Project>
+```
+
+`dotnet publish -c Release -r linux-x64` writes one Native AOT executable and `fuju-web/` beside it (the page, its
+scripts and fonts, as for a desktop application); copy both. `samples/ShowcaseServer` is the Showcase served this way,
+a project of this shape that reads its address, port and settings file from the environment.
+`InvariantGlobalization` matters: a minimal Linux image has no ICU.
+
+### One application, many windows
+
+**Every page is another window of one application, in one process.** This is the desktop application's model with
+the pages for windows, not a web server's with a session per user:
+
+- What the application keeps outside its components (a `Signal<T>` in a static field, a model object, a cache, a
+  database connection) is shared by every page: a change one user makes shows in every other user's page at its next
+  frame. What a component keeps (`[State]`) belongs to its window, so to one page. The Showcase shows both: its
+  Controls tab's count is a static signal, which two browsers click up together, and each page has its own tab.
+- Application-wide settings are application-wide: `AppSettings` is one file for all pages, so a setting one user saves
+  is every user's, as is `AppTheme.Mode` (a static).
+- All pages share one UI thread. Layout, painting and every event handler of every page run on it one after the other,
+  so a handler that blocks it (synchronous I/O, a long computation) stalls every page; do slow work with `await`.
+- An exception that escapes the application's code on the UI thread ends the application for every page (each is told
+  the application has ended) and is thrown from `Run`, as it ends a desktop application; override
+  `App.OnUnhandledException` to log what escapes asynchronous work and carry on. A page's own failures (it leaves, its
+  connection breaks, it sends a malformed message, it falls 64 MB behind) close its window and nothing else.
+- There is **no isolation between users**: the package does not know who is at a page (see "Who may connect"), keeps
+  nothing per user and separates nothing. An application that serves several people and must keep their data apart has
+  to do so itself, per window, and must not keep per-user data in shared state. For separate users with separate
+  state, run one process per user (or per tenant) behind a proxy that routes to it.
+
+### Lifetime
+
+- The application starts with no window and runs with none for as long as it is not told to stop: pages come and go,
+  and the last one closing ends nothing. `App.HasOpenWindows` stays `false` (a page's window is not the application's
+  own).
+- It ends when its code calls `App.Quit` (its exit code is what `Run` returns) or when the process receives SIGTERM
+  (`docker stop`, systemd) or SIGINT (Ctrl+C): every page is told "The application has ended.", the pages still
+  connecting included, and `Run` returns 0. A second signal while it ends ends the process at once.
+- `App.OnStarted` is not called: it runs in the main window's scope, and there is no main window. What the application
+  does at start goes in `RemoteBrowserOptions.Started`, called on the UI thread once the server listens, before any
+  page connects (without it, `Run` prints `Serving at <address>`).
+- An application-level computation (an `Effect` started outside any window) that becomes dirty while no page is open
+  runs only when a page next paints: the core flushes such work in a window's frame, and with no page there is none.
+- `App.Run` on this platform fails: it opens the main window on the application's own platform, which has no screen.
+
+### What the server's platform is
+
+The application runs on a platform of the package's own (no `Fuju.Testing`): a UI thread whose loop sleeps until
+something is posted to it (a page's message, a continuation, a signal) and paints nothing itself, since each page's
+window is paced by its page's animation frames. With no page and with an idle page open it takes no measurable
+processor time (below).
+
+- **Windows.** None opens on it; each page's window is on the page's own platform, as with a desktop application, and
+  a secondary window opens in the page that asked for it.
+- **Clipboard, files, links, notifications.** A page's window has its browser's, as the section on desktop
+  applications says. Code outside every window (in `Started`, in application-level work) has none: there is no
+  clipboard of the server's own (`Clipboard` is null), `FilePicker` and `UriLauncher` refuse, and
+  `SystemNotification.IsSupported` is `false`.
+- **Settings** (`AppSettings`) are kept in a JSON file, written whole through a temporary file each time one changes:
+  `RemoteBrowserOptions.SettingsPath` names the file or a directory; by default `<application data>/<id>/settings.json`
+  (`$XDG_CONFIG_HOME` or `~/.config` on Linux), the id being `FujuApplicationId`, else `FujuBundleIdentifier`, else the
+  program's name. `""` keeps them for the run, as does a process with no home directory. In a container, point it at a
+  volume.
+- **Text.** The pages' text is laid out with HarfRust in the fonts the page has (`default.ttf` and the `FujuWebFont`
+  items), as always. Text those fonts lack (Chinese, Japanese, Korean, emoji, other scripts) is drawn by the browser in
+  its own fonts at a width the server gives it; the server measures it with HarfRust in the font files of
+  `RemoteBrowserOptions.FontDirectories` (the system's font directories by default: `/usr/share/fonts` and the user's on
+  Linux), trying Noto Sans CJK, Hiragino, PingFang, Yu Gothic, Microsoft YaHei and a few others first, and estimates
+  what none of them covers by script: an em for an ideograph, a kana or a Hangul syllable, 1.2 em for an emoji (emoji
+  are always estimated: each system draws its emoji at a size of its own), half an em for a letter. A server without
+  font files (a minimal container) estimates everything.
+- **Images** are decoded with Fuju's own decoders: PNG everywhere, and JPEG, WebP and GIF on Linux, whose native
+  library carries their decoders (the macOS and Windows builds of `Fuju.Native` do not, so a server on those systems
+  reads PNG only). BMP, TIFF, HEIC and the other formats only a system decoder reads are not decoded.
+
+What a page shows differently from one a desktop application serves: text the page's fonts lack is placed at the
+server's measurement or estimate instead of the desktop text system's (Core Text, DirectWrite), so its glyphs sit
+differently inside the width the layout gave them (the layout itself is the server's either way); and images in a
+format the server cannot decode do not show. Everything else (the page's own fonts, vector graphics, text fields,
+popups, accessibility, the browser's clipboard, pickers and links) is the same. Measured in the Showcase's Typography
+tab on macOS, the widest gap between the width the browser gives such a span by itself and the width the server gave
+it is 3.5 px in Chromium and WebKit and 7.4 px in Firefox with the system's fonts, and 6.1 px in Chromium with no font
+(estimates); Hebrew by estimate is 20% wider than Firefox draws it, and the span is narrowed to fit.
+
+### Who may connect
+
+Every request must carry the server's token (`?t=` in `server.Url`), and the page's WebSocket must come from the page's
+own origin. There is no other authentication: **whoever has the address has the application**, as every one of its
+users. Treat the address as a password, serve it over TLS (below), and put any login in front of it, in the proxy.
+
+- `Address` and `Port`: where it listens. The loopback address (the default) serves this computer, including a proxy on
+  it; `IPAddress.Any` serves the network, over plain HTTP, where a page is not a secure context (see the table above:
+  no clipboard reads at other times, no File System Access pickers).
+- `Token`: a fixed token (at least 16 characters of letters, digits, `-` and `_`, kept secret) instead of a new random
+  one each start, so that the address stays the same across restarts and deployments. The random token is 18 bytes
+  from the kernel's generator.
+- `PublicOrigin`: the address browsers open when it is not the server's own, a reverse proxy's that takes TLS, such as
+  `https://apps.example.com/showcase/`. `Url` is then this address with the token; the page's WebSocket must come from
+  this origin, and the `Host` header is not checked (a proxy forwards its own name or the server's). Without it, the
+  WebSocket's origin must be `http://` and the request's `Host`, and on the loopback address only `127.0.0.1`, `[::1]`
+  and `localhost` are served, against DNS rebinding: a TLS proxy fails the first check and one that forwards the public
+  name the second, so a proxy needs `PublicOrigin`.
+- The proxy must forward WebSocket upgrades on the path `socket` under the application's path, and map that path to
+  the server's root (the page's addresses are relative to it). With Caddy:
+  `handle_path /showcase/* { reverse_proxy 127.0.0.1:8080 }`; with nginx: `location /showcase/ { proxy_pass
+  http://127.0.0.1:8080/; proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection
+  "upgrade"; proxy_read_timeout 1h; }`.
+
+### Limits
+
+| | |
+|---|---|
+| Pages connected at once | `MaxConnections`, 100 by default; a page past it is told "The application serves as many pages as it can: try again later." |
+| A request's head | 16 KB, within 10 seconds of connecting |
+| A page's message | 64 KB |
+| What a page sent and the UI thread has not yet taken | 16 MB, then that page's connection ends |
+| What the application queued for a page and the page has not taken | 64 MB, then that page's connection ends |
+| A page that answers no ping | 20 seconds, then its window closes |
+| Clipboard text from a page | 8 M characters; other answers 4 M |
+| Listen backlog | 64 connections |
+
+### On Linux
+
+The `linux-x64` and `linux-arm64` executables need only the C library: `ldd` lists `libc.so.6`, `libm.so.6` and
+`libgcc_s.so.1`, and a running server with pages connected maps nothing else (no OpenSSL, ICU, fontconfig, FreeType,
+X11 or Wayland). They need a glibc at least as new as the one they were built against, so build on (or in a container
+of) the oldest system you deploy to. Fuju's `linux-x64` native library is built for x86-64-v3 (AVX2: Intel Haswell,
+AMD Excavator and later). A container needs nothing but a base image with glibc:
+
+```dockerfile
+FROM ubuntu:26.04
+COPY publish/ /app/
+ENV SHOWCASE_ADDRESS=0.0.0.0 SHOWCASE_PORT=8080 SHOWCASE_SETTINGS=/data/
+VOLUME /data
+EXPOSE 8080
+ENTRYPOINT ["/app/ShowcaseServer"]
+```
+
+Measured with `samples/ShowcaseServer` published with Native AOT:
+
+| | `linux-arm64` | `linux-x64` | `osx-arm64` |
+|---|---|---|---|
+| Executable | 9.05 MiB (9,486,784 bytes) | LINUX_X64_SIZE | 8.06 MiB (8,446,288 bytes); the desktop sample with the server is 8.83 MiB |
+| `fuju-web/` | 568 KB | 568 KB | 568 KB |
+| Memory, idle with no page / two pages | 29 MB / 29 MB resident | LINUX_X64_RSS | |
+| Processor time in 60 s, no page / an idle page | 0.00 s / 0.00 s | LINUX_X64_CPU | 0.00 s / 0.01 s |
+
+(`linux-arm64` and `linux-x64` in `ubuntu:26.04` containers with no fonts and no libssl, `linux-x64` emulated on an
+arm64 Mac; the browsers on the host.)
 
 ## How it draws
 

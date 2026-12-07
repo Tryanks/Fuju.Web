@@ -56,19 +56,22 @@ not serve; the files themselves are the same. Each script runs in any of `chromi
 each in all three. `tools/verify/README.md` describes what each one checks.
 
 The same scripts check the Showcase served by an application, each against an application started afresh by
-`served.py`; CI serves it from `tools/ShowcaseHeadless`, which runs on `Fuju.Testing`'s `TestPlatform` and needs no
-desktop session (`--bare-server`: the server uses the application's platform's text system and decoder, which there
-are the test platform's, a text system without fonts and no decoder), and `samples/ShowcaseDesktop` is the same with a
-desktop window, whose system's text system and decoder the checks then also cover (`tools/verify/README.md`):
+`served.py`. CI serves it from `samples/ShowcaseServer`, the application served with no desktop
+(`RemoteBrowserServer.Run`) that users copy: `--server` says the page's images are decoded by Fuju's own decoders, so
+the BMP sample is not checked, and `--estimated-text` (on a machine without the fonts the text the page's fonts lack is
+measured in) that its natural width is not compared. `samples/ShowcaseDesktop` is the same with a desktop window, whose
+system's text system and decoder the checks then also cover (`tools/verify/README.md`):
 
 ```sh
-dotnet build tools/ShowcaseHeadless
-python3 tools/verify/served.py artifacts/bin/ShowcaseHeadless/debug/ShowcaseHeadless tools/verify/verify_all.py --browser chromium --bare-server
-python3 tools/verify/served.py artifacts/bin/ShowcaseHeadless/debug/ShowcaseHeadless tools/verify/verify_two_pages.py --browser chromium
-python3 tools/verify/verify_served.py artifacts/bin/ShowcaseHeadless/debug/ShowcaseHeadless --browser chromium
+dotnet build samples/ShowcaseServer
+python3 tools/verify/served.py artifacts/bin/ShowcaseServer/debug/ShowcaseServer tools/verify/verify_all.py --browser chromium --server
+python3 tools/verify/served.py artifacts/bin/ShowcaseServer/debug/ShowcaseServer tools/verify/verify_text.py --browser chromium
+python3 tools/verify/served.py artifacts/bin/ShowcaseServer/debug/ShowcaseServer tools/verify/verify_two_pages.py --browser chromium
+python3 tools/verify/verify_served.py artifacts/bin/ShowcaseServer/debug/ShowcaseServer --browser chromium
 ```
 
-`verify_served.py` starts the application itself, quits it, kills it and starts it again.
+`verify_served.py` starts the application itself, quits it (SIGTERM; `--quit stdin` for `samples/ShowcaseDesktop`),
+kills it and starts it again.
 
 ## The package as an application consumes it
 
@@ -79,7 +82,8 @@ python3 tools/verify/check_package.py --browser chromium
 packs the package into a temporary feed and publishes an application outside the repository that selects it as the
 README says, then checks that the site trims Fuju's scene rendering away, carries no WebGPU code, and starts. `--source`
 adds a feed for the Fuju packages. `--desktop` also builds a desktop application that references the package plainly and serves its
-interface to browsers, and opens its page (it shows a window while it runs).
+interface to browsers, and opens its page (it shows a window while it runs). `--server` also builds an application
+that serves browsers with no desktop as the README's project file has it, opens its page and ends it with SIGTERM.
 
 ## Releasing
 

@@ -12,13 +12,13 @@ uv run --with playwright python3 tools/verify/verify_all.py artifacts/publish/Sh
 A page an application serves (see the README) is checked by passing its address, token included, instead of a
 `wwwroot`; each script expects the application's first state, so `served.py` starts the application afresh for one
 script, passes the address it prints (`SHOWCASE_URL <url>`) and stops it afterwards. Two applications serve the
-Showcase: `tools/ShowcaseHeadless`, which runs on `Fuju.Testing`'s `TestPlatform` and needs no desktop session (what CI
-runs), and `samples/ShowcaseDesktop`, a desktop application with its own window:
+Showcase: `samples/ShowcaseServer`, the application served with no desktop (`RemoteBrowserServer.Run`), which needs no
+display (what CI runs, and what users copy), and `samples/ShowcaseDesktop`, a desktop application with its own window:
 
 ```sh
-dotnet build tools/ShowcaseHeadless
-uv run --with playwright python3 tools/verify/served.py artifacts/bin/ShowcaseHeadless/debug/ShowcaseHeadless \
-    tools/verify/verify_all.py --browser firefox --bare-server
+dotnet build samples/ShowcaseServer
+uv run --with playwright python3 tools/verify/served.py artifacts/bin/ShowcaseServer/debug/ShowcaseServer \
+    tools/verify/verify_all.py --browser firefox --server
 dotnet build samples/ShowcaseDesktop
 uv run --with playwright python3 tools/verify/served.py artifacts/bin/ShowcaseDesktop/debug/ShowcaseDesktop \
     tools/verify/verify_textfields.py --browser webkit
@@ -26,24 +26,28 @@ uv run --with playwright python3 tools/verify/served.py artifacts/bin/ShowcaseDe
 
 `verify_all.py`, `verify_text.py`, `verify_frames.py`, `verify_textfields.py` and `verify_accessibility.py` apply;
 `verify_two_pages.py` and `verify_served.py` apply only there. `verify_served.py <executable>` starts the application
-itself (`tools/ShowcaseHeadless`'s, as CI does, or `samples/ShowcaseDesktop`'s) and checks what the page asks of its
+itself (`samples/ShowcaseServer`'s, as CI does, or `samples/ShowcaseDesktop`'s with `--quit stdin`) and checks what the page asks of its
 browser and the application's lifetime: a copy and a cut in one native field and a paste in another through the
 browser's clipboard (each inserted once), a file picked in the browser and read by the application, a file the
 application saves offered as the browser's download and read back, a link opened in a new tab without an opener and
 one the popup blocker refuses reported refused, the same picker, download and link from a menu's items, a note saved
 from the page read back by the application after it starts again, quitting with two pages open (both say the
-application ended, the process exits with 0), and a page whose application was killed trying the address until the
+application ended, the process exits with 0; the server is quit with SIGTERM, the desktop sample with `quit` on its
+standard input), and a page whose application was killed trying the address until the
 application runs again. It uses the `<input>` and download in every browser (`FujuDomWebDebug.filePickers =
 'input'`): a test cannot answer Chromium's File System Access pickers. On such a page `check_text_spans` reports
 instead of failing a span in the browser's fonts whose natural width differs by up to 15% from the desktop text
 system's (the span is drawn at the latter), and the text field checks find each field by its painted node's test id
 and check that a saved setting is the application's (the page stores none, and the application reads it back after a
 reload). The server measures the text the bundled fonts lack and decodes images with the application's platform's own
-text system and decoder. `--bare-server` says that platform is `Fuju.Testing`'s `TestPlatform`
-(`tools/ShowcaseHeadless`): its text system is a test double that gives every glyph half an em, which a span's natural
-width is not compared with (the span is still drawn at it), and it has no decoder, so the Graphics tab's BMP image,
-which only a system decoder reads, is not checked. Served by `samples/ShowcaseDesktop`, without `--bare-server`, both
-are checked: the widths against the system's text system (Core Text on macOS) and the BMP decoded by its decoder.
+text system and decoder. Served by `samples/ShowcaseServer`, that is the package's server platform: HarfRust over the
+system's font files, estimating by script what none covers, and Fuju's own decoders (PNG; JPEG, WebP and GIF on
+Linux). `--server` says so: the Graphics tab's BMP image, which only a system decoder reads, is not checked.
+`--estimated-text` says the server has no font files to measure with (a machine or container without the fonts for
+Chinese, Japanese and Hebrew): a span's natural width is then not compared (the span is still drawn at the server's
+width); estimates are within 15% of what Chromium and WebKit draw on macOS, but Hebrew is 20% wider than Firefox draws
+it. Served by `samples/ShowcaseDesktop`, both are checked: the widths against the system's text system (Core Text on
+macOS) and the BMP decoded by its decoder.
 
 - `verify_all.py <wwwroot> [--screenshots-dir <dir>] [--content-hint verify]`: every Showcase tab: start-up without
   presentation canvases, DOM text width and baseline, hover changing elements in place, buttons and toggles, native
