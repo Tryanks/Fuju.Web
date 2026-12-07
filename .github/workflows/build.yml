@@ -90,6 +90,9 @@ jobs:
             echo "::group::verify_all on a served page in $browser, the sinks verifying what they keep"
             python tools/verify/served.py "$host" tools/verify/verify_all.py --browser "$browser" --bare-server --content-hint verify
             echo "::endgroup::"
+            echo "::group::verify_served in $browser: the browser's clipboard, files and links, settings, quitting and reconnecting"
+            python tools/verify/verify_served.py "$host" --browser "$browser"
+            echo "::endgroup::"
           done
 
       - name: The package as an application consumes it
