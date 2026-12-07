@@ -73,9 +73,20 @@ internal sealed class RemoteHost
         return platform;
     }
 
-    internal void OnOpened(RemotePlatform platform) => _connections.Add(platform);
+    /// <summary>How many pages are connected; tracked, so a binding that reads it follows it.</summary>
+    public Signal<int> ConnectionCount { get; } = new(0);
 
-    internal void OnEnded(RemotePlatform platform) => _connections.Remove(platform);
+    internal void OnOpened(RemotePlatform platform)
+    {
+        _connections.Add(platform);
+        ConnectionCount.Value = _connections.Count;
+    }
+
+    internal void OnEnded(RemotePlatform platform)
+    {
+        if (_connections.Remove(platform))
+            ConnectionCount.Value = _connections.Count;
+    }
 
     // A face added while pages are open (by the application, at any time) reaches each of them, and their windows are
     // painted again from nothing, as in WebAssembly: text laid out before the face arrived was in another font.

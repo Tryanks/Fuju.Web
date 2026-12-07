@@ -12,7 +12,7 @@ namespace Tryanks.Fuju.Web.Tests.Remote;
 [TestClass]
 public sealed class RemoteBrowserServerTests
 {
-    private static string Assets()
+    internal static string Assets()
     {
         string root = Build.RepositoryPaths.FindRepoRoot();
         string directory = Path.Combine(Path.GetTempPath(), "fuju-web-remote-tests-" + Environment.ProcessId);
@@ -34,7 +34,7 @@ public sealed class RemoteBrowserServerTests
         return (fixture, server!);
     }
 
-    private static async Task<(string Head, NetworkStream Stream)> RequestAsync(int port, string target, string host, params string[] headers)
+    internal static async Task<(string Head, NetworkStream Stream)> RequestAsync(int port, string target, string host, params string[] headers)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var client = new TcpClient();
@@ -68,7 +68,7 @@ public sealed class RemoteBrowserServerTests
 
     private static void Wait(Func<Task> work) => Task.Run(work).GetAwaiter().GetResult();
 
-    private static string[] Upgrade(string origin) =>
+    internal static string[] Upgrade(string origin) =>
         ["Upgrade: websocket", "Connection: Upgrade", "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==", "Origin: " + origin];
 
     [TestMethod]
@@ -133,7 +133,7 @@ public sealed class RemoteBrowserServerTests
     }
 
     // Runs what the server's threads post to the UI thread until the condition holds.
-    private static void Pump(RemoteFixture fixture, Func<bool> condition)
+    internal static void Pump(RemoteFixture fixture, Func<bool> condition)
     {
         DateTime end = DateTime.UtcNow.AddSeconds(10);
         while (!condition())
@@ -145,7 +145,7 @@ public sealed class RemoteBrowserServerTests
     }
 
     // A client's binary frame, masked as RFC 6455 requires of a client.
-    private static byte[] ClientFrame(byte[] payload)
+    internal static byte[] ClientFrame(byte[] payload)
     {
         var frame = new List<byte> { 0x82 };
         if (payload.Length < 126)

@@ -24,8 +24,16 @@ uv run --with playwright python3 tools/verify/served.py artifacts/bin/ShowcaseDe
     tools/verify/verify_textfields.py --browser webkit
 ```
 
-`verify_all.py`, `verify_text.py`, `verify_frames.py`, `verify_textfields.py` and `verify_accessibility.py` apply, and
-`verify_two_pages.py` applies only there. On such a page `check_text_spans` reports instead of failing a span in the
+`verify_all.py`, `verify_text.py`, `verify_frames.py`, `verify_textfields.py` and `verify_accessibility.py` apply;
+`verify_two_pages.py` and `verify_served.py` apply only there. `verify_served.py <executable>` starts the application
+itself and checks what the page asks of its browser and the application's lifetime: a copy and a paste in two drawn fields
+through the browser's clipboard (inserted once), a file picked in the browser and read by the application, a file the
+application saves offered as the browser's download and read back, a link opened in a new tab without an opener and one
+the popup blocker refuses reported refused, a note saved from the page read back by the application after it starts
+again, quitting with two pages open (both say the application ended, the process exits with 0), and a page whose
+application was killed trying the address until the application runs again. It uses the `<input>` and download in
+every browser (`FujuDomWebDebug.filePickers = 'input'`): a test cannot answer Chromium's File System Access pickers. On
+such a page `check_text_spans` reports instead of failing a span in the
 browser's fonts whose natural width differs by up to 15% from the desktop text system's (the span is drawn at the
 latter), and the text field checks find each field by its painted node's test id and skip the setting, which such a
 page does not store yet. `--bare-server` says the application was given no `FallbackTextSystem` or `ImageDecoder`

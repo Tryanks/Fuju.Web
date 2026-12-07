@@ -6,7 +6,9 @@ namespace Showcase;
 
 public sealed partial class TextFieldsPage : Component
 {
-    // Kept in the page's storage under the application's id; the browser checks read it back after a reload.
+    // The application's setting: in WebAssembly kept in the page's storage under the application's id, read back after a
+    // reload; in the desktop application kept where the system keeps its settings, for its own window and every page it
+    // serves alike, read back after it starts again.
     private static readonly Setting<string> SavedNote = AppSettings.String("note", "");
 
     private TextEditorNode? _primary;

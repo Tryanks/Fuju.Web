@@ -22,6 +22,7 @@ public sealed partial class ControlsPage : Component
     public int RadioIndex { get => s_radioIndex.Value; set => s_radioIndex.Value = value; }
     public double Level { get => s_level.Value; set => s_level.Value = value; }
     [State] public partial int InnerTab { get; set; }
+    [State] public partial string FilesState { get; set; } = "Open=none; Save=none; Link=none";
 
     protected override Node Build() =>
         Row(
@@ -93,7 +94,59 @@ public sealed partial class ControlsPage : Component
                             Text(() => $"Level: {Level:0}%").TextStyle(FluentTextStyles.BodyStrong).TestId("slider-status")
                         ).Gap(10).AlignItems(Align.Center)
                     ).Gap(10),
-                    "controls-range-card")
+                    "controls-range-card"),
+                ShowcaseShell.Card(
+                    "Files & Links",
+                    Column(
+                        Row(
+                            Button("Open File", () => _ = OpenFile()).TestId("files-open"),
+                            Button("Save File", () => _ = SaveFile()).TestId("files-save"),
+                            Button("Open Link", () => _ = OpenLink()).TestId("link-open")
+                        ).Gap(8).AlignItems(Align.Center),
+                        Text(() => FilesState)
+                            .TextStyle(FluentTextStyles.Caption)
+                            .Color(FluentColors.TextFillColorSecondary)
+                            .TestId("files-state")
+                    ).Gap(10),
+                    "controls-files-card")
             ).Gap(14).Grow().AlignItems(Align.Stretch)
         ).Gap(16).AlignItems(Align.Start);
+
+    // The browser checks pick a file, save one and open a link; each reports here what the application got.
+    private async Task OpenFile()
+    {
+        try
+        {
+            FileItem? file = await FilePicker.PickFile();
+            string text = file is null ? "" : await file.ReadAllTextAsync();
+            Report(0, file is null ? "Open=cancelled" : $"Open={file.Name}:{text.Length}:{text.Split('\n')[0]}");
+        }
+        catch (Exception e)
+        {
+            Report(0, "Open=" + e.GetType().Name);
+        }
+    }
+
+    private async Task SaveFile()
+    {
+        try
+        {
+            FileItem? file = await FilePicker.Save(new SaveFileOptions { SuggestedName = "showcase.txt" }, "Saved by the Showcase\n");
+            string back = file is null ? "" : await file.ReadAllTextAsync();
+            Report(1, file is null ? "Save=cancelled" : $"Save={file.Name}:{back.Length}");
+        }
+        catch (Exception e)
+        {
+            Report(1, "Save=" + e.GetType().Name);
+        }
+    }
+
+    private async Task OpenLink() => Report(2, "Link=" + (await UriLauncher.Open("https://example.com/fuju-showcase") ? "opened" : "refused"));
+
+    private void Report(int part, string value)
+    {
+        string[] parts = FilesState.Split("; ");
+        parts[part] = value;
+        FilesState = string.Join("; ", parts);
+    }
 }

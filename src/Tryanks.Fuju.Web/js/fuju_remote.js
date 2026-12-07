@@ -403,6 +403,7 @@
     const dv = new DataView(buffer);
     const kind = dv.getUint8(0);
     if (kind >= FIELD_CREATE && kind <= 29) return readField(dv, buffer, kind);
+    if (kind >= 40 && kind <= 59) return services(buffer, kind);
     switch (kind) {
     case WELCOME: {
       const count = dv.getUint16(3, true);
@@ -561,6 +562,424 @@
     return null;
   }
 
+  // ==== The page's services: clipboard, files, links (RemoteServices.cs; message kinds 40 to 59) ====
+  // What a person at this browser asks the application for happens here, in this browser: its clipboard, its file
+  // pickers and the files they give, and its tabs. The application asks with a request number; each request is answered
+  // once, a long answer in parts that stay within the 64 KB the application takes from a page.
+
+  const CLIPBOARD_WRITE = 40, CLIPBOARD_READ = 41, OPEN_URI = 42, FILE_PICK = 43, FILE_CANCEL = 44, FILE_OPEN_READ = 45,
+    FILE_READ = 46, FILE_RELEASE = 47, FILE_OPEN_WRITE = 48, FILE_WRITE = 49, FILE_CLOSE = 50, FOLDER_LIST = 51,
+    FOLDER_CREATE_FILE = 52, DOWNLOAD_OPEN = 53;
+  const CLIPBOARD_ANSWER = 40, FILE_ANSWER = 41, FILE_DATA = 42, URI_ANSWER = 43, PAGE_FEATURES = 44;
+  // UTF-16 units per part of a long answer (RemoteProtocol.MaxPageMessage less the header).
+  const PART_UNITS = 30000;
+
+  function readLong(buffer, at) {
+    const length = new DataView(buffer).getUint32(at, true);
+    return [utf16.decode(new Uint8Array(buffer, at + 4, length * 2)), at + 4 + length * 2];
+  }
+
+  // A long text in parts: each message is the header (written by head) and up to PART_UNITS units of the text.
+  function sendParts(headerSize, text, head) {
+    let at = 0;
+    do {
+      const count = Math.min(PART_UNITS, text.length - at);
+      const buffer = new ArrayBuffer(headerSize + count * 2);
+      head(new DataView(buffer), at + count >= text.length);
+      const units = new Uint16Array(buffer, headerSize, count);
+      for (let i = 0; i < count; i++) units[i] = text.charCodeAt(at + i);
+      send(buffer);
+      at += count;
+    } while (at < text.length);
+  }
+
+  // The longest answers the application takes (RemoteServices.MaxClipboardChars, MaxAnswerChars); a longer one is refused
+  // here rather than ending the connection there.
+  const MAX_CLIPBOARD = 8 * 1024 * 1024, MAX_ANSWER = 4 * 1024 * 1024;
+
+  function clipboardAnswer(request, status, text) {
+    if (text && text.length > MAX_CLIPBOARD) {
+      console.warn('The clipboard holds more text than the application takes; the paste is refused.');
+      status = 0;
+      text = '';
+    }
+    sendParts(8, text || '', (dv, last) => {
+      dv.setUint8(0, CLIPBOARD_ANSWER);
+      dv.setUint8(1, status);
+      dv.setUint8(2, last ? 1 : 0);
+      dv.setUint32(4, request, true);
+    });
+  }
+
+  function fileAnswer(request, status, handle, number, text) {
+    if (text && text.length > MAX_ANSWER) {
+      status = -1;
+      text = 'More entries than the application takes at once.';
+    }
+    sendParts(24, text || '', (dv, last) => {
+      dv.setUint8(0, FILE_ANSWER);
+      dv.setUint8(1, last ? 1 : 0);
+      dv.setUint32(4, request, true);
+      dv.setInt32(8, status, true);
+      dv.setInt32(12, handle, true);
+      dv.setFloat64(16, number, true);
+    });
+  }
+
+  function uriAnswer(request, opened) {
+    const dv = new DataView(new ArrayBuffer(8));
+    dv.setUint8(0, URI_ANSWER);
+    dv.setUint8(1, opened ? 1 : 0);
+    dv.setUint32(4, request, true);
+    send(dv.buffer);
+  }
+
+  // The page's file pickers; a page under test can ask for the <input> and the download (FujuDomWebDebug.filePickers =
+  // 'input'), which a browser driven by a test can answer where the File System Access API's pickers cannot.
+  function pickerFeatures() {
+    const debug = globalThis.FujuDomWebDebug;
+    if (debug && debug.filePickers === 'input') return 0;
+    return (typeof globalThis.showOpenFilePicker === 'function' ? 1 : 0) |
+      (typeof globalThis.showSaveFilePicker === 'function' ? 2 : 0) |
+      (typeof globalThis.showDirectoryPicker === 'function' ? 4 : 0);
+  }
+
+  function sendFeatures() {
+    const dv = new DataView(new ArrayBuffer(8));
+    dv.setUint8(0, PAGE_FEATURES);
+    dv.setUint32(4, pickerFeatures(), true);
+    send(dv.buffer);
+  }
+
+  // The core reports a file request's end through its file callback; here that becomes a FILE_ANSWER, its text whole.
+  let serviceStrings = null;
+  const portCall = core.port.call, portWriteStrings = core.port.writeStrings;
+  core.port.writeStrings = (strings) => {
+    serviceStrings = strings.slice();
+    return true;
+  };
+  core.port.call = (slot, ...args) => {
+    const strings = serviceStrings;
+    serviceStrings = null;
+    if (slot === core.FILE) {
+      fileAnswer(args[0], args[1], args[2], args[3], strings && args[4] > 0 ? strings[0] : '');
+      return 0;
+    }
+    if (strings) portWriteStrings(strings);
+    return portCall(slot, ...args);
+  };
+
+  // Clipboard. A paste the user starts with the key (Ctrl+V, Command+V, Shift+Insert) answers the read the application
+  // makes for it: the key goes to the application, and the browser's paste event, which follows the key at once, carries
+  // the clipboard's text, without a prompt and over plain HTTP as well. A paste from the browser's menu reaches the
+  // application as typed text (the core's), and a native field pastes as the browser does.
+  let pasted = null, pasteKey = false;
+  document.addEventListener('keydown', (e) => {
+    pasted = null;
+    const key = (e.key || '').toLowerCase();
+    pasteKey = ((e.ctrlKey || e.metaKey) && (e.code === 'KeyV' || key === 'v')) || (e.shiftKey && key === 'insert');
+  }, true);
+  document.addEventListener('pointerdown', () => {
+    pasted = null;
+    pasteKey = false;
+  }, true);
+  document.addEventListener('paste', (e) => {
+    if (!pasteKey || core.isNativeFieldTarget(e.target)) return;
+    pasteKey = false;
+    pasted = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
+
+  function clipboardRead(request) {
+    if (pasted !== null) {
+      const text = pasted;
+      pasted = null;
+      clipboardAnswer(request, 1, text);
+      return;
+    }
+    const clipboard = navigator.clipboard;
+    if (clipboard && clipboard.readText) {
+      clipboard.readText().then((text) => clipboardAnswer(request, 1, text), () => clipboardAnswer(request, 0, ''));
+      return;
+    }
+    clipboardAnswer(request, 0, '');
+  }
+
+  // A write arrives a round trip after the user's key or click, within the time the browser allows a write after it.
+  function clipboardWrite(request, text, html) {
+    const done = (ok) => clipboardAnswer(request, ok ? 2 : 0, '');
+    const command = () => done(core.copyCommand(text, html) > 0);
+    const clipboard = navigator.clipboard;
+    if (clipboard && html !== null && clipboard.write && globalThis.ClipboardItem) {
+      const item = new ClipboardItem({
+        'text/plain': new Blob([text], { type: 'text/plain' }),
+        'text/html': new Blob([html], { type: 'text/html' }),
+      });
+      clipboard.write([item]).then(() => done(true), command);
+    } else if (clipboard && clipboard.writeText) {
+      clipboard.writeText(text).then(() => done(true), command);
+    } else {
+      command();
+    }
+  }
+
+  // Links: a web address in a new tab, without an opener or a referrer; the browser opens one only while the user's
+  // gesture is recent, and the application learns when it did not. Another scheme goes to the browser's handler.
+  function openUri(url) {
+    const scheme = url.slice(0, url.indexOf(':') + 1).toLowerCase();
+    if (scheme === 'javascript:' || (navigator.userActivation && !navigator.userActivation.isActive)) return false;
+    if (scheme === 'http:' || scheme === 'https:') {
+      const opened = window.open('', '_blank');
+      if (!opened) return false;
+      try {
+        opened.opener = null;
+        opened.location.href = url;
+      } catch (_) {
+        try { opened.close(); } catch (__) { /* gone */ }
+        return false;
+      }
+      return true;
+    }
+    let frame = core.uriFrame;
+    if (!frame || !frame.isConnected) {
+      frame = core.uriFrame = document.createElement('iframe');
+      frame.setAttribute('aria-hidden', 'true');
+      frame.tabIndex = -1;
+      frame.style.cssText = 'position:absolute;width:0;height:0;border:0;visibility:hidden;';
+      document.body.appendChild(frame);
+    }
+    frame.src = url;
+    return true;
+  }
+
+  // Files: as the WebAssembly build's imports (fuju_domweb.lib.js), over the core's handles and answers.
+  function filePick(request, kind, multiple, startIn, options, accept) {
+    core.fileRequests.add(request);
+    const refused = () => {
+      console.warn('A file picker opens only while the page handles a click or a key press; this one was asked for at another time.');
+      core.fileResult(request, 1);
+    };
+    if (navigator.userActivation && !navigator.userActivation.isActive) {
+      refused();
+      return;
+    }
+    const features = pickerFeatures();
+    const picker = kind === 0 ? (features & 1) && globalThis.showOpenFilePicker
+      : kind === 1 ? (features & 2) && globalThis.showSaveFilePicker : (features & 4) && globalThis.showDirectoryPicker;
+    if (typeof picker === 'function') {
+      let shown;
+      try {
+        const o = JSON.parse(options);
+        const start = startIn ? core.files.get(startIn) : null;
+        if (start && start.kind) o.startIn = start;
+        shown = picker.call(globalThis, o);
+      } catch (e) {
+        shown = Promise.reject(e);
+      }
+      shown.then(
+        (chosen) => core.fileItems(request, Array.isArray(chosen) ? chosen : [chosen]),
+        (e) => {
+          if (e && e.name === 'AbortError') core.fileResult(request, 1);
+          else if (e && e.name === 'SecurityError') refused();
+          else core.fileError(request, e);
+        });
+      return;
+    }
+    if (kind !== 0) {
+      core.fileResult(request, 1);
+      return;
+    }
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.multiple = multiple !== 0;
+    if (accept) input.accept = accept;
+    input.tabIndex = -1;
+    input.setAttribute('aria-hidden', 'true');
+    input.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none;';
+    let answered = false;
+    const answer = (files) => {
+      if (answered) return;
+      answered = true;
+      input.remove();
+      if (files && files.length > 0) core.fileItems(request, Array.from(files));
+      else core.fileResult(request, 1);
+    };
+    input.addEventListener('change', () => answer(input.files));
+    // Firefox driven by Playwright reports a cancel before the change that brings the files; a cancel the user makes is
+    // never followed by one, and waits this long (ours) for nothing.
+    input.addEventListener('cancel', () => setTimeout(() => answer(null), 500));
+    document.body.appendChild(input);
+    input.click();
+  }
+
+  // A chunk the application asked for, straight from the file: the page reads no more than that.
+  function fileRead(request, id, offset, count) {
+    const file = core.files.get(id);
+    const fail = (e) => core.fileError(request, e);
+    if (!(file instanceof Blob)) {
+      core.fileRequests.add(request);
+      fail(new DOMException('The file is no longer available.', 'NotFoundError'));
+      return;
+    }
+    file.slice(offset, offset + count).arrayBuffer().then((bytes) => {
+      const message = new Uint8Array(8 + bytes.byteLength);
+      message[0] = FILE_DATA;
+      new DataView(message.buffer).setUint32(4, request, true);
+      message.set(new Uint8Array(bytes), 8);
+      send(message.buffer);
+    }, (e) => {
+      core.fileRequests.add(request);
+      fail(e);
+    });
+  }
+
+  function fileWrite(request, id, bytes) {
+    const w = core.files.get(id);
+    if (!w || !(w.stream || w.parts)) {
+      core.fileSettle(request, Promise.reject(new DOMException('The file is closed.', 'InvalidStateError')));
+      return;
+    }
+    if (w.parts) {
+      w.parts.push(bytes);
+      core.fileSettle(request, Promise.resolve());
+      return;
+    }
+    w.chain = w.chain.then(() => w.stream.write(bytes));
+    core.fileSettle(request, w.chain);
+  }
+
+  function fileClose(request, id, abort) {
+    const w = core.files.get(id);
+    core.files.delete(id);
+    if (w && w.parts) {
+      if (abort) return;
+      // A download: offered under its name, and kept so that the application can read back what it saved.
+      const blob = new Blob(w.parts, { type: 'application/octet-stream' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = w.name;
+      link.style.display = 'none';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      if (request) {
+        core.fileRequests.add(request);
+        core.fileResult(request, 0, () => ({ handle: core.keepFile(blob), number: blob.size }));
+      }
+      return;
+    }
+    if (!w || !w.stream) {
+      core.fileSettle(request, Promise.resolve());
+      return;
+    }
+    if (abort) {
+      w.chain.then(() => w.stream.abort()).catch(() => {});
+      core.fileSettle(request, Promise.resolve());
+      return;
+    }
+    core.fileSettle(request, w.chain.then(() => w.stream.close(), (e) => {
+      w.stream.abort().catch(() => {});
+      throw e;
+    }));
+  }
+
+  function services(buffer, kind) {
+    const dv = new DataView(buffer);
+    const request = dv.getUint32(1, true);
+    switch (kind) {
+    case CLIPBOARD_WRITE: {
+      let text, html = null, at = 6;
+      [text, at] = readLong(buffer, at);
+      if (dv.getUint8(5)) [html] = readLong(buffer, at);
+      clipboardWrite(request, text, html);
+      return null;
+    }
+    case CLIPBOARD_READ:
+      clipboardRead(request);
+      return null;
+    case OPEN_URI:
+      uriAnswer(request, core.guard(() => openUri(readLong(buffer, 5)[0])) === true);
+      return null;
+    case FILE_PICK: {
+      const pickKind = dv.getUint8(5), multiple = dv.getUint8(6), startIn = dv.getInt32(7, true);
+      const [options, at] = readLong(buffer, 11);
+      core.guard(() => filePick(request, pickKind, multiple, startIn, options, readLong(buffer, at)[0]));
+      return null;
+    }
+    case FILE_CANCEL:
+      core.fileRequests.delete(request);
+      return null;
+    case FILE_OPEN_READ: {
+      const id = dv.getInt32(5, true);
+      core.fileTask(request, async () => {
+        let file = core.files.get(id);
+        if (file && file.kind === 'file') {
+          await core.permit(file, 'read');
+          file = await file.getFile();
+        }
+        if (!(file instanceof Blob)) throw new DOMException('The file is no longer available.', 'NotFoundError');
+        core.fileResult(request, 0, () => ({ handle: core.keepFile(file), number: file.size }));
+      });
+      return null;
+    }
+    case FILE_READ:
+      fileRead(request, dv.getInt32(5, true), dv.getFloat64(9, true), dv.getInt32(17, true));
+      return null;
+    case FILE_RELEASE:
+      core.files.delete(dv.getInt32(1, true));
+      return null;
+    case FILE_OPEN_WRITE: {
+      const id = dv.getInt32(5, true);
+      core.fileTask(request, async () => {
+        const handle = core.fileHandle(id, 'file');
+        await core.permit(handle, 'readwrite');
+        const stream = await handle.createWritable();
+        core.fileResult(request, 0, () => ({ handle: core.keepFile({ stream, chain: Promise.resolve() }) }), () => stream.abort().catch(() => {}));
+      });
+      return null;
+    }
+    case FILE_WRITE:
+      fileWrite(request, dv.getInt32(5, true), new Uint8Array(buffer, 9).slice());
+      return null;
+    case FILE_CLOSE:
+      fileClose(request, dv.getInt32(5, true), dv.getUint8(9) !== 0);
+      return null;
+    case FOLDER_LIST: {
+      const id = dv.getInt32(5, true);
+      core.fileTask(request, async () => {
+        const folder = core.fileHandle(id, 'directory');
+        await core.permit(folder, 'read');
+        const entries = [];
+        for await (const entry of folder.values()) entries.push(entry);
+        core.fileItems(request, entries);
+      });
+      return null;
+    }
+    case FOLDER_CREATE_FILE: {
+      const id = dv.getInt32(5, true), [name] = readLong(buffer, 9);
+      core.fileTask(request, async () => {
+        const folder = core.fileHandle(id, 'directory');
+        await core.permit(folder, 'readwrite');
+        core.fileItems(request, [await folder.getFileHandle(name, { create: true })]);
+      });
+      return null;
+    }
+    case DOWNLOAD_OPEN: {
+      const [name] = readLong(buffer, 5);
+      core.fileRequests.add(request);
+      core.fileResult(request, 0, () => ({ handle: core.keepFile({ name: name || 'download', parts: [] }) }));
+      return null;
+    }
+    default:
+      throw new Error('A message of an unknown kind: ' + kind);
+    }
+  }
+
+  // ==== End of the page's services ====
+
   // ---- The connection ----
 
   function end(reason) {
@@ -600,11 +1019,33 @@
   const flags = core.start();
   socket = new WebSocket(new URL('socket?t=' + encodeURIComponent(token), location.href).href.replace(/^http/, 'ws'));
   socket.binaryType = 'arraybuffer';
-  socket.onopen = () => send(hello(flags));
+  let opened = false;
+  socket.onopen = () => {
+    opened = true;
+    send(hello(flags));
+    sendFeatures();
+  };
   socket.onmessage = (e) => {
     if (!(e.data instanceof ArrayBuffer) || ended) return;
     queue.push(e.data);
     if (!pumping) pump();
   };
-  socket.onclose = (e) => end(e.reason || null);
+  socket.onclose = (e) => {
+    const lost = opened && !ended; // Closed without the application's Bye: the network, or the application stopped.
+    end(e.reason || null);
+    if (lost) watchForApplication();
+  };
+
+  // While the application runs, the same address (its token included) answers again once the network is back: the page
+  // then loads afresh and opens a new window. The token is made anew each time the application starts, so a restarted
+  // application answers this address with a refusal, and the page says to open the address it printed.
+  function watchForApplication() {
+    const box = host.querySelector('.fuju-exited');
+    if (box) box.textContent = 'The connection to the application was lost. Reconnecting…';
+    const retry = () => fetch(location.href, { cache: 'no-store' }).then((response) => {
+      if (response.ok) location.reload();
+      else if (box) box.textContent = 'The application was started again: open the address it printed.';
+    }, () => setTimeout(retry, 2000));
+    setTimeout(retry, 1000);
+  }
 })();

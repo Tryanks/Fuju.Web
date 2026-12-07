@@ -27,8 +27,11 @@ namespace Tryanks.Fuju.Web.Remote;
 /// computer the page is not a secure context.
 /// </para>
 /// <para>
-/// Not yet shown in a page: native text fields (Fuju draws its own), the clipboard, file pickers, opening links,
-/// settings and input methods. Popups open, and the accessibility mirror is the page's, as in WebAssembly.
+/// The page's browser serves the page's windows: its clipboard (<see cref="RemoteClipboard"/>), its file pickers and the
+/// files they give (<see cref="RemoteWindow"/>, <see cref="RemoteFiles"/>) and links, which open in a new tab of it;
+/// never the application's computer. Settings are the application's (<see cref="AppSettings"/>), shared by every
+/// window. Text fields are the page's own, with its input methods; popups open and the accessibility mirror is the
+/// page's, as in WebAssembly.
 /// </para>
 /// </remarks>
 public sealed class RemoteBrowserServer : IDisposable
@@ -49,6 +52,11 @@ public sealed class RemoteBrowserServer : IDisposable
     private readonly CancellationTokenSource _stopping = new();
     private readonly List<SocketChannel> _channels = [];
     private readonly Lock _channelsLock = new();
+
+    // Ours: a page that answers no ping within 20 seconds is gone (its computer slept, its network went away), and its
+    // window closes.
+    private static readonly TimeSpan s_keepAlive = TimeSpan.FromSeconds(20);
+    private TimeSpan _keepAliveInterval = s_keepAlive;
 
     private RemoteBrowserServer(RemoteHost host, Socket listener, string token, byte[] page, byte[] coreScript, byte[] remoteScript, bool loopback)
     {
@@ -82,8 +90,11 @@ public sealed class RemoteBrowserServer : IDisposable
     /// <summary>What the connections share.</summary>
     internal RemoteHost Host => _host;
 
-    /// <summary>How many pages are connected now; read it on the UI thread.</summary>
-    public int ConnectionCount => _host.Connections.Count;
+    /// <summary>
+    /// How many pages are connected now; read it on the UI thread. It is tracked, as a <see cref="Signal{T}"/> is: a
+    /// binding that reads it (<c>Text(() =&gt; $"{server.ConnectionCount} browsers")</c>) follows it.
+    /// </summary>
+    public int ConnectionCount => _host.ConnectionCount.Value;
 
     /// <summary>
     /// Starts serving the running application; call it on the UI thread while the application runs, typically from
@@ -99,7 +110,10 @@ public sealed class RemoteBrowserServer : IDisposable
         Start(app, options, Path.Combine(AppContext.BaseDirectory, AssetsDirectoryName));
 
     /// <summary>Starts serving the page, scripts and fonts in <paramref name="directory"/>.</summary>
-    internal static RemoteBrowserServer Start(App app, RemoteBrowserOptions? options, string directory)
+    internal static RemoteBrowserServer Start(App app, RemoteBrowserOptions? options, string directory) => Start(app, options, directory, s_keepAlive);
+
+    /// <summary>Starts serving the page in <paramref name="directory"/>, pinging each page every <paramref name="keepAlive"/>.</summary>
+    internal static RemoteBrowserServer Start(App app, RemoteBrowserOptions? options, string directory, TimeSpan keepAlive)
     {
         ArgumentNullException.ThrowIfNull(app);
         options ??= new RemoteBrowserOptions();
@@ -129,23 +143,48 @@ public sealed class RemoteBrowserServer : IDisposable
         string title = System.Net.WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(main.Title) ? "Application" : main.Title);
         byte[] page = Encoding.UTF8.GetBytes(template.Replace("__FUJU_APP_TITLE__", title, StringComparison.Ordinal)
             .Replace("__FUJU_TOKEN__", token, StringComparison.Ordinal));
-        var server = new RemoteBrowserServer(host, socket, token, page, coreScript, remoteScript, IPAddress.IsLoopback(options.Address));
+        var server = new RemoteBrowserServer(host, socket, token, page, coreScript, remoteScript, IPAddress.IsLoopback(options.Address)) { _keepAliveInterval = keepAlive };
+        AppDomain.CurrentDomain.ProcessExit += server.OnProcessExit;
         _ = Task.Run(server.AcceptAsync);
         return server;
     }
 
-    /// <summary>Stops listening and ends every connection; the pages' windows close.</summary>
+    /// <summary>
+    /// Stops listening and ends every connection: each page is told the application stopped serving it, and its window
+    /// closes. Waits up to a second for the pages to have been told.
+    /// </summary>
     public void Dispose()
     {
         if (_stopping.IsCancellationRequested)
             return;
-        _stopping.Cancel();
+        AppDomain.CurrentDomain.ProcessExit -= OnProcessExit;
         _listener.Dispose();
+        SayBye("The application stopped serving this page.");
+        _stopping.Cancel();
         SocketChannel[] channels;
         lock (_channelsLock)
             channels = [.. _channels];
         foreach (SocketChannel channel in channels)
             channel.Abort();
+    }
+
+    // The application has ended (App.Run returned): its windows, the pages' included, are closed and each page's Bye is
+    // queued, but the process would end before the connections send them.
+    private void OnProcessExit(object? sender, EventArgs e)
+    {
+        if (!_stopping.IsCancellationRequested)
+            SayBye("The application has ended.");
+    }
+
+    private void SayBye(string reason)
+    {
+        SocketChannel[] channels;
+        lock (_channelsLock)
+            channels = [.. _channels];
+        foreach (SocketChannel channel in channels)
+            channel.SayBye(reason);
+        // Ours: a page on a working connection takes its Bye in milliseconds; one that does not within a second is dropped.
+        Task.WhenAll(channels.Select(c => c.Sent)).Wait(TimeSpan.FromSeconds(1));
     }
 
     private static byte[] ReadAsset(string directory, string name)
@@ -288,8 +327,12 @@ public sealed class RemoteBrowserServer : IDisposable
         byte[] head = Encoding.ASCII.GetBytes("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " +
             WebSocketHandshake.Accept(key) + "\r\n\r\n");
         await stream.WriteAsync(head, _stopping.Token).ConfigureAwait(false);
-        // Ours: pings often enough that a page whose computer went away is found gone within a minute.
-        WebSocket socket = WebSocket.CreateFromStream(stream, new WebSocketCreationOptions { IsServer = true, KeepAliveInterval = TimeSpan.FromSeconds(20) });
+        WebSocket socket = WebSocket.CreateFromStream(stream, new WebSocketCreationOptions
+        {
+            IsServer = true,
+            KeepAliveInterval = _keepAliveInterval,
+            KeepAliveTimeout = _keepAliveInterval,
+        });
         var channel = new SocketChannel(socket, MaxQueuedBytes);
         lock (_channelsLock)
             _channels.Add(channel);
