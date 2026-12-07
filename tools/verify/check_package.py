@@ -6,7 +6,12 @@ fails when the pack, the restore or the Release publish fails or warns, when the
 package's assembly, or when the trimmed site still carries Fuju's scene rendering (its atlases, tessellation and
 damage tracking) or any WebGPU code or WGSL shader. With --browser it also opens the site and waits for its first frame.
 
-  python3 tools/verify/check_package.py [--source FEED]... [--browser chromium]
+With --desktop it also builds, from the same feed, a desktop application that references the package with a plain
+PackageReference and serves its interface to browsers (RemoteBrowserServer): the build must put the page, its scripts
+and fonts in fuju-web/ beside it, and the application, run, must serve a page whose first frame shows its text (opened
+in --browser, Chromium by default). It opens a window on the desktop while it runs.
+
+  python3 tools/verify/check_package.py [--source FEED]... [--browser chromium] [--desktop]
 
 --source adds a feed for the Fuju packages, for a Fuju version global.json pins that is not on nuget.org. Exits
 non-zero on the first failure; the temporary directory is removed unless --keep is given.
@@ -47,6 +52,77 @@ public sealed class CheckApp : App
 """
 
 
+DESKTOP_APP = """using Fuju;
+using Tryanks.Fuju.Web.Remote;
+
+[Main]
+public sealed class DesktopCheckApp : App
+{
+    protected override Window MainWindow() => Window("Package check", new Size(480, 320), () => UI.Text("Hello from a feed"));
+
+    protected override void OnStarted() => System.Console.WriteLine("CHECK_URL " + RemoteBrowserServer.Start(this).Url);
+}
+"""
+
+FUJU_WEB_FILES = ("remote.html", "fuju_domweb.core.js", "fuju_remote.js", "fuju-fonts.json", "fuju-fonts/default.ttf")
+
+
+def check_desktop(work, version, browser):
+    """A desktop application that references the package plainly and serves its interface to browsers."""
+    app = os.path.join(work, "desktop")
+    os.makedirs(app)
+    shutil.copy(os.path.join(work, "nuget.config"), os.path.join(app, "nuget.config"))
+    with open(os.path.join(app, "global.json"), "w") as f:
+        json.dump({"msbuild-sdks": {"Fuju.Sdk": fuju_version()}}, f)
+    with open(os.path.join(app, "DesktopCheckApp.csproj"), "w") as f:
+        f.write(f"""<Project Sdk="Fuju.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>WinExe</OutputType>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="{PACKAGE}" Version="{version}" />
+  </ItemGroup>
+</Project>
+""")
+    with open(os.path.join(app, "DesktopCheckApp.cs"), "w") as f:
+        f.write(DESKTOP_APP)
+    out = os.path.join(work, "desktop-out")
+    run(["dotnet", "build", "-c", "Release", "-o", out], app, os.path.join(work, "desktop.log"))
+    missing = [name for name in FUJU_WEB_FILES if not os.path.exists(os.path.join(out, "fuju-web", name))]
+    if missing:
+        fail(f"the desktop build lacks fuju-web/{missing}")
+
+    exe = os.path.join(out, "DesktopCheckApp" + (".exe" if os.name == "nt" else ""))
+    process = subprocess.Popen([exe], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        url = None
+        deadline = time.time() + 60
+        while url is None and time.time() < deadline:
+            line = process.stdout.readline()
+            if not line:
+                break
+            if line.startswith("CHECK_URL "):
+                url = line.split(" ", 1)[1].strip()
+        if url is None:
+            fail(f"the desktop application printed no address (exit {process.poll()})")
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from harness import open_app
+
+        with open_app(url, browser) as page:
+            page.page.wait_for_function(
+                "() => Array.from(document.querySelectorAll('span.fuju-text')).some(s => s.textContent.includes('Hello'))",
+                timeout=10000)
+            page.assert_clean()
+    finally:
+        process.kill()
+        process.wait()
+    return url
+
+
 def fail(message):
     print(f"PACKAGE_CHECK_FAIL {message}")
     sys.exit(1)
@@ -83,6 +159,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--source", action="append", default=[], help="an extra feed for the Fuju packages")
     parser.add_argument("--browser", choices=("chromium", "firefox", "webkit"))
+    parser.add_argument("--desktop", action="store_true", help="also check a desktop application serving its interface")
     parser.add_argument("--keep", action="store_true", help="keep the temporary directory")
     args = parser.parse_args()
 
@@ -181,12 +258,16 @@ def main():
                     timeout=10000)
                 page.assert_clean()
 
+        if args.desktop:
+            check_desktop(work, version, args.browser or "chromium")
+
         leaked = glob.glob(os.path.join(user_cache, PACKAGE.lower(), "0.0.0-check.*"))
         if leaked:
             fail(f"check versions reached the user's NuGet cache: {leaked}")
 
         print(f"PACKAGE_CHECK_PASS version={version} assemblies={os.path.basename(fuju[0])},{os.path.basename(ours[0])} "
-              f"scene-types=0 gpu-code=0" + (f" browser={args.browser}" if args.browser else ""))
+              f"scene-types=0 gpu-code=0" + (f" browser={args.browser}" if args.browser else "")
+              + (" desktop=served" if args.desktop else ""))
     finally:
         if args.keep:
             print("kept " + work)

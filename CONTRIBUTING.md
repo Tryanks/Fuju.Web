@@ -63,7 +63,8 @@ python3 tools/verify/check_package.py --browser chromium
 
 packs the package into a temporary feed and publishes an application outside the repository that selects it as the
 README says, then checks that the site trims Fuju's scene rendering away, carries no WebGPU code, and starts. `--source`
-adds a feed for the Fuju packages.
+adds a feed for the Fuju packages. `--desktop` also builds a desktop application that references the package plainly and serves its
+interface to browsers, and opens its page (it shows a window while it runs).
 
 ## Releasing
 
