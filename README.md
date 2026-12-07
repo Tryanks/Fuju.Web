@@ -144,8 +144,8 @@ directory alike; its WebAssembly build targets stay inert. `samples/ShowcaseDesk
   `FallbackTextSystem`, and the browser draws it in its own fonts at that width; without one, an em per ideograph or
   emoji is assumed. Where the browser's fallback font differs from the desktop's (in the Showcase on macOS, up to 8%
   for kana), the glyphs are spaced to fit, the layout is the desktop's.
-- **Size.** The Showcase's desktop sample, published with Native AOT for `osx-arm64`, is 8.48 MB with the server and
-  6.85 MB without it (`-p:ServeBrowsers=false`). The server is a socket, a minimal HTTP reader and .NET's own
+- **Size.** The Showcase's desktop sample, published with Native AOT for `osx-arm64`, is 8.68 MiB with the server and
+  6.98 MiB without it (`-p:ServeBrowsers=false`). The server is a socket, a minimal HTTP reader and .NET's own
   WebSocket (`WebSocket.CreateFromStream`); `HttpListener` would add three times as much, Kestrel seven times as
   much and an ASP.NET Core framework reference.
 
