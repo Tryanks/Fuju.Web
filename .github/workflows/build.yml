@@ -182,6 +182,8 @@ jobs:
           version: ${{ env.PLAYWRIGHT_VERSION }}
           browser: ${{ matrix.browser }}
 
+      # --estimated-text: the runner may lack fonts for some of the text the page's fonts lack, which the server then
+      # estimates, so its natural width is not compared (as --bare-server did before).
       - name: Browser checks on a served page
         env:
           BROWSER: ${{ matrix.browser }}
@@ -189,11 +191,11 @@ jobs:
           host=artifacts/bin/ShowcaseServer/debug/ShowcaseServer
           for check in verify_all verify_text verify_textfields verify_frames verify_accessibility verify_two_pages; do
             echo "::group::$check on a served page in $BROWSER"
-            python tools/verify/served.py "$host" tools/verify/$check.py --browser "$BROWSER" --server
+            python tools/verify/served.py "$host" tools/verify/$check.py --browser "$BROWSER" --server --estimated-text
             echo "::endgroup::"
           done
           echo "::group::verify_all on a served page in $BROWSER, the sinks verifying what they keep"
-          python tools/verify/served.py "$host" tools/verify/verify_all.py --browser "$BROWSER" --server --content-hint verify
+          python tools/verify/served.py "$host" tools/verify/verify_all.py --browser "$BROWSER" --server --estimated-text --content-hint verify
           echo "::endgroup::"
           echo "::group::verify_served in $BROWSER: the browser's clipboard, files and links, settings, SIGTERM and reconnecting"
           python tools/verify/verify_served.py "$host" --browser "$BROWSER"
