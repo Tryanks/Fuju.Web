@@ -26,6 +26,11 @@ internal sealed class RemoteFont(FontFaceRegistration registration, string url)
 /// out the pages' text (with the fonts the pages register) and the image decoder. Each connection is a
 /// <see cref="RemotePlatform"/> of its own.
 /// </summary>
+/// <remarks>
+/// When the application ends (<see cref="App.Ending"/>, raised before its windows close, the pages' first) every page
+/// is told so and its connection ends; a page whose window closes at any other time was closed by the application's
+/// code.
+/// </remarks>
 internal sealed class RemoteHost
 {
     private readonly List<RemoteFont> _fonts = [];
@@ -47,7 +52,20 @@ internal sealed class RemoteHost
         ImageDecoder = imageDecoder;
         _fontUrl = fontUrl;
         textSystem.SetRegistrationHandler(OnFontAdded);
+        app.Ending += OnApplicationEnding;
     }
+
+    /// <summary>What a page is told when the application ends.</summary>
+    internal const string EndedReason = "The application has ended.";
+
+    /// <summary>Whether the application has ended (<see cref="App.Ending"/> was raised).</summary>
+    public bool HasApplicationEnded { get; private set; }
+
+    /// <summary>
+    /// Runs once every open page has been told that the application ended, still within <see cref="App.Ending"/>: the
+    /// server tells the connections that have not said hello yet and waits for the pages to have been told.
+    /// </summary>
+    public Action? ApplicationEnded { get; set; }
 
     public App App { get; }
 
@@ -86,6 +104,16 @@ internal sealed class RemoteHost
     {
         if (_connections.Remove(platform))
             ConnectionCount.Value = _connections.Count;
+    }
+
+    private void OnApplicationEnding()
+    {
+        if (HasApplicationEnded)
+            return;
+        HasApplicationEnded = true;
+        foreach (RemotePlatform connection in _connections.ToArray())
+            connection.EndApplication();
+        ApplicationEnded?.Invoke();
     }
 
     // A face added while pages are open (by the application, at any time) reaches each of them, and their windows are

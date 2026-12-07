@@ -52,6 +52,7 @@ public sealed class RemoteBrowserServer : IDisposable
     private readonly CancellationTokenSource _stopping = new();
     private readonly List<SocketChannel> _channels = [];
     private readonly Lock _channelsLock = new();
+    private int _stopped;
 
     // Ours: a page that answers no ping within 20 seconds is gone (its computer slept, its network went away), and its
     // window closes.
@@ -90,6 +91,16 @@ public sealed class RemoteBrowserServer : IDisposable
     /// <summary>What the connections share.</summary>
     internal RemoteHost Host => _host;
 
+    /// <summary>The WebSocket connections open now, pages that have said hello or not.</summary>
+    internal int ChannelCount
+    {
+        get
+        {
+            lock (_channelsLock)
+                return _channels.Count;
+        }
+    }
+
     /// <summary>
     /// How many pages are connected now; read it on the UI thread. It is tracked, as a <see cref="Signal{T}"/> is: a
     /// binding that reads it (<c>Text(() =&gt; $"{server.ConnectionCount} browsers")</c>) follows it.
@@ -98,8 +109,9 @@ public sealed class RemoteBrowserServer : IDisposable
 
     /// <summary>
     /// Starts serving the running application; call it on the UI thread while the application runs, typically from
-    /// <see cref="App.OnStarted"/>. The server stops when it is disposed or the process ends; the pages' windows close
-    /// with the application.
+    /// <see cref="App.OnStarted"/>. The server stops when it is disposed, when the application ends
+    /// (<see cref="App.Ending"/>; every page, with a window or still connecting, is told so before the application's
+    /// windows close) or when the process ends.
     /// </summary>
     /// <param name="app">The running application.</param>
     /// <param name="options">Where to listen and what to measure and decode with; the defaults listen on the loopback address on a free port.</param>
@@ -144,6 +156,7 @@ public sealed class RemoteBrowserServer : IDisposable
         byte[] page = Encoding.UTF8.GetBytes(template.Replace("__FUJU_APP_TITLE__", title, StringComparison.Ordinal)
             .Replace("__FUJU_TOKEN__", token, StringComparison.Ordinal));
         var server = new RemoteBrowserServer(host, socket, token, page, coreScript, remoteScript, IPAddress.IsLoopback(options.Address)) { _keepAliveInterval = keepAlive };
+        host.ApplicationEnded = server.OnApplicationEnded;
         AppDomain.CurrentDomain.ProcessExit += server.OnProcessExit;
         _ = Task.Run(server.AcceptAsync);
         return server;
@@ -153,27 +166,30 @@ public sealed class RemoteBrowserServer : IDisposable
     /// Stops listening and ends every connection: each page is told the application stopped serving it, and its window
     /// closes. Waits up to a second for the pages to have been told.
     /// </summary>
-    public void Dispose()
+    public void Dispose() => Stop("The application stopped serving this page.");
+
+    // App.Ending, on the UI thread, before the application's windows close: the open pages have been told (RemoteHost);
+    // the connections that have not said hello yet are told here, and the server stops once every page has its Bye, so
+    // that the process does not end before the connections have sent them.
+    private void OnApplicationEnded() => Stop(RemoteHost.EndedReason);
+
+    // The process ends without the application having ended (Environment.Exit, or SIGTERM, which ends a .NET process
+    // without stopping the application's session): the pages are told that the application has ended all the same.
+    private void OnProcessExit(object? sender, EventArgs e) => Stop(RemoteHost.EndedReason);
+
+    private void Stop(string reason)
     {
-        if (_stopping.IsCancellationRequested)
+        if (Interlocked.Exchange(ref _stopped, 1) != 0)
             return;
         AppDomain.CurrentDomain.ProcessExit -= OnProcessExit;
         _listener.Dispose();
-        SayBye("The application stopped serving this page.");
+        SayBye(reason);
         _stopping.Cancel();
         SocketChannel[] channels;
         lock (_channelsLock)
             channels = [.. _channels];
         foreach (SocketChannel channel in channels)
             channel.Abort();
-    }
-
-    // The application has ended (App.Run returned): its windows, the pages' included, are closed and each page's Bye is
-    // queued, but the process would end before the connections send them.
-    private void OnProcessExit(object? sender, EventArgs e)
-    {
-        if (!_stopping.IsCancellationRequested)
-            SayBye("The application has ended.");
     }
 
     private void SayBye(string reason)

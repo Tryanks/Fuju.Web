@@ -286,6 +286,12 @@ internal sealed partial class RemotePlatform : IPlatform, IPlatformUriLauncher, 
             return;
         }
 
+        if (_host.HasApplicationEnded)
+        {
+            End(RemoteHost.EndedReason);
+            return;
+        }
+
         _hello = hello;
         _opened = true;
         _writer.Start(RemoteProtocol.Welcome).U16(RemoteProtocol.Version).U16(_host.Fonts.Count);
@@ -293,15 +299,7 @@ internal sealed partial class RemotePlatform : IPlatform, IPlatformUriLauncher, 
             WriteFont(font);
         _channel.Send(_writer.Written);
         _host.OnOpened(this);
-        try
-        {
-            _host.App.OpenMainWindow(this);
-        }
-        catch (InvalidOperationException)
-        {
-            // The application is ending.
-            End("The application is ending.");
-        }
+        _host.App.OpenMainWindow(this);
     }
 
     internal void SendFont(RemoteFont font)
@@ -340,12 +338,20 @@ internal sealed partial class RemotePlatform : IPlatform, IPlatformUriLauncher, 
         Send(_writer.Written);
     }
 
+    /// <summary>
+    /// The page's last window closed. When the application ends the page has been told so already
+    /// (<see cref="EndApplication"/>), so a window that closes with the connection open was closed by the application's
+    /// code.
+    /// </summary>
     internal void OnWindowClosed(RemoteWindow window)
     {
         _windows.Remove(window.Id);
         if (_windows.Count == 0 && !_ended)
-            End(_host.App.HasOpenWindows ? "The application closed this window." : "The application has ended.");
+            End("The application closed this window.");
     }
+
+    /// <summary>The application is ending (<see cref="App.Ending"/>): the page is told so, and its windows close.</summary>
+    internal void EndApplication() => End(RemoteHost.EndedReason);
 
     /// <summary>Ends the connection: says why to the page (when it has a reason), and closes the windows.</summary>
     private void End(string? reason)

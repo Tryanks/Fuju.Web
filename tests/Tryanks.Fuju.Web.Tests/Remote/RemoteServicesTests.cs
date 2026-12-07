@@ -179,6 +179,66 @@ public sealed class RemoteServicesTests
         }
     }
 
+    [TestMethod]
+    public void TheApplicationEndingTellsAPageWithAWindowAndOneThatHasNotSaidHello()
+    {
+        RemoteBrowserServer? server = null;
+        string assets = RemoteBrowserServerTests.Assets();
+        var fixture = new RemoteFixture(app => server = RemoteBrowserServer.Start(app, null, assets));
+        string host = $"127.0.0.1:{server!.Port}";
+        (string head, NetworkStream shown) = Task.Run(() =>
+            RemoteBrowserServerTests.RequestAsync(server.Port, "/socket?t=" + server.Token, host, RemoteBrowserServerTests.Upgrade("http://" + host))).GetAwaiter().GetResult();
+        StringAssert.StartsWith(head, "HTTP/1.1 101");
+        (head, NetworkStream connecting) = Task.Run(() =>
+            RemoteBrowserServerTests.RequestAsync(server.Port, "/socket?t=" + server.Token, host, RemoteBrowserServerTests.Upgrade("http://" + host))).GetAwaiter().GetResult();
+        StringAssert.StartsWith(head, "HTTP/1.1 101");
+        using (shown)
+        using (connecting)
+        {
+            shown.Write(RemoteBrowserServerTests.ClientFrame(PageMessages.Hello(400, 300)));
+            RemoteBrowserServerTests.Pump(fixture, () => server.Host.Connections.Count == 1 && server.ChannelCount == 2);
+            RemoteWindow window = server.Host.Connections[0].Windows.Single();
+
+            // The session stops as App.Run's does when the loop ends: App.Ending comes while the connections are open.
+            fixture.Dispose();
+            Assert.IsTrue(window.IsClosed);
+            Assert.AreEqual(RemoteHost.EndedReason, ReadBye(shown));
+            Assert.AreEqual(RemoteHost.EndedReason, ReadBye(connecting));
+        }
+    }
+
+    [TestMethod]
+    public void APageWhoseWindowTheApplicationClosesIsToldSoWithNoWindowOfTheApplicationOpen()
+    {
+        var windows = new List<AppWindow>();
+        using var fixture = new RemoteFixture(content: () =>
+        {
+            windows.Add(AppWindow.Current);
+            return UI.Text("shown");
+        });
+        fixture.Platform.BehavesAsMacOS = true;
+        (MemoryChannel channel, RemotePlatform connection) = fixture.Connect();
+        fixture.Platform.Windows[0].Close();
+        fixture.Platform.DrainPosted();
+        Assert.IsFalse(fixture.App.HasOpenWindows, "the application runs on without a window of its own");
+
+        AppWindow page = windows.Last();
+        Assert.IsTrue(Await(fixture, page.Close()));
+        Assert.IsTrue(connection.HasEnded);
+        Assert.AreEqual("The application closed this window.", ByeReason(channel.OfKind(RemoteProtocol.Bye).Single()));
+    }
+
+    private static string? ReadBye(NetworkStream stream)
+    {
+        for (byte[]? message; (message = ReadServerMessage(stream)) is not null;)
+        {
+            if (message[0] == RemoteProtocol.Bye)
+                return ByeReason(message);
+        }
+
+        return null;
+    }
+
     // ---- The page's side ----
 
     private static (LockedChannel Channel, RemotePlatform Connection) Connect(RemoteFixture fixture)
