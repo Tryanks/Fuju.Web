@@ -546,14 +546,15 @@ def verify_rewritten_typing(app):
             raise AssertionError(f"Typed {keys}: the field holds {field_value(page, upper)!r}, the application {page.evaluate(value)!r}, "
                                  f"expected {expected!r}") from None
     if app.remote:
-        # Letters typed after a click empties the field, before what the application sends arrives: the field is
-        # emptied and keeps them (in WebAssembly the click has moved the focus away before the next key).
+        # Letters typed after the application was asked to empty the field, before what it sends arrives: the field is
+        # emptied and keeps them. The button is pressed through its element in the accessibility mirror, which leaves the
+        # focus in the field; a click would move it to the button, and the keys after a click wait for that.
         clear_primary(page)
         focus_field(page, PRIMARY)
         page.keyboard.type("hello")
         wait_mirror(page, PRIMARY, "hello", "Mirror=[hello]")
         page.evaluate("() => { window.__fujuSocketDelay = 250; }")
-        click_center(page, '[data-fuju-testid="tf-clear-btn"]')
+        page.evaluate("() => document.querySelector('.fuju-a11y [data-testid=\"tf-clear-btn\"]').click()")
         page.keyboard.type("xy", delay=20)
         page.evaluate("() => { window.__fujuSocketDelay = 0; }")
         try:
