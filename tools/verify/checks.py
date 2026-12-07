@@ -146,14 +146,6 @@ def unnamed_textboxes(app):
             && getComputedStyle(el).display !== 'none').length""")
 
 
-def has_mirror(app, what):
-    """Whether the page has an accessibility mirror, which ``what`` needs; a page without one says it was skipped."""
-    if app.page.evaluate("() => Boolean(document.querySelector('.fuju-a11y'))"):
-        return True
-    print(f"SKIPPED_NO_MIRROR: {what}")
-    return False
-
-
 def wait_mirror(page, selector, value, mirror_part):
     page.wait_for_function(
         f"() => document.querySelector({selector!r}).value === {value!r} && "
@@ -297,8 +289,6 @@ def verify_text_fields_tab(app):
     reports_after = page.evaluate(reports)
     assert reports_after == reports_before, f"The window reported {reports_after - reports_before} focus changes on Tab out of a field"
 
-    if not has_mirror(app, "the accessible text boxes"):
-        return
     # One accessible text box per field (the field itself, which no mirror element repeats), and no unnamed one.
     ax_counts = {name: count_textboxes(app, name) for name in ("Primary Input", "Second Input", "Password", "Multiline")}
     print("FIELD_AX_COUNTS:", ax_counts, "source:", "CDP" if app.is_chromium else "Playwright roles")
@@ -311,8 +301,6 @@ def verify_focused_field_removal(app, other_tab_testid):
     """A field removed while it has focus (here by switching tabs through the accessibility mirror, which moves no
     DOM focus) hands the page's focus to the window's element in the mirror, and the window reports no loss of focus."""
     page = app.page
-    if not has_mirror(app, "a focused field removed through the mirror"):
-        return
     primary_sel = '[data-fuju-testid="tf-primary"] input[data-fuju-field]'
     click_center(page, primary_sel)
     page.wait_for_function(f"() => document.activeElement === document.querySelector({primary_sel!r})", timeout=5000)
@@ -447,8 +435,7 @@ def verify_composition(app):
     page.keyboard.type("z")
     wait_mirror(page, PRIMARY, after_blur + "z", f"Mirror=[{after_blur}z]")
 
-    if has_mirror(app, "text set and a field disabled during a composition, through the mirror's buttons"):
-        verify_composition_ended_by_the_core(app)
+    verify_composition_ended_by_the_core(app)
     print(f"COMPOSITION_PASS source={'CDP IME' if app.is_chromium else 'page events'} after-blur={after_blur!r}")
 
 
@@ -596,8 +583,6 @@ def verify_disabled_focused_field(app):
     the page's focus, and the window reports no loss of focus; enabled again, the field takes the focus on a click. Runs after
     verify_purpose_selection, which clicks that button last."""
     page = app.page
-    if not has_mirror(app, "a focused field disabled through the mirror"):
-        return
     focus_field(page, SECOND)
     text = field_value(page, SECOND)
     reports_before = page.evaluate(FOCUS_REPORTS)
@@ -622,8 +607,6 @@ def verify_field_focused_as_it_is_disabled(app):
     that frame moves the page's focus off the field to the window's element, Fuju's focused one, without the window
     reporting a loss of focus; the disabled field takes no key. The page's frames are held so the focus comes in between."""
     page = app.page
-    if not has_mirror(app, "a field focused as the mirror's button disables it"):
-        return
     focus_field(page, PRIMARY)
     page.wait_for_timeout(300)  # no frame pending
     reports_before = page.evaluate(FOCUS_REPORTS)
