@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text;
+using System.Runtime.InteropServices;
 using Fuju.Imaging;
 using Tryanks.Fuju.Web.Typography;
 
@@ -44,6 +45,9 @@ public sealed class RemoteBrowserServer : IDisposable
     private const int MaxRequestHead = 16 * 1024;
     private const long MaxQueuedBytes = 64L * 1024 * 1024;
 
+    /// <summary>What a page past <see cref="RemoteBrowserOptions.MaxConnections"/> is told.</summary>
+    internal const string FullReason = "The application serves as many pages as it can: try again later.";
+
     private readonly Socket _listener;
     private readonly RemoteHost _host;
     private readonly string _token;
@@ -60,8 +64,11 @@ public sealed class RemoteBrowserServer : IDisposable
     // window closes.
     private static readonly TimeSpan s_keepAlive = TimeSpan.FromSeconds(20);
     private TimeSpan _keepAliveInterval = s_keepAlive;
+    private int _maxConnections = int.MaxValue;
+    private readonly string? _publicOrigin; // scheme://name[:port] of RemoteBrowserOptions.PublicOrigin
 
-    private RemoteBrowserServer(RemoteHost host, Socket listener, string token, byte[] page, byte[] coreScript, byte[] remoteScript, bool loopback)
+    private RemoteBrowserServer(RemoteHost host, Socket listener, string token, byte[] page, byte[] coreScript, byte[] remoteScript, bool loopback,
+        Uri? publicBase)
     {
         _host = host;
         _listener = listener;
@@ -75,12 +82,14 @@ public sealed class RemoteBrowserServer : IDisposable
         string name = address.Equals(IPAddress.Any) || address.Equals(IPAddress.Loopback) ? "127.0.0.1"
             : address.Equals(IPAddress.IPv6Any) || address.Equals(IPAddress.IPv6Loopback) ? "[::1]"
             : address.AddressFamily == AddressFamily.InterNetworkV6 ? "[" + address + "]" : address.ToString();
-        Url = new Uri($"http://{name}:{Port}/?t={token}");
+        Url = publicBase is not null ? new Uri(publicBase, "?t=" + token) : new Uri($"http://{name}:{Port}/?t={token}");
+        _publicOrigin = publicBase?.GetLeftPart(UriPartial.Authority);
     }
 
     /// <summary>
-    /// The address a browser on this computer opens, with the token; listening on every address, another computer
-    /// opens it with this computer's network address in place of 127.0.0.1.
+    /// The address a browser opens, with the token: <see cref="RemoteBrowserOptions.PublicOrigin"/> when given, else
+    /// this computer's (listening on every address, another computer opens it with this computer's network address in
+    /// place of 127.0.0.1).
     /// </summary>
     public Uri Url { get; }
 
@@ -130,13 +139,126 @@ public sealed class RemoteBrowserServer : IDisposable
     internal static RemoteBrowserServer Start(App app, RemoteBrowserOptions? options, string directory, TimeSpan keepAlive)
     {
         ArgumentNullException.ThrowIfNull(app);
-        options ??= new RemoteBrowserOptions();
         AppWindow main = AppWindow.Current;
+        return Start(app, options, directory, keepAlive, main.Post, main.Title);
+    }
+
+    /// <summary>
+    /// Runs <paramref name="app"/> as a server with no desktop: on the calling thread, with no window of its own, every
+    /// browser that opens <see cref="Url"/> getting the application's main window in a page; returns when the application
+    /// ends, with its exit code. The one call of a program that serves an application:
+    /// <c>return RemoteBrowserServer.Run(new MyApp(), options);</c>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The application runs on a platform of the package's own, with no screen: a loop that sleeps until a page or the
+    /// application's code has work for it, the application's settings in a file (<see cref="RemoteBrowserOptions.SettingsPath"/>),
+    /// HarfRust measuring the text the pages' fonts lack with the font files of
+    /// <see cref="RemoteBrowserOptions.FontDirectories"/>, and Fuju's decoders for the pages' images (PNG, and on Linux
+    /// JPEG, WebP and GIF). Its windows are the pages': each page is another main window of this one application, in
+    /// this one process, sharing everything the application keeps outside its components. The application runs with no
+    /// page open, and a page closing never ends it.
+    /// </para>
+    /// <para>
+    /// It ends when its code calls <see cref="App.Quit"/>, or when the process receives SIGTERM or SIGINT (Ctrl+C;
+    /// a second one ends the process at once): every page is told the application has ended, and this returns the exit
+    /// code <see cref="App.Quit"/> was given (0 for a signal). An exception that escapes the application's code on the UI
+    /// thread ends it too, the pages told the same, and is thrown from here.
+    /// </para>
+    /// <para>
+    /// <see cref="App.OnStarted"/> is not called: it runs in the main window's scope, and the application has no main
+    /// window of its own. What it would do at start goes in <see cref="RemoteBrowserOptions.Started"/>, which runs on the
+    /// UI thread once the server listens.
+    /// </para>
+    /// </remarks>
+    /// <param name="app">The application, not running yet.</param>
+    /// <param name="options">Where to listen and the rest; by default on the loopback address on a free port.</param>
+    /// <returns>The exit code: what <see cref="App.Quit"/> was given, else 0.</returns>
+    /// <exception cref="InvalidOperationException">An application runs already, or the page's files are not beside the application.</exception>
+    /// <exception cref="SocketException">The address and port cannot be listened on (another program has the port).</exception>
+    public static int Run(App app, RemoteBrowserOptions? options = null) =>
+        RunServer(app, options, Path.Combine(AppContext.BaseDirectory, AssetsDirectoryName), s_keepAlive, handleSignals: true, platformStarted: null);
+
+    /// <summary>Runs as <see cref="Run(App, RemoteBrowserOptions?)"/>, from <paramref name="directory"/>; tests leave signals alone.</summary>
+    internal static int RunServer(App app, RemoteBrowserOptions? options, string directory, TimeSpan keepAlive, bool handleSignals,
+        Action<ServerPlatform>? platformStarted)
+    {
+        ArgumentNullException.ThrowIfNull(app);
+        options ??= new RemoteBrowserOptions();
+        using var platform = new ServerPlatform(SettingsFile(options.SettingsPath),
+            options.FontDirectories ?? FontDirectoryCatalog.SystemDirectories());
+        AppSession session = App.Start(app, platform);
+        RemoteBrowserServer? server = null;
+        var signals = new List<PosixSignalRegistration>();
+        try
+        {
+            server = Start(app, options, directory, keepAlive, platform.Post, options.Title ?? ApplicationId());
+            if (handleSignals)
+            {
+                int received = 0;
+                Action<PosixSignalContext> quit = context =>
+                {
+                    // The first asks the application to quit, on its thread; another while it ends is the system's to act on.
+                    if (Interlocked.Increment(ref received) > 1)
+                        return;
+                    context.Cancel = true;
+                    platform.Post(() => _ = app.Quit());
+                };
+                signals.Add(PosixSignalRegistration.Create(PosixSignal.SIGTERM, quit));
+                signals.Add(PosixSignalRegistration.Create(PosixSignal.SIGINT, quit));
+            }
+
+            platformStarted?.Invoke(platform);
+            if (options.Started is { } started)
+                started(server);
+            else
+                Console.WriteLine($"Serving at {server.Url}");
+            platform.RunLoop();
+            return session.ExitCode;
+        }
+        finally
+        {
+            foreach (PosixSignalRegistration signal in signals)
+                signal.Dispose();
+            // The application ends: App.Ending tells every page so, and the server stops with it.
+            session.Dispose();
+            server?.Dispose();
+        }
+    }
+
+    /// <summary>The application's id: the one the build configured, else the program's name.</summary>
+    internal static string ApplicationId() => WebPlatform.ResolveSettingsPrefix();
+
+    /// <summary>The settings file <see cref="RemoteBrowserOptions.SettingsPath"/> names, or null to keep them for the run.</summary>
+    internal static string? SettingsFile(string? path)
+    {
+        if (path is null)
+        {
+            string data = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            return data.Length == 0 ? null : Path.Combine(data, ApplicationId(), "settings.json");
+        }
+
+        if (path.Length == 0)
+            return null;
+        if (Directory.Exists(path) || path.EndsWith(Path.DirectorySeparatorChar) || path.EndsWith(Path.AltDirectorySeparatorChar))
+            return Path.Combine(path, "settings.json");
+        return path;
+    }
+
+    private static RemoteBrowserServer Start(App app, RemoteBrowserOptions? options, string directory, TimeSpan keepAlive, Action<Action> post, string? pageTitle)
+    {
+        ArgumentNullException.ThrowIfNull(app);
+        options ??= new RemoteBrowserOptions();
         byte[] coreScript = ReadAsset(directory, "fuju_domweb.core.js");
         byte[] remoteScript = ReadAsset(directory, "fuju_remote.js");
         string template = Encoding.UTF8.GetString(ReadAsset(directory, "remote.html"));
 
-        string token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(18)).Replace('+', '-').Replace('/', '_');
+        string token = options.Token ?? Convert.ToBase64String(RandomNumberGenerator.GetBytes(18)).Replace('+', '-').Replace('/', '_');
+        if (token.Length < 16 || !token.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
+            throw new ArgumentException("The token must be at least 16 characters of letters, digits, '-' and '_'.", nameof(options));
+        Uri? publicOrigin = PublicBase(options.PublicOrigin);
+        if (options.MaxConnections < 1)
+            throw new ArgumentException("MaxConnections must be at least 1.", nameof(options));
         var socket = new Socket(options.Address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
         try
         {
@@ -153,18 +275,32 @@ public sealed class RemoteBrowserServer : IDisposable
         // pages' fonts lack (it is not given their fonts: it has the application's already), the second decodes the
         // pages' images as the application's windows decode theirs.
         var text = new WebTextSystem(new MeasuredFallbackGlyphs(app.TextSystem));
-        var host = new RemoteHost(app, main.Post, text, app.ImageDecoder ?? new PngDecoder(), index => $"fonts/{index}?t={token}");
+        var host = new RemoteHost(app, post, text, app.ImageDecoder ?? new PngDecoder(), index => $"fonts/{index}?t={token}");
         foreach (string font in RemoteAssets.FontFiles(directory))
             host.AddFont(File.ReadAllBytes(font));
 
-        string title = System.Net.WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(main.Title) ? "Application" : main.Title);
+        string title = System.Net.WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(pageTitle) ? "Application" : pageTitle);
         byte[] page = Encoding.UTF8.GetBytes(template.Replace("__FUJU_APP_TITLE__", title, StringComparison.Ordinal)
             .Replace("__FUJU_TOKEN__", token, StringComparison.Ordinal));
-        var server = new RemoteBrowserServer(host, socket, token, page, coreScript, remoteScript, IPAddress.IsLoopback(options.Address)) { _keepAliveInterval = keepAlive };
+        var server = new RemoteBrowserServer(host, socket, token, page, coreScript, remoteScript, IPAddress.IsLoopback(options.Address), publicOrigin)
+        {
+            _keepAliveInterval = keepAlive,
+            _maxConnections = options.MaxConnections,
+        };
         host.ApplicationEnded = server.OnApplicationEnded;
         AppDomain.CurrentDomain.ProcessExit += server.OnProcessExit;
         _ = Task.Run(server.AcceptAsync);
         return server;
+    }
+
+    // The public address as the base the page's own addresses are relative to: its path ends with a slash.
+    private static Uri? PublicBase(Uri? origin)
+    {
+        if (origin is null)
+            return null;
+        if (!origin.IsAbsoluteUri || origin.Scheme is not ("http" or "https") || origin.Query.Length > 0 || origin.Fragment.Length > 0)
+            throw new ArgumentException("PublicOrigin must be an http or https address without a query or fragment.", "options");
+        return origin.AbsolutePath.EndsWith('/') ? origin : new Uri(origin.AbsoluteUri + "/");
     }
 
     /// <summary>
@@ -180,7 +316,8 @@ public sealed class RemoteBrowserServer : IDisposable
 
     // The process ends without the application having ended, which .NET reports for Environment.Exit called by the
     // application's code: the pages are told that the application has ended all the same. A signal (SIGTERM, SIGINT)
-    // ends these processes without it, and a page then finds its connection gone and tries the address again.
+    // ends a desktop application's process without it, and a page then finds its connection gone and tries the address
+    // again; Run handles both signals itself, quitting the application.
     private void OnProcessExit(object? sender, EventArgs e) => Stop(RemoteHost.EndedReason);
 
     private void Stop(string reason)
@@ -280,7 +417,7 @@ public sealed class RemoteBrowserServer : IDisposable
 
         // On the loopback address only this computer's names are served: a page of another site whose name resolves to
         // the loopback address (DNS rebinding) is refused before its token is even looked at.
-        if (_loopback && !IsLoopbackHost(request.Header("host"), Port))
+        if (_loopback && _publicOrigin is null && !IsLoopbackHost(request.Header("host"), Port))
         {
             await RespondAsync(stream, 421, "Misdirected Request", "text/plain", "Unknown host."u8.ToArray()).ConfigureAwait(false);
             return false;
@@ -337,10 +474,11 @@ public sealed class RemoteBrowserServer : IDisposable
         }
 
         // Only the server's own page: a browser sends the page's origin, which is this server's address as the page
-        // named it.
+        // named it, or the public address a proxy serves it at.
         string? origin = request.Header("origin");
         string? hostName = request.Header("host");
-        if (origin is null || hostName is null || !string.Equals(origin, "http://" + hostName, StringComparison.OrdinalIgnoreCase))
+        string? expected = _publicOrigin ?? (hostName is null ? null : "http://" + hostName);
+        if (origin is null || expected is null || !string.Equals(origin, expected, StringComparison.OrdinalIgnoreCase))
         {
             await RespondAsync(stream, 403, "Forbidden", "text/plain", "Only the application's own page may connect."u8.ToArray()).ConfigureAwait(false);
             return false;
@@ -357,7 +495,17 @@ public sealed class RemoteBrowserServer : IDisposable
         });
         var channel = new SocketChannel(socket, MaxQueuedBytes);
         lock (_channelsLock)
+        {
+            if (_channels.Count >= _maxConnections)
+            {
+                channel.SayBye(FullReason);
+                _ = channel.Sent.ContinueWith(_ => stream.Dispose(), TaskScheduler.Default);
+                return true;
+            }
+
             _channels.Add(channel);
+        }
+
         RemotePlatform platform = _host.Connect(channel);
         _ = Task.Run(async () =>
         {

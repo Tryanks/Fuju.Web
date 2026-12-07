@@ -1,0 +1,56 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The Showcase as a server with no desktop: it opens no window of its own, and every browser that opens the address it
+    prints gets the application's main window in a page. It runs where no display is (a container, a headless server).
+
+      dotnet run                                 run it; open the printed address in a browser
+      dotnet publish -c Release -r linux-x64     one Native AOT executable, with fuju-web/ beside it
+
+    An application of your own has the same shape with the package from NuGet in place of the two imports and the
+    ProjectReference below:
+
+      <PackageReference Include="Tryanks.Fuju.Web" Version="..." />
+      <PackageReference Include="Fuju.Native.$(FujuNativeRid)" Version="(the Fuju version the package depends on)" />
+  -->
+
+  <Import Project="../../src/Tryanks.Fuju.Web/build/Tryanks.Fuju.Web.props" />
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <PublishAot>true</PublishAot>
+    <!-- No ICU: a minimal Linux image has none, and the application needs no culture data. -->
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <RootNamespace>Showcase</RootNamespace>
+    <!-- The id the application's settings are stored under (RemoteBrowserOptions.SettingsPath). -->
+    <FujuApplicationId>dev.tryanks.fuju.web.showcaseserver</FujuApplicationId>
+
+    <!-- Fuju's native library (HarfRust, which lays out the pages' text) for the runtime the build targets. -->
+    <FujuNativeRid>$(RuntimeIdentifier)</FujuNativeRid>
+    <FujuNativeRid Condition="'$(FujuNativeRid)' == ''">$(NETCoreSdkRuntimeIdentifier)</FujuNativeRid>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="../Showcase/ShowcaseShell.cs" Link="Showcase/ShowcaseShell.cs" />
+    <Compile Include="../Showcase/Pages/*.cs" Link="Showcase/Pages/%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Fuju.Fluent" Version="$(FujuVersion)" />
+    <PackageReference Include="Fuju.Icons.Fluent" Version="$(FujuVersion)" />
+    <PackageReference Include="Fuju.Native.$(FujuNativeRid)" Version="$(FujuVersion)" />
+    <ProjectReference Include="../../src/Tryanks.Fuju.Web/Tryanks.Fuju.Web.csproj" />
+  </ItemGroup>
+
+  <!-- The Showcase's Arabic font, which the Typography tab's sample is laid out in, is served to the page as well. -->
+  <ItemGroup>
+    <FujuWebFont Include="../Showcase/fonts/NotoSansArabic-Subset.ttf" />
+  </ItemGroup>
+
+  <Import Project="../../src/Tryanks.Fuju.Web/build/Tryanks.Fuju.Web.targets" />
+
+</Project>

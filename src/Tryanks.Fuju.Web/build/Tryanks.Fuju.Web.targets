@@ -100,15 +100,16 @@
   </Target>
 
   <!--
-    The application's id names its settings in the page's storage. It reaches the program as the runtime configuration
+    The application's id names its settings in the page's storage, and the directory of the settings of an application
+    that serves browsers with no desktop (RemoteBrowserServer.Run). It reaches the program as the runtime configuration
     option Tryanks.Fuju.Web.ApplicationId: FujuApplicationId, else FujuBundleIdentifier, else the assembly name.
   -->
-  <PropertyGroup Condition="'$(_FujuDomWebApplies)' == 'true'">
+  <PropertyGroup Condition="'$(_FujuDomWebApplies)' == 'true' or '$(_FujuDomWebRemoteApplies)' == 'true'">
     <_FujuDomWebAppId>$(FujuApplicationId)</_FujuDomWebAppId>
     <_FujuDomWebAppId Condition="'$(_FujuDomWebAppId)' == ''">$(FujuBundleIdentifier)</_FujuDomWebAppId>
     <_FujuDomWebAppId Condition="'$(_FujuDomWebAppId)' == ''">$(AssemblyName)</_FujuDomWebAppId>
   </PropertyGroup>
-  <ItemGroup Condition="'$(_FujuDomWebApplies)' == 'true' and '$(_FujuDomWebAppId)' != ''">
+  <ItemGroup Condition="('$(_FujuDomWebApplies)' == 'true' or '$(_FujuDomWebRemoteApplies)' == 'true') and '$(_FujuDomWebAppId)' != ''">
     <RuntimeHostConfigurationOption Include="Tryanks.Fuju.Web.ApplicationId" Value="$(_FujuDomWebAppId)" />
   </ItemGroup>
 
