@@ -15,8 +15,9 @@ public sealed class RemoteTextFieldTests
     public void AFieldsEditsReachItsBindingAndAnEditMadeOnTextTheApplicationReplacedSinceIsLeftOut()
     {
         var text = new Signal<string>("");
+        Node? node = null;
         // A binding that rewrites each edit, so the application sets the field's text after every one.
-        using var fixture = new RemoteFixture(content: () => TextField(() => text.Value, v => text.Value = v.ToUpperInvariant()).Width(200));
+        using var fixture = new RemoteFixture(content: () => node = TextField(() => text.Value, v => text.Value = v.ToUpperInvariant()).Width(200));
         (MemoryChannel channel, RemotePlatform connection) = fixture.Connect();
         fixture.Frame(connection);
 
@@ -46,6 +47,13 @@ public sealed class RemoteTextFieldTests
         Edit(fixture, connection, field, 2, 0, "x", number: 4, texts: 3);
         Assert.AreEqual("", text.Value);
         Assert.AreEqual((4, 3, ""), LastText(channel));
+
+        // The page's focus is delivered whatever text it was reported on: the user clicked the field, which nothing the
+        // application set since undoes.
+        Assert.IsFalse(node!.IsFocused);
+        connection.Receive(PageMessages.Callback(Browser.Callbacks.TextField, [field, 2, 1, 0, 0, 5, 1]));
+        fixture.Platform.DrainPosted();
+        Assert.IsTrue(node.IsFocused);
 
         // A report the protocol does not have ends the connection.
         connection.Receive(PageMessages.Callback(Browser.Callbacks.TextField, [field, 0, 0, 0, 1, 5, 4]));
