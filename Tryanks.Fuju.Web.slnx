@@ -9,4 +9,7 @@
     <Project Path="samples/Showcase/Showcase.csproj" />
     <Project Path="samples/ShowcaseDesktop/ShowcaseDesktop.csproj" />
   </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/ShowcaseHeadless/ShowcaseHeadless.csproj" />
+  </Folder>
 </Solution>
