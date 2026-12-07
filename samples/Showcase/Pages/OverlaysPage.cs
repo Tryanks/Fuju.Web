@@ -10,6 +10,7 @@ public sealed partial class OverlaysPage : Component
     [State] public partial string DialogAnswer { get; set; } = "None";
     [State] public partial bool SecondaryOpen { get; set; }
     [State] public partial int SecondaryCount { get; set; }
+    [State] public partial string Note { get; set; } = "";
 
     protected override Node Build() =>
         Column(
@@ -27,9 +28,13 @@ public sealed partial class OverlaysPage : Component
                             .TestId("tooltip-btn")
                             .ToolTip("Helpful tooltip text"),
                         Button("Open Dialog", OpenDialogAsync).TestId("dialog-btn"),
+                        Button("Note")
+                            .TestId("note-btn")
+                            .Flyout(() => TextField(() => Note, v => Note = v).AccessibleName("Note").Width(180).TestId("note-field"),
+                                FlyoutPlacement.Bottom),
                         ToggleSwitch("Secondary Window", () => SecondaryOpen, v => SecondaryOpen = v).TestId("secondary-switch")
                     ).Gap(14).AlignItems(Align.Center),
-                    Text(() => $"Menu={MenuChoice}; Dialog={DialogAnswer}; Sec={SecondaryCount}")
+                    Text(() => $"Menu={MenuChoice}; Dialog={DialogAnswer}; Sec={SecondaryCount}; Note={Note}")
                         .TextStyle(FluentTextStyles.Body)
                         .TestId("overlay-status")
                 ).Gap(14),

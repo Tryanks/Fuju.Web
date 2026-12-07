@@ -203,6 +203,22 @@ def main():
         page.mouse.move(tip_box["x"] + tip_box["width"] / 2, tip_box["y"] + tip_box["height"] / 2)
         page.wait_for_function("() => Array.from(document.querySelectorAll('.fuju-popup')).some(p => p.textContent.includes('Helpful tooltip text'))", timeout=5000)
 
+        # A text field in a flyout is a native field of the flyout's surface, owned by its place in the window's mirror;
+        # it takes keys, and when Escape closes the flyout the page's focus goes back into the window.
+        note = '.fuju-popup [data-fuju-testid="note-field"] input[data-fuju-field]'
+        click_center(page, '[data-fuju-testid="note-btn"]')
+        page.locator(note).wait_for(state="attached", timeout=5000)
+        page.wait_for_timeout(300)
+        click_center(page, note)
+        page.wait_for_function(f"() => document.activeElement === document.querySelector({note!r})", timeout=5000)
+        page.keyboard.type("hi")
+        page.wait_for_function("() => document.querySelector('[data-fuju-testid=\"overlay-status\"]')?.textContent.includes('Note=hi')", timeout=5000)
+        page.wait_for_function(f"() => {{ const f = document.querySelector({note!r}); "
+                               "return !!f.id && !!document.querySelector('.fuju-a11y [aria-owns=\"' + f.id + '\"]') && f.getAttribute('aria-label') === 'Note'; }",
+                               timeout=5000)
+        page.keyboard.press("Escape")
+        page.wait_for_function("() => !document.querySelector('[data-fuju-field]') && !!document.activeElement.closest('.fuju-main-window')", timeout=5000)
+
         # Dialog (drawn inside the window, so a served page shows it as well)
         click_center(page, '[data-fuju-testid="dialog-btn"]')
         confirm_box = text_center_when_still(page, 'body', 'Confirm')
