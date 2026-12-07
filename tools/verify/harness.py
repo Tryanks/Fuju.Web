@@ -32,6 +32,9 @@ def argument_parser():
     parser = argparse.ArgumentParser()
     parser.add_argument("site_dir")
     parser.add_argument("--browser", default=os.environ.get("FUJU_BROWSER", "chromium"), choices=BROWSERS)
+    parser.add_argument("--bare-server", action="store_true",
+                        help="the serving application has no FallbackTextSystem or ImageDecoder (tools/ShowcaseHeadless): "
+                             "the width of text the bundled fonts lack is an estimate, and the BMP sample is not decoded")
     return parser
 
 

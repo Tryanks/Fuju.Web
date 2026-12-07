@@ -40,7 +40,7 @@ def main():
     with open_app(args.site_dir, args.browser) as app:
         page = app.page
         page.locator('[data-fuju-testid="typo-cjk"]').wait_for(state="attached", timeout=15000)
-        res = check_text_spans(page, minimum=8, verbose=True, remote=app.remote)
+        res = check_text_spans(page, minimum=8, verbose=True, remote=app.remote, estimated=args.bare_server)
         items = res["items"]
         texts = [it["text"] for it in items]
         canvases = page.evaluate("() => document.querySelectorAll('.fuju-surface canvas:not(.fuju-image):not(.fuju-glyph-image)').length")

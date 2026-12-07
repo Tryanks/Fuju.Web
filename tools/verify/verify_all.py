@@ -83,7 +83,7 @@ def main():
                 json.dump(nav_boxes, f, indent=2)
 
         # 1. Typography tab
-        check_text_spans(page, remote=app.remote)
+        check_text_spans(page, remote=app.remote, estimated=args.bare_server)
         assert page.evaluate("""() => {
             const st = document.querySelector('[data-fuju-testid="typo-static"]');
             const rtl = document.querySelector('[data-fuju-testid="typo-rtl"]');
@@ -243,7 +243,10 @@ def main():
         print("GRAPHICS_LIGHT:", gfx)
         assert gfx["svgOk"], f"Missing vector SVG paths: {gfx}"
         assert gfx["svgImg"] and gfx["svgImg"][3] > 0, f"Empty svg-image canvas: {gfx}"
-        assert gfx["rasImg"] and gfx["rasImg"][3] > 0, f"Empty raster-image canvas: {gfx}"
+        if args.bare_server:
+            print("SKIPPED_BARE_SERVER: the raster image, a BMP the serving application does not decode")
+        else:
+            assert gfx["rasImg"] and gfx["rasImg"][3] > 0, f"Empty raster-image canvas: {gfx}"
         assert gfx["mutImg"] and gfx["mutImg"][3] > 0, f"Empty gfx-bitmap-canvas: {gfx}"
 
         # A path clip (an even-odd square ring, placed and scaled) inside which a rounded-rectangle clip cuts the corners:
