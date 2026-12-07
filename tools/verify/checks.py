@@ -1,5 +1,6 @@
 """Checks shared by the verification scripts."""
 
+import base64
 import sys
 
 
@@ -9,6 +10,21 @@ def get_box(page, selector):
     box = loc.bounding_box()
     assert box and box["width"] > 0 and box["height"] > 0, f"Zero box for {selector}: {box}"
     return box
+
+
+def sample_pixels(page, selector, points):
+    """The colours (r, g, b) the page shows at points given in fractions of an element's box, read from a screenshot."""
+    box = get_box(page, selector)
+    png = page.screenshot(clip={"x": box["x"], "y": box["y"], "width": box["width"], "height": box["height"]})
+    return page.evaluate("""async ([data, points]) => {
+        const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))], { type: 'image/png' }));
+        const canvas = document.createElement('canvas');
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        const context = canvas.getContext('2d');
+        context.drawImage(bitmap, 0, 0);
+        return points.map(([x, y]) => Array.from(context.getImageData(Math.floor(x * bitmap.width), Math.floor(y * bitmap.height), 1, 1).data.slice(0, 3)));
+    }""", [base64.b64encode(png).decode("ascii"), points])
 
 
 def click_center(page, selector, x_ratio=0.5, y_ratio=0.5):

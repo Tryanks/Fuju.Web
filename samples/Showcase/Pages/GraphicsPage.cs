@@ -13,6 +13,10 @@ public sealed partial class GraphicsPage : Component
     private static readonly SvgSource s_svgSample = SvgSource.FromText(
         "<svg viewBox='0 0 48 48' xmlns='http://www.w3.org/2000/svg'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0%' stop-color='#0078D4'/><stop offset='100%' stop-color='#00B7C3'/></linearGradient></defs><rect x='2' y='2' width='44' height='44' rx='10' fill='url(#g)'/><path d='M14 25 L21 32 L35 17' stroke='#FFFFFF' stroke-width='4' stroke-linecap='round' stroke-linejoin='round' fill='none'/></svg>");
 
+    // A square ring, drawn at twice its size from (-8, -8): the hole is empty by the even-odd rule (both squares wind
+    // the same way). A triangle fitted to its node, mirrored in right-to-left layout.
+    private static readonly VectorPath s_ringPath = VectorPath.Parse("M 4 4 H 26 V 26 H 4 Z M 11 11 H 19 V 19 H 11 Z", FillRule.EvenOdd);
+    private static readonly VectorPath s_cornerPath = VectorPath.Parse("M 0 0 H 22 L 0 22 Z").WithViewBox(new Rect(0, 0, 22, 22)).WithMirroredWhenRightToLeft();
     private static readonly VectorPath s_starPath = VectorPath.Parse("M 32 4 L 40 22 L 60 22 L 44 34 L 50 54 L 32 42 L 14 54 L 20 34 L 4 22 L 24 22 Z");
     private readonly Bitmap _mutableBitmap = CreateMutableBitmap(0);
 
@@ -45,12 +49,18 @@ public sealed partial class GraphicsPage : Component
                 ).Gap(14).AlignItems(Align.Center),
                 "graphics-vector-card").Grow(),
             ShowcaseShell.Card(
-                "Images, Clip, Opacity, Elevation & Mutable Bitmap",
+                "Images, Clips, Opacity, Elevation & Mutable Bitmap",
                 Column(
                     Row(
                         Column(
                             Column().Width(140).Height(60).Background(new Color(0f, 0.47f, 0.84f, 1f))
                         ).Width(72).Height(36).Clip().CornerRadius(8).Border(1, new Color(0.16f, 0.35f, 0.63f, 1f)).TestId("clip-box"),
+                        Column(
+                            Column().Width(64).Height(64).Background(new Color(0.53f, 0.09f, 0.6f, 1f))
+                        ).Width(44).Height(44).Clip(Shapes.Path(s_ringPath, new Point(-8, -8), 2)).Clip().CornerRadius(12).TestId("path-clip-box"),
+                        Column(
+                            Column().Width(44).Height(44).Background(new Color(0.53f, 0.09f, 0.6f, 1f))
+                        ).Width(44).Height(44).Direction(LayoutDirection.RightToLeft).Clip(Shapes.FittedPath(s_cornerPath)).TestId("mirrored-clip-box"),
                         Column().Width(60).Height(36).Background(new Color(0.06f, 0.54f, 0.24f, 1f)).CornerRadius(8).Opacity(0.5f).TestId("opacity-box"),
                         Column().Width(52).Height(32).Background(new Color(0.77f, 0.06f, 0.12f, 1f)).CornerRadius(6).Scale(1.1f).TestId("scale-box"),
                         Image(s_rasterSample).Width(44).Height(44).CornerRadius(6).TestId("raster-image"),

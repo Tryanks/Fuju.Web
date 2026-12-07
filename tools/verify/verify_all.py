@@ -5,7 +5,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from checks import check_text_spans, click_center, get_box, verify_text_fields_tab
+from checks import check_text_spans, click_center, get_box, sample_pixels, verify_text_fields_tab
 from harness import argument_parser, open_app
 
 
@@ -245,6 +245,26 @@ def main():
         assert gfx["svgImg"] and gfx["svgImg"][3] > 0, f"Empty svg-image canvas: {gfx}"
         assert gfx["rasImg"] and gfx["rasImg"][3] > 0, f"Empty raster-image canvas: {gfx}"
         assert gfx["mutImg"] and gfx["mutImg"][3] > 0, f"Empty gfx-bitmap-canvas: {gfx}"
+
+        # A path clip (an even-odd square ring, placed and scaled) inside which a rounded-rectangle clip cuts the corners:
+        # the purple fill shows on the ring only, not in its hole nor at a cut corner. A triangle mirrored in right-to-left
+        # layout covers the top-right half of its node, not the top-left.
+        clip_box = '[data-fuju-testid="path-clip-box"]'
+        clip_dom = page.evaluate("""(selector) => {
+            const el = document.querySelector(selector + ' > div.fuju-clip-path');
+            const id = el && el.firstElementChild && el.firstElementChild.querySelector('clipPath')?.id;
+            return { id, clip: el && getComputedStyle(el).clipPath, rule: id && document.getElementById(id).querySelector('path').getAttribute('clip-rule'),
+                     rounded: !!(el && el.querySelector(':scope > div.fuju-clip')) };
+        }""", clip_box)
+        assert clip_dom["id"] and clip_dom["id"] in (clip_dom["clip"] or "") and clip_dom["rule"] == "evenodd" and clip_dom["rounded"], f"Path clip elements: {clip_dom}"
+        ring, hole, corner = sample_pixels(page, clip_box, [(7 / 44, 0.5), (0.5, 0.5), (1.5 / 44, 1.5 / 44)])
+        purple = (135, 23, 153)
+        near = lambda c: sum(abs(a - b) for a, b in zip(c, purple)) < 40
+        print(f"PATH_CLIP: ring={ring} hole={hole} corner={corner}")
+        assert near(ring) and not near(hole) and not near(corner), f"Path clip pixels: ring={ring} hole={hole} corner={corner}"
+        mirrored_in, mirrored_out = sample_pixels(page, '[data-fuju-testid="mirrored-clip-box"]', [(40 / 44, 20 / 44), (4 / 44, 20 / 44)])
+        print(f"MIRRORED_PATH_CLIP: inside={mirrored_in} outside={mirrored_out}")
+        assert near(mirrored_in) and not near(mirrored_out), f"Mirrored path clip pixels: inside={mirrored_in} outside={mirrored_out}"
         save_shot(page, args.screenshots_dir, "06-graphics-light.png")
 
         # Mutable bitmap update

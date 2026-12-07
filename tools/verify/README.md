@@ -12,7 +12,9 @@ uv run --with playwright python3 tools/verify/verify_all.py artifacts/publish/Sh
 - `verify_all.py <wwwroot> [--screenshots-dir <dir>] [--content-hint verify]`: every Showcase tab: start-up without
   presentation canvases, DOM text width and baseline, hover changing elements in place, buttons and toggles, native
   text fields, the virtualized list under the wheel, menus, tooltips, dialogs, a secondary window, vector and bitmap
-  graphics, and the switch to the dark theme. With `--content-hint verify` the sinks also encode the content of every
+  graphics, path clips (an even-odd ring, placed and scaled, its corners cut by a rounded clip inside it: the fill
+  shows on the ring only; a triangle mirrored in right-to-left layout; read from a screenshot), and the switch to the
+  dark theme. With `--content-hint verify` the sinks also encode the content of every
   node they keep and log (as a console error, which fails the check) any that differs from what they sent before.
 - `verify_text.py <wwwroot>`: each DOM text span's width against the advance HarfRust gave it and its baseline against
   the one Fuju laid it out on, and, for every span but synthetic bold, the width the browser gave the span before the
