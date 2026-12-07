@@ -75,9 +75,10 @@ internal sealed partial class RemoteWindow : IPlatformFilePicker
     /// <inheritdoc/>
     /// <remarks>
     /// With <c>showSaveFilePicker</c>: asks where, then writes into the chosen file. Without it: <paramref name="write"/>
-    /// writes into a download the page collects, which it offers under the suggested name once written; the returned
-    /// file reads back what was saved and is read only. The browser does not tell the page whether the user kept the
-    /// download, so the result is never null for a cancel there.
+    /// writes into a download the page collects, which it offers under the suggested name once written and flushed; the
+    /// returned file reads back what was saved and is read only. A download <paramref name="write"/> fails or the token
+    /// cancels is not offered: nothing of it has reached the user's disk. The browser does not tell the page whether the
+    /// user kept the download, so the result is never null for a cancel there.
     /// </remarks>
     public async Task<FileItem?> SaveAsync(FilePickerRequest request, Func<Stream, CancellationToken, Task> write, CancellationToken cancellationToken)
     {
@@ -89,9 +90,14 @@ internal sealed partial class RemoteWindow : IPlatformFilePicker
             StorageItem[]? chosen = await PickAsync(request, cancellationToken).ConfigureAwait(true);
             if (chosen is not [FileItem file, ..])
                 return null;
+            // As the contract's default writes a file: open, write, flush, dispose.
             Stream stream = await file.OpenWriteAsync(cancellationToken).ConfigureAwait(true);
             await using (stream.ConfigureAwait(true))
+            {
                 await write(stream, cancellationToken).ConfigureAwait(true);
+                await stream.FlushAsync(cancellationToken).ConfigureAwait(true);
+            }
+
             return file;
         }
 
@@ -107,6 +113,7 @@ internal sealed partial class RemoteWindow : IPlatformFilePicker
         try
         {
             await write(download, cancellationToken).ConfigureAwait(true);
+            await download.FlushAsync(cancellationToken).ConfigureAwait(true);
             cancellationToken.ThrowIfCancellationRequested();
         }
         catch
