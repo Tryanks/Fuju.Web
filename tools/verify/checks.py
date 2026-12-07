@@ -779,7 +779,9 @@ def verify_scrolled_text_area_keys(app):
 
 
 def verify_settings(app, settings_prefix):
-    """A setting is written to the page's storage under the application's id and read back after a reload."""
+    """A setting is written to the page's storage under the application's id and read back after a reload. On a served
+    page the setting is the application's: the page's storage has none of it, and the page reloaded (a new window of the
+    application) reads it back."""
     page = app.page
     clear_primary(page)
     focus_field(page, PRIMARY)
@@ -789,9 +791,12 @@ def verify_settings(app, settings_prefix):
     page.wait_for_function("() => document.querySelector('[data-fuju-testid=\"tf-state\"]').textContent.includes('Saved=[note-7]')", timeout=5000)
     stored = page.evaluate("() => Object.fromEntries(Object.keys(localStorage).map(k => [k, localStorage.getItem(k)]))")
     key = settings_prefix + ".settings.note"
-    assert stored.get(key) is not None and "note-7" in stored[key], f"{key} not written: {stored}"
+    if app.remote:
+        assert not any("note-7" in v for v in stored.values()), f"A served page stored the application's setting: {stored}"
+    else:
+        assert stored.get(key) is not None and "note-7" in stored[key], f"{key} not written: {stored}"
     page.reload(wait_until="domcontentloaded")
     app.wait_started()
     click_center(page, '[data-fuju-testid="tab-textfields"]')
     page.wait_for_function("() => document.querySelector('[data-fuju-testid=\"tf-state\"]')?.textContent.includes('Saved=[note-7]')", timeout=10000)
-    print(f"SETTINGS_PASS {key}={stored[key]!r} read back after a reload")
+    print(f"SETTINGS_PASS {'the application' if app.remote else key + '=' + repr(stored[key])} read back after a reload")

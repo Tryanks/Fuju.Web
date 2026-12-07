@@ -26,10 +26,7 @@ def main():
         verify_field_focused_as_it_is_disabled(app)
         verify_window_blur_order(app)
         verify_scrolled_text_area_keys(app)
-        if app.remote:
-            print("SKIPPED_REMOTE: settings: a served page stores no settings yet")
-        else:
-            verify_settings(app, SETTINGS_PREFIX)
+        verify_settings(app, SETTINGS_PREFIX)
         verify_focused_field_removal(app, "tab-typography")
         app.assert_clean()
         print(f"TEXT_FIELDS_PASS browser={args.browser}")
