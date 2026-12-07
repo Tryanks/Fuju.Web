@@ -178,8 +178,9 @@ public sealed class RemoteBrowserServer : IDisposable
     // that the process does not end before the connections have sent them.
     private void OnApplicationEnded() => Stop(RemoteHost.EndedReason);
 
-    // The process ends without the application having ended (Environment.Exit, or SIGTERM, which ends a .NET process
-    // without stopping the application's session): the pages are told that the application has ended all the same.
+    // The process ends without the application having ended, which .NET reports for Environment.Exit called by the
+    // application's code: the pages are told that the application has ended all the same. A signal (SIGTERM, SIGINT)
+    // ends these processes without it, and a page then finds its connection gone and tries the address again.
     private void OnProcessExit(object? sender, EventArgs e) => Stop(RemoteHost.EndedReason);
 
     private void Stop(string reason)
