@@ -368,7 +368,7 @@ users. Treat the address as a password, serve it over TLS (below), and put any l
 ### On Linux
 
 The `linux-x64` and `linux-arm64` executables need only the C library: `ldd` lists `libc.so.6`, `libm.so.6` and
-`libgcc_s.so.1`, and a running server with pages connected maps nothing else (no OpenSSL, ICU, fontconfig, FreeType,
+`libgcc_s.so.1`, and a running `linux-arm64` server with pages connected maps nothing else (no OpenSSL, ICU, fontconfig, FreeType,
 X11 or Wayland). They need a glibc at least as new as the one they were built against, so build on (or in a container
 of) the oldest system you deploy to. Fuju's `linux-x64` native library is built for x86-64-v3 (AVX2: Intel Haswell,
 AMD Excavator and later). A container needs nothing but a base image with glibc:
@@ -386,13 +386,13 @@ Measured with `samples/ShowcaseServer` published with Native AOT:
 
 | | `linux-arm64` | `linux-x64` | `osx-arm64` |
 |---|---|---|---|
-| Executable | 9.05 MiB (9,486,784 bytes) | LINUX_X64_SIZE | 8.06 MiB (8,446,288 bytes); the desktop sample with the server is 8.83 MiB |
+| Executable | 9.05 MiB (9,486,784 bytes) | 9.62 MiB (10,087,344 bytes) | 8.06 MiB (8,446,288 bytes); the desktop sample with the server is 8.83 MiB |
 | `fuju-web/` | 568 KB | 568 KB | 568 KB |
-| Memory, idle with no page / two pages | 29 MB / 29 MB resident | LINUX_X64_RSS | |
-| Processor time in 60 s, no page / an idle page | 0.00 s / 0.00 s | LINUX_X64_CPU | 0.00 s / 0.01 s |
+| Memory, idle with no page / two pages | 29 MB / 29 MB resident | not measured | |
+| Processor time in 60 s, no page / an idle page | 0.00 s / 0.00 s | not measured | 0.00 s / 0.01 s |
 
-(`linux-arm64` and `linux-x64` in `ubuntu:26.04` containers with no fonts and no libssl, `linux-x64` emulated on an
-arm64 Mac; the browsers on the host.)
+(`linux-arm64` run in an `ubuntu:26.04` container with no fonts and no libssl, driven from browsers on the host. The
+`linux-x64` executable was built and its `ldd` read, but not run: the x86-64 emulation it was tried in has no AVX2.)
 
 ## How it draws
 
