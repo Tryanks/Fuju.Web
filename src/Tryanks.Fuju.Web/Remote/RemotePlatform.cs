@@ -20,10 +20,9 @@ namespace Tryanks.Fuju.Web.Remote;
 /// (<see cref="MaxQueuedPageBytes"/>): past it the connection ends, as it does when the page does not take what the
 /// application sends. When the page leaves (<see cref="Disconnected"/>) its windows are closed.
 /// </remarks>
-internal sealed partial class RemotePlatform : IPlatform, IPlatformUriLauncher, IPlatformNotifications, IPlatformStorageAccess
+internal sealed partial class RemotePlatform : IPlatform, IPlatformUriLauncher, IPlatformNotifications
 {
     private static readonly Task<bool> s_refused = Task.FromResult(false);
-    private static readonly Task<StorageItem?> s_noItem = Task.FromResult<StorageItem?>(null);
     private static readonly object s_disconnect = new();
 
     /// <summary>
@@ -126,18 +125,13 @@ internal sealed partial class RemotePlatform : IPlatform, IPlatformUriLauncher, 
 
     /// <summary>
     /// No notification is shown for a page, as in WebAssembly, whose platform shows none: the page's own Notification
-    /// API is not offered, and the application's computer does not show one on the page's behalf.
+    /// API is not offered, and the application's computer does not show one on the page's behalf, which it would were
+    /// this platform not to answer (the core asks the application's platform for a service the window's lacks).
     /// </summary>
     public bool CanShowNotifications => false;
 
     /// <inheritdoc/>
     public IPlatformNotification? ShowNotification(string title, string? body, INotificationEvents events) => null;
-
-    /// <summary>
-    /// None: a page's files are handles that belong to it and end with the connection, so none is remembered
-    /// (<see cref="StorageItem.Remember"/> is null), and the application's computer restores none for the page.
-    /// </summary>
-    public Task<StorageItem?> RestoreAsync(string token, CancellationToken cancellationToken) => s_noItem;
 
     /// <inheritdoc/>
     public IPlatformWindow CreateWindow(in WindowOptions options, IWindowEvents events)
