@@ -88,6 +88,14 @@ directory alike; its WebAssembly build targets stay inert. `samples/ShowcaseDesk
   The page's pointer, wheel, keys and focus come back the same way. Each page has its own window, size and pixel
   ratio; what the application keeps outside its components (a `Signal<T>` in a static field, a model object) is shared
   by every window, desktop and browser, and what a component keeps (`[State]`) belongs to its window.
+- **Popups and accessibility.** Menus, context menus, tooltips, flyouts and the lists and pickers of controls open
+  as surfaces of their own over the window, as in WebAssembly (a submenu over its menu, a secondary window's over
+  that window); the application places them, the page having reported where each window is in its viewport, and a
+  click elsewhere in the page dismisses them. The window's accessibility tree, its popups' content in it, goes to the
+  page when it changes and is mirrored as the "Accessibility" section says, with the same focus and actions; a text
+  field Fuju draws itself (a served page has no native fields yet) is an element of its role in the mirror, and while
+  it has the focus the window's hidden input, which takes the text, has the page's focus, named after the field (so
+  Chromium's tree shows the field twice then).
 - **Frames.** The page's animation frame is the clock: the window asks for a frame, the page answers at its next
   animation frame after applying what it has received, and only then is the frame painted, so frames never queue. A
   connection that falls 64 MB behind is closed.
@@ -110,8 +118,7 @@ directory alike; its WebAssembly build targets stay inert. `samples/ShowcaseDesk
   much and an ASP.NET Core framework reference.
 
 Not yet in a served page: native text fields (Fuju draws its own text fields, which take typed text but no input
-method's composition), popups (menus, tooltips and flyouts do not open; dialogs, drawn inside the window, do), the
-accessibility mirror, the clipboard, file pickers, opening links, settings storage (nothing is saved), input methods,
+method's composition), the clipboard, file pickers, opening links, settings storage (nothing is saved), input methods,
 and the synchronous answer whether a key was handled (keys go to the application asynchronously; the page itself
 keeps the browser from acting on Tab, Enter, Backspace, Delete, the arrow and paging keys and the primary modifier
 with Z or Y). A secondary window opens in the same page, over the main one.

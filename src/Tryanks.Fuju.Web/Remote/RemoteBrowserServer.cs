@@ -27,8 +27,8 @@ namespace Tryanks.Fuju.Web.Remote;
 /// computer the page is not a secure context.
 /// </para>
 /// <para>
-/// Not yet shown in a page: native text fields (Fuju draws its own), popups (menus, tooltips, flyouts do not open),
-/// the accessibility mirror, the clipboard, file pickers, opening links, settings and input methods.
+/// Not yet shown in a page: native text fields (Fuju draws its own), the clipboard, file pickers, opening links,
+/// settings and input methods. Popups open, and the accessibility mirror is the page's, as in WebAssembly.
 /// </para>
 /// </remarks>
 public sealed class RemoteBrowserServer : IDisposable
