@@ -78,6 +78,30 @@ internal static class RemoteProtocol
     /// <summary>u8 level (0 information, 1 warning, 3 error), text: a line for the page's console.</summary>
     public const byte Log = 12;
 
+    // ---- Popups and the accessibility mirror (RemotePopup, RemoteAccessibility): kinds 30 to 39 each way ----
+
+    /// <summary>
+    /// i32 popup, i32 owner (a window or a popup), f32 left, top, width, height in the page's viewport, i32 z-index, u8
+    /// opaque: a popup, hidden until <see cref="PopupShow"/>.
+    /// </summary>
+    public const byte PopupCreate = 30;
+
+    /// <summary>i32 popup, f32 left, top, width, height in the page's viewport.</summary>
+    public const byte PopupMove = 31;
+
+    /// <summary>i32 popup: its first frame has been sent, and it is shown once applied.</summary>
+    public const byte PopupShow = 32;
+
+    /// <summary>i32 popup.</summary>
+    public const byte PopupDestroy = 33;
+
+    /// <summary>
+    /// From the page: i32 window, f64 left, top, width, height of its surface in the page's viewport, the viewport's
+    /// width and height. Sent when the window is created and whenever its place or the viewport changes, so that a
+    /// popup is placed without asking the page.
+    /// </summary>
+    public const byte WindowViewport = 30;
+
     /// <summary>The header of <see cref="Frame"/>; the operations start here.</summary>
     public const int FrameHeader = 16;
 

@@ -77,6 +77,7 @@
       const strings = staged;
       staged = [];
       sendCallback(slot, args, strings);
+      if (slot === core.RESIZE) reportViewport(args[0]);
       return slot === core.KEY && strings.length === 2 && keyPrevented(strings[0], strings[1], args[4]) ? 1 : 0;
     },
     writeStrings(strings) {
@@ -206,9 +207,69 @@
     case BYE:
       end(readString(dv, 1)[0]);
       return null;
+    case POPUP_CREATE: case POPUP_MOVE: case POPUP_SHOW: case POPUP_DESTROY:
+      return handleSurface(kind, dv, buffer);
     default:
       throw new Error('A message of an unknown kind: ' + kind);
     }
+  }
+
+  // ---- Popups and the accessibility mirror (RemoteProtocol.cs, kinds 30 to 39 each way) ----
+  //
+  // A popup is placed by the application, which knows where its owner is because the page reports where each window's
+  // surface is in the viewport (on creation, on a resize, when the viewport changes). The mirror is the window's
+  // accessibility tree as JSON, reconciled by the core as in WebAssembly.
+
+  const POPUP_CREATE = 30, POPUP_MOVE = 31, POPUP_SHOW = 32, POPUP_DESTROY = 33;
+  const WINDOW_VIEWPORT = 30;
+
+  function reportViewport(id) {
+    const w = core.windows.get(id);
+    if (!w || w.closed || w.isPopup) return;
+    const r = core.viewportRect(id);
+    const dv = new DataView(new ArrayBuffer(1 + 4 + 6 * 8));
+    dv.setUint8(0, WINDOW_VIEWPORT);
+    dv.setInt32(1, id, true);
+    for (let i = 0; i < 6; i++) dv.setFloat64(5 + i * 8, Number.isFinite(r[i]) ? r[i] : 0, true);
+    send(dv.buffer);
+  }
+
+  let viewportPending = false;
+  function viewportChanged() {
+    if (viewportPending) return;
+    viewportPending = true;
+    requestAnimationFrame(() => {
+      viewportPending = false;
+      for (const id of core.windows.keys()) reportViewport(id);
+    });
+  }
+  window.addEventListener('resize', viewportChanged);
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', viewportChanged);
+
+  function handleSurface(kind, dv, buffer) {
+    const id = dv.getInt32(1, true);
+    switch (kind) {
+    case POPUP_CREATE: {
+      const ownerId = dv.getInt32(5, true);
+      const left = dv.getFloat32(9, true), top = dv.getFloat32(13, true), width = dv.getFloat32(17, true), height = dv.getFloat32(21, true);
+      const zIndex = dv.getInt32(25, true), opaque = dv.getUint8(29);
+      const m = core.guard(() => core.createPopup(id, ownerId, left, top, width, height, zIndex, opaque));
+      if (m) core.deliver(() => core.call(core.RESIZE, id, m[0], m[1], m[2], m[3], m[4]));
+      break;
+    }
+    case POPUP_MOVE: {
+      const m = core.guard(() => core.movePopup(id, dv.getFloat32(5, true), dv.getFloat32(9, true), dv.getFloat32(13, true), dv.getFloat32(17, true)));
+      if (m) core.deliver(() => core.call(core.RESIZE, id, m[0], m[1], m[2], m[3], m[4]));
+      break;
+    }
+    case POPUP_SHOW:
+      core.showPopup(id);
+      break;
+    case POPUP_DESTROY:
+      core.guard(() => core.destroyPopup(id));
+      break;
+    }
+    return null;
   }
 
   // ---- The connection ----
@@ -216,6 +277,7 @@
   function end(reason) {
     if (ended) return;
     ended = true;
+    for (const id of Array.from(core.popups.keys())) core.guard(() => core.destroyPopup(id));
     for (const id of Array.from(core.windows.keys())) core.guard(() => core.destroyWindow(id));
     host.removeAttribute('data-fuju-loading');
     host.setAttribute('data-fuju-exited', '');

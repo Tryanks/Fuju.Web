@@ -215,19 +215,16 @@ def main():
         page.wait_for_timeout(120)
         save_shot(page, args.screenshots_dir, "05-overlays.png")
 
-        if app.remote:
-            skipped(app, "menu and tooltip", "a served page does not open popups yet")
-        else:
-            click_center(page, '[data-fuju-testid="menu-btn"]')
-            page.locator('.fuju-popup').first.wait_for(state="attached", timeout=5000)
-            action_a = text_center_when_still(page, '.fuju-popup', 'Action A')
-            page.mouse.click(action_a["x"], action_a["y"])
-            page.wait_for_function("() => document.querySelector('[data-fuju-testid=\"overlay-status\"]')?.textContent.includes('Menu=Action A')", timeout=5000)
+        click_center(page, '[data-fuju-testid="menu-btn"]')
+        page.locator('.fuju-popup').first.wait_for(state="attached", timeout=5000)
+        action_a = text_center_when_still(page, '.fuju-popup', 'Action A')
+        page.mouse.click(action_a["x"], action_a["y"])
+        page.wait_for_function("() => document.querySelector('[data-fuju-testid=\"overlay-status\"]')?.textContent.includes('Menu=Action A')", timeout=5000)
 
-            # ToolTip
-            tip_box = get_box(page, '[data-fuju-testid="tooltip-btn"]')
-            page.mouse.move(tip_box["x"] + tip_box["width"] / 2, tip_box["y"] + tip_box["height"] / 2)
-            page.wait_for_function("() => Array.from(document.querySelectorAll('.fuju-popup')).some(p => p.textContent.includes('Helpful tooltip text'))", timeout=5000)
+        # ToolTip
+        tip_box = get_box(page, '[data-fuju-testid="tooltip-btn"]')
+        page.mouse.move(tip_box["x"] + tip_box["width"] / 2, tip_box["y"] + tip_box["height"] / 2)
+        page.wait_for_function("() => Array.from(document.querySelectorAll('.fuju-popup')).some(p => p.textContent.includes('Helpful tooltip text'))", timeout=5000)
 
         # Dialog (drawn inside the window, so a served page shows it as well)
         click_center(page, '[data-fuju-testid="dialog-btn"]')
@@ -316,7 +313,7 @@ def main():
         save_shot(page, args.screenshots_dir, "07-graphics-dark.png")
 
         app.assert_clean()
-        skipped_note = " textfields=skipped menu+tooltip=skipped (served page)" if app.remote else " textfields=ok"
+        skipped_note = " textfields=skipped (served page)" if app.remote else " textfields=ok"
         print(f"SHOWCASE_PASS browser={args.browser} tabs=7 theme=dark graphics=ok list_virtualized=ok{skipped_note} typography=ok")
 
 

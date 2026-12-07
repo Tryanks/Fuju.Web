@@ -18,7 +18,7 @@ namespace Tryanks.Fuju.Web.Remote;
 /// for the UI thread; a message that is not one of the protocol's ends the connection there, so nothing the page sends
 /// can throw on the UI thread. When the page leaves (<see cref="Disconnected"/>) its windows are closed.
 /// </remarks>
-internal sealed class RemotePlatform : IPlatform, IPlatformUriLauncher, IPlatformNotifications, IPlatformStorageAccess
+internal sealed partial class RemotePlatform : IPlatform, IPlatformUriLauncher, IPlatformNotifications, IPlatformStorageAccess
 {
     private static readonly Task<bool> s_refused = Task.FromResult(false);
     private static readonly Task<StorageItem?> s_noItem = Task.FromResult<StorageItem?>(null);
@@ -135,6 +135,7 @@ internal sealed class RemotePlatform : IPlatform, IPlatformUriLauncher, IPlatfor
                 RemoteProtocol.Hello => PageMessageReader.ReadHello(message),
                 RemoteProtocol.Callback => (object?)PageMessageReader.ReadCallback(message) ?? s_disconnect,
                 RemoteProtocol.FrameRefused => new FrameRefusal(PageMessageReader.ReadFrameRefused(message)),
+                RemoteProtocol.WindowViewport => ReadWindowViewport(message),
                 _ => throw new RemoteProtocolException("A message of an unknown kind."),
             };
         }
@@ -184,10 +185,18 @@ internal sealed class RemotePlatform : IPlatform, IPlatformUriLauncher, IPlatfor
                 case PageCallback callback:
                     if (_opened && _windows.TryGetValue(callback.Int(0), out RemoteWindow? window))
                         window.Deliver(callback);
+                    else if (_opened)
+                        DeliverToPopup(callback);
                     break;
                 case FrameRefusal refusal:
                     if (_windows.TryGetValue(refusal.Surface, out RemoteWindow? refused))
                         refused.OnFrameRefused();
+                    else
+                        OnPopupFrameRefused(refusal.Surface);
+                    break;
+                case WindowViewport viewport:
+                    if (_windows.TryGetValue(viewport.Window, out RemoteWindow? placed))
+                        placed.OnViewport(viewport);
                     break;
                 case Failure failure:
                     End("The page sent a message this application does not understand: " + failure.Reason);
@@ -251,6 +260,7 @@ internal sealed class RemotePlatform : IPlatform, IPlatformUriLauncher, IPlatfor
     {
         foreach (RemoteWindow window in _windows.Values.ToArray())
             window.RebuildPresentation();
+        RebuildPopups();
     }
 
     internal void Send(ReadOnlySpan<byte> message)
