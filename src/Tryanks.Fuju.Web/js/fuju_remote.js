@@ -67,6 +67,7 @@
     'Home', 'End', 'PageUp', 'PageDown']);
   function keyPrevented(code, key, modifiers) {
     if (key === 'Process' || key === 'Dead') return false;
+    if (core.isNativeFieldTarget(document.activeElement)) return fieldKeyPrevented(code, key);
     if (PREVENTED.has(code) || PREVENTED.has(key)) return true;
     const primary = core.isApple() ? (modifiers & 8) !== 0 : (modifiers & 2) !== 0;
     return primary && (code === 'KeyZ' || code === 'KeyY');
@@ -76,6 +77,7 @@
     call(slot, ...args) {
       const strings = staged;
       staged = [];
+      if (slot === core.TEXT_FIELD) return reportField(args, strings);
       sendCallback(slot, args, strings);
       return slot === core.KEY && strings.length === 2 && keyPrevented(strings[0], strings[1], args[4]) ? 1 : 0;
     },
@@ -87,6 +89,182 @@
       return false;
     },
   };
+
+  // ==== Native text fields (Remote/RemoteTextFields.cs, which says what the counts are for) ====
+
+  const FIELD_CREATE = 20, FIELD_UPDATE = 21, FIELD_TEXT = 22, FIELD_SELECTION = 23, FIELD_FOCUS = 24, FIELD_DESTROY = 25;
+  // The most edits of a field kept for the application to read; a text set on older ones keeps what the page holds.
+  const FIELD_LOG = 512;
+  let fieldReports = 0;     // the field reports sent, which number them
+  let fieldFocusReport = 0; // the number of the last report of a field's focus
+  // Per field: the texts the application has set, the text as reported, the edits it has not read yet (each with
+  // what it removed, to be undone), the number of the field's last report and of the last edit no longer kept.
+  const fieldStates = new Map();
+
+  function fieldState(id) {
+    let s = fieldStates.get(id);
+    if (!s) fieldStates.set(id, s = { texts: 0, text: '', log: [], last: 0, lost: 0 });
+    return s;
+  }
+
+  // Keys on a field act in the field without asking the application, which leaves its editing keys to it: only Tab,
+  // which moves Fuju's focus, is kept from the browser.
+  function fieldKeyPrevented(code, key) {
+    return code === 'Tab' || key === 'Tab';
+  }
+
+  // A field's callback from the core: numbered and stamped with the texts set, each edit kept until the application
+  // has read it; an insertion longer than a callback's string goes as several edits, never splitting a surrogate pair.
+  function reportField(args, strings) {
+    const [id, kind, a, b] = args;
+    const s = fieldState(id);
+    const send = (x, y, length, text) => {
+      const number = ++fieldReports;
+      if (kind === 2) fieldFocusReport = number;
+      else s.last = number;
+      sendCallback(core.TEXT_FIELD, [id, kind, x, y, length, number, s.texts], text === null ? [] : [text]);
+      return number;
+    };
+    if (kind !== 0) {
+      send(a, b, 0, null);
+      return 0;
+    }
+    const inserted = strings[0] || '';
+    let removed = s.text.slice(a, a + b), removedLength = b, at = a, from = 0;
+    s.text = s.text.slice(0, a) + inserted + s.text.slice(a + b);
+    do {
+      let to = Math.min(inserted.length, from + MAX_STRING);
+      if (to < inserted.length && to > from + 1 && (inserted.charCodeAt(to - 1) & 0xfc00) === 0xd800) to--;
+      const piece = inserted.slice(from, to);
+      s.log.push({ number: send(at, removedLength, piece.length, piece), start: at, removed, inserted: piece });
+      if (s.log.length > FIELD_LOG) s.lost = s.log.shift().number;
+      at += piece.length;
+      removed = '';
+      removedLength = 0;
+      from = to;
+    } while (from < inserted.length);
+    return 0;
+  }
+
+  // Reports a field's callback the core queued while it was busy, stamped as it was made.
+  function flushFieldReports() {
+    while (core.queue.length > 0 && core.busy === 0) core.deliver(core.queue.shift());
+  }
+
+  // What the application has read needs no undoing.
+  function fieldRead(s, seen) {
+    while (s.log.length > 0 && s.log[0].number <= seen) s.log.shift();
+  }
+
+  // Where a position of the text before the replacement of [start, end) by `length` units is after it.
+  function mapPosition(position, start, end, length) {
+    return position < start ? position : position >= end ? position + length - (end - start) : start + length;
+  }
+
+  // Text the application set, its `texts`th, having read the page's reports up to `seen`. Edits of the field it had not
+  // read stay: the page applies the application's change of the text it had (the part it replaced, moved past those
+  // edits) to what it holds, and reports the result as an edit of the application's text.
+  function setFieldText(id, texts, seen, text) {
+    flushFieldReports();
+    const s = fieldState(id);
+    fieldRead(s, seen);
+    const unread = s.log, lost = seen < s.lost;
+    const f = core.fields.get(id);
+    s.texts = texts;
+    s.log = [];
+    s.text = text;
+    if (unread.length === 0 || !f || f.disposed || !f.el) {
+      core.guard(() => core.setFieldText(id, text));
+      return;
+    }
+    const held = f.el.value;
+    let [anchor, caret] = core.getFieldSelection(f.el);
+    let next = held;
+    if (!lost) {
+      let before = held;
+      for (let i = unread.length - 1; i >= 0; i--) {
+        const e = unread[i];
+        before = before.slice(0, e.start) + e.removed + before.slice(e.start + e.inserted.length);
+      }
+      const common = Math.min(before.length, text.length);
+      let prefix = 0, suffix = 0;
+      while (prefix < common && before.charCodeAt(prefix) === text.charCodeAt(prefix)) prefix++;
+      while (suffix < common - prefix && before.charCodeAt(before.length - 1 - suffix) === text.charCodeAt(text.length - 1 - suffix)) suffix++;
+      const replacement = text.slice(prefix, text.length - suffix);
+      // Letters typed where the replaced part starts or ends stay outside it.
+      let start = prefix, end = before.length - suffix;
+      for (const e of unread) {
+        const removedEnd = e.start + e.removed.length, delta = e.inserted.length - e.removed.length;
+        start = start < e.start ? start : start >= removedEnd ? start + delta : e.start + e.inserted.length;
+        end = end <= e.start ? end : end >= removedEnd ? end + delta : e.start;
+        if (end < start) end = start;
+      }
+      next = held.slice(0, start) + replacement + held.slice(end);
+      anchor = mapPosition(anchor, start, end, replacement.length);
+      caret = mapPosition(caret, start, end, replacement.length);
+    }
+    core.guard(() => {
+      core.setFieldText(id, text);
+      f.suppressSelection = true;
+      if (f.el.value !== next) f.el.value = next;
+      core.setFieldSelectionDom(f.el, anchor, caret);
+      f.suppressSelection = false;
+    });
+    // The application's selection was of its text: the field's is reported, as is what it holds if that differs.
+    f.selStart = f.selEnd = -1;
+    if (f.value !== next) core.reportFieldDiff(f);
+    else core.reportFieldSelection(f);
+  }
+
+  function readField(dv, buffer, kind) {
+    const id = dv.getInt32(1, true);
+    switch (kind) {
+    case FIELD_CREATE:
+      fieldStates.set(id, { texts: 0, text: '', log: [], last: 0, lost: 0 });
+      core.guard(() => core.createField(id, dv.getInt32(5, true), dv.getInt32(9, true)));
+      return null;
+    case FIELD_UPDATE: {
+      const purpose = dv.getUint8(5), flags = dv.getUint16(6, true), lengthLimit = dv.getInt32(8, true), weight = dv.getUint16(12, true);
+      const fg = dv.getUint32(14, true), selection = dv.getUint32(18, true), caretColor = dv.getUint32(22, true), alignment = dv.getUint8(26);
+      const fontSize = dv.getFloat32(27, true), lineHeight = dv.getFloat32(31, true);
+      const [family, at] = readString(dv, 35), [language] = readString(dv, at);
+      core.guard(() => core.updateField(id, purpose, flags, lengthLimit, weight, fg, selection, caretColor, alignment, fontSize, lineHeight,
+        family, language));
+      return null;
+    }
+    case FIELD_TEXT: {
+      const length = dv.getInt32(13, true);
+      if (length < 0 || 17 + length * 2 > buffer.byteLength) throw new Error('A text shorter than it says');
+      const units = new Uint16Array(buffer.slice(17, 17 + length * 2));
+      let text = '';
+      for (let i = 0; i < units.length; i += 8192) text += String.fromCharCode.apply(null, units.subarray(i, i + 8192));
+      setFieldText(id, dv.getInt32(5, true), dv.getInt32(9, true), text);
+      return null;
+    }
+    case FIELD_SELECTION: {
+      const s = fieldState(id), seen = dv.getInt32(5, true);
+      fieldRead(s, seen);
+      // The user has moved the selection or edited since the application read the field: theirs stays.
+      if (s.last <= seen) core.guard(() => core.setFieldSelection(id, dv.getInt32(9, true), dv.getInt32(13, true)));
+      return null;
+    }
+    case FIELD_FOCUS: {
+      const seen = dv.getInt32(5, true);
+      fieldRead(fieldState(id), seen);
+      // The user has moved the focus between fields since the application read it: theirs stays.
+      if (fieldFocusReport <= seen) core.guard(() => core.setFieldFocused(id, dv.getUint8(9) !== 0));
+      return null;
+    }
+    case FIELD_DESTROY:
+      fieldStates.delete(id);
+      core.guard(() => core.destroyField(id));
+      return null;
+    default:
+      throw new Error('A message of an unknown kind: ' + kind);
+    }
+  }
+
+  // ==== End of native text fields ====
 
   // ---- From the application, applied in order; registering a face holds what follows until the page has it ----
 
@@ -129,6 +307,7 @@
   function handle(buffer) {
     const dv = new DataView(buffer);
     const kind = dv.getUint8(0);
+    if (kind >= FIELD_CREATE && kind <= 29) return readField(dv, buffer, kind);
     switch (kind) {
     case WELCOME: {
       const count = dv.getUint16(3, true);

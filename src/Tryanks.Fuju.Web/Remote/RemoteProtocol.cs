@@ -78,6 +78,29 @@ internal static class RemoteProtocol
     /// <summary>u8 level (0 information, 1 warning, 3 error), text: a line for the page's console.</summary>
     public const byte Log = 12;
 
+    // ---- Native text fields (RemoteTextFields); see there for the counts the page and the application keep ----
+
+    /// <summary>i32 field, i32 surface, i32 window the field's keys go to.</summary>
+    public const byte FieldCreate = 20;
+
+    /// <summary>
+    /// i32 field, u8 purpose, u16 flags, i32 length limit, u16 weight, u32 foreground, selection and caret colours
+    /// (0xRRGGBBAA), u8 alignment, f32 font size, f32 line height, CSS family, language (<c>DomFieldStyle</c>).
+    /// </summary>
+    public const byte FieldUpdate = 21;
+
+    /// <summary>i32 field, i32 text count, i32 reports read, i32 count of UTF-16 units and the units.</summary>
+    public const byte FieldText = 22;
+
+    /// <summary>i32 field, i32 reports read, i32 anchor, i32 caret.</summary>
+    public const byte FieldSelection = 23;
+
+    /// <summary>i32 field, i32 reports read, u8 focused.</summary>
+    public const byte FieldFocus = 24;
+
+    /// <summary>i32 field.</summary>
+    public const byte FieldDestroy = 25;
+
     /// <summary>The header of <see cref="Frame"/>; the operations start here.</summary>
     public const int FrameHeader = 16;
 
@@ -116,6 +139,7 @@ internal static class RemoteProtocol
         Browser.Callbacks.Focus => 2,
         Browser.Callbacks.CloseRequested => 1,
         Browser.Callbacks.State => 2,
+        Browser.Callbacks.TextField => 7,
         _ => -1,
     };
 }

@@ -12,7 +12,7 @@ namespace Tryanks.Fuju.Web.Remote;
 /// A window of <see cref="RemotePlatform"/>: an element of the page, painted through a <see cref="DomPaintSink"/> whose
 /// frames and bitmaps go to the page, and paced by it (<see cref="RemoteProtocol"/>).
 /// </summary>
-internal sealed class RemoteWindow : IPlatformWindow
+internal sealed class RemoteWindow : IPlatformWindow, IPlatformNativeTextFields
 {
     private readonly RemotePlatform _platform;
     private readonly IWindowEvents _events;
@@ -140,6 +140,13 @@ internal sealed class RemoteWindow : IPlatformWindow
         _writer.Start(RemoteProtocol.TextInput).I32(Id).U8(state.IsActive ? 1 : 0).U8((int)state.Purpose)
             .F32(caret.X).F32(caret.Y).F32(caret.Width).F32(caret.Height);
         _platform.Send(_writer.Written);
+    }
+
+    /// <summary>A field the page holds as an <c>&lt;input&gt;</c> or <c>&lt;textarea&gt;</c> (<see cref="RemoteTextFields"/>).</summary>
+    public IPlatformNativeTextField? CreateTextField(INativeTextFieldClient client)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        return _closed ? null : _platform.Fields.Create(Id, Id, client);
     }
 
     /// <inheritdoc/>

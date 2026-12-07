@@ -36,6 +36,7 @@ internal sealed class RemotePlatform : IPlatform, IPlatformUriLauncher, IPlatfor
     private PageHello _hello = new(0, RemoteProtocol.PageFlags.None, 0, 0, 0, 0, 1);
     private bool _opened;
     private bool _ended;
+    private RemoteTextFields? _fields;
 
     internal RemotePlatform(RemoteHost host, IRemoteChannel channel)
     {
@@ -49,6 +50,9 @@ internal sealed class RemotePlatform : IPlatform, IPlatformUriLauncher, IPlatfor
 
     /// <summary>Whether the connection has ended (the page left, or the application closed its window).</summary>
     public bool HasEnded => _ended;
+
+    /// <summary>The page's native text fields.</summary>
+    internal RemoteTextFields Fields => _fields ??= new RemoteTextFields(this);
 
     /// <summary>The windows open on this page.</summary>
     public IReadOnlyCollection<RemoteWindow> Windows => _windows.Values;
@@ -180,6 +184,10 @@ internal sealed class RemotePlatform : IPlatform, IPlatformUriLauncher, IPlatfor
             {
                 case PageHello hello:
                     OnHello(hello);
+                    break;
+                case PageCallback { Slot: Browser.Callbacks.TextField } field:
+                    if (_opened)
+                        Fields.Deliver(field);
                     break;
                 case PageCallback callback:
                     if (_opened && _windows.TryGetValue(callback.Int(0), out RemoteWindow? window))
