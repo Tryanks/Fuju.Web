@@ -21,8 +21,9 @@ uv run --with playwright python3 tools/verify/verify_all.py 'http://127.0.0.1:<p
 `verify_all.py` skips the native text fields (the page has none yet), and `check_text_spans` reports instead of
 failing a span in the browser's fonts whose natural width differs by up to 15% from the desktop text system's (the
 span is drawn at the latter). `verify_accessibility.py` takes a text field Fuju draws, there being no native field, for
-the mirror's element of its role, whose focus the window's hidden input has, named after it, and skips the checks of
-native fields (a number box's field, typing and a composition in a field). `verify_textfields.py` checks what such a
+the mirror's element of its role, whose focus the window's hidden input has, named after it (typing into it keeps
+that focus and every mirror element), and skips the checks of native fields (a number box's field, a composition in a
+field). `verify_textfields.py` checks what such a
 page does not have.
 
 - `verify_all.py <wwwroot> [--screenshots-dir <dir>] [--content-hint verify]`: every Showcase tab: start-up without
