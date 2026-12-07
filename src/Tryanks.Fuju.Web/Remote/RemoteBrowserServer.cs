@@ -76,6 +76,9 @@ public sealed class RemoteBrowserServer : IDisposable
     /// <summary>The token every request carries (the <c>t</c> parameter of <see cref="Url"/>).</summary>
     public string Token => _token;
 
+    /// <summary>What the connections share.</summary>
+    internal RemoteHost Host => _host;
+
     /// <summary>How many pages are connected now; read it on the UI thread.</summary>
     public int ConnectionCount => _host.Connections.Count;
 
@@ -88,12 +91,15 @@ public sealed class RemoteBrowserServer : IDisposable
     /// <param name="options">Where to listen and what to measure and decode with; the defaults listen on the loopback address on a free port.</param>
     /// <returns>The server, listening.</returns>
     /// <exception cref="InvalidOperationException">No window of the application is open on this thread, or the page's files are not beside the application.</exception>
-    public static RemoteBrowserServer Start(App app, RemoteBrowserOptions? options = null)
+    public static RemoteBrowserServer Start(App app, RemoteBrowserOptions? options = null) =>
+        Start(app, options, Path.Combine(AppContext.BaseDirectory, AssetsDirectoryName));
+
+    /// <summary>Starts serving the page, scripts and fonts in <paramref name="directory"/>.</summary>
+    internal static RemoteBrowserServer Start(App app, RemoteBrowserOptions? options, string directory)
     {
         ArgumentNullException.ThrowIfNull(app);
         options ??= new RemoteBrowserOptions();
         AppWindow main = AppWindow.Current;
-        string directory = Path.Combine(AppContext.BaseDirectory, AssetsDirectoryName);
         byte[] coreScript = ReadAsset(directory, "fuju_domweb.core.js");
         byte[] remoteScript = ReadAsset(directory, "fuju_remote.js");
         string template = Encoding.UTF8.GetString(ReadAsset(directory, "remote.html"));
