@@ -22,8 +22,7 @@ internal sealed unsafe partial class WebWindow : IPlatformWindow, IPlatformNativ
     private bool _focused;
     private bool _closed;
     private bool _disposed;
-    private Point _pointer;
-    private TapCounter _clicks;
+    private PagePointer _pointer;
     private TextInputState _textInput;
     private TextInputState _ownTextInput;
     private WebPopup? _textInputPopup;
@@ -349,47 +348,8 @@ internal sealed unsafe partial class WebWindow : IPlatformWindow, IPlatformNativ
 
     public void DeliverPointer(int kind, uint pointerId, int type, int button, int clickCount, double x, double y, int modifiers)
     {
-        if (_closed)
-            return;
-        var position = new Point((float)x, (float)y);
-        var pointerKind = (PointerEventKind)kind;
-        var pointerType = (PointerType)type;
-        var pointerButton = (PointerButton)button;
-        if (pointerKind == PointerEventKind.Down)
-        {
-            int count = clickCount > 0 ? clickCount : _clicks.Press(TimeSpan.FromMilliseconds(Environment.TickCount64), position, pointerType, pointerButton);
-            if (clickCount > 0)
-                _clicks = default;
-            clickCount = count;
-        }
-        else if (pointerKind == PointerEventKind.Up)
-        {
-            if (clickCount <= 0)
-                clickCount = Math.Max(1, _clicks.Release(TimeSpan.FromMilliseconds(Environment.TickCount64), pointerType, pointerButton));
-        }
-        else
-        {
-            if (pointerKind == PointerEventKind.Move)
-                _clicks.Move(position);
-            else if (pointerKind == PointerEventKind.Cancel)
-                _clicks.Cancel();
-            clickCount = 0;
-            pointerButton = PointerButton.None;
-        }
-
-        if (pointerKind == PointerEventKind.Leave)
-            position = _pointer;
-        else
-            _pointer = position;
-
-        var pointerEvent = new PointerEvent(pointerKind, position, pointerButton)
-        {
-            ClickCount = clickCount,
-            Modifiers = KeyMap.Modifiers(modifiers),
-            PointerType = pointerType,
-            PointerId = pointerType == PointerType.Mouse ? 0 : pointerId,
-        };
-        _events.OnPointer(pointerEvent);
+        if (!_closed)
+            _events.OnPointer(_pointer.Map(kind, pointerId, type, button, clickCount, x, y, modifiers));
     }
 
     public void DeliverWheel(double x, double y, double deltaX, double deltaY, int deltaMode, bool notched, int modifiers)
@@ -397,7 +357,7 @@ internal sealed unsafe partial class WebWindow : IPlatformWindow, IPlatformNativ
         if (_closed)
             return;
         var position = new Point((float)x, (float)y);
-        _pointer = position;
+        _pointer.MovedTo(position);
         ScrollEvent scroll = WheelMapping.Map(position, deltaX, deltaY, deltaMode, notched, KeyMap.Modifiers(modifiers), _size.Height);
         _events.OnScroll(scroll);
     }
