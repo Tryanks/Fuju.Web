@@ -73,8 +73,8 @@ are checked: the widths against the system's text system (Core Text on macOS) an
   every letter in its place and ends with the rewritten text, on a served page with what the application sends held
   back 250 ms meanwhile, and there letters typed after a click that empties a field stay in it; two letters typed inside
   "hello" as the application replaces it with "Programmatic 42", before the new text reaches the field, are each kept
-  once and the field and the application agree (on a served page both at the caret's offset, in WebAssembly the second
-  where Fuju leaves the caret, at the end); a focused field that is disabled gives up the focus without the window losing
+  once and the field and the application agree (on a served page, where both are typed before the new text
+  arrives, both at the caret's offset; in WebAssembly the second where Fuju leaves the caret, at the end); a focused field that is disabled gives up the focus without the window losing
   it, and so does one the page focuses after Fuju disabled it but before the frame that disables its element (the
   page's frames held in between); the page's loss of focus reaches Fuju before the field's, which Fuju does not take
   for the user's, and when the page has the focus back Fuju focuses the field again and it takes keys; the keys that move the caret in a text area inside a

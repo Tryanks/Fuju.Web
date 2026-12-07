@@ -330,9 +330,10 @@ and in Firefox, which emboldens with wider advances itself, by -1.2% to 2.5% on 
 - **Email and number fields** are `<input type="text">` with `inputmode="email"` or `inputmode="decimal"`, since
   browsers give `type="email"` and `type="number"` no selection API. Fuju's text controls do not ask for these
   purposes yet; the page supports them (the browser checks set them through the page's debug hook).
-- **Typing into text the application has just replaced**, in WebAssembly before a frame has brought it to the field:
-  Fuju applies the letter at its offset in the new text but leaves the caret where the new text put it (its end), so
-  the next letter goes there. On a served page the letters typed stay together.
+- **Typing into text the application has just replaced**, before the new text has reached the field: Fuju applies the
+  letter at its offset in the new text but leaves the caret where the new text put it (its end), so the next letter
+  goes there. On a served page, letters typed before the application's text arrives stay together, at the offset; a
+  letter typed after it arrives goes to the end, as in WebAssembly.
 - **Publishing through a symbolic link.** The .NET 11.0.100 WebAssembly SDK fails to publish a project reached through
   a symbolic link (on macOS, `/tmp` is one) outside the artifacts layout, with or without Fuju: `Source file
   '<project>/obj/Release/net11.0/_framework/<app>.<hash>.pdb' does not exist for framework asset materialization`.
