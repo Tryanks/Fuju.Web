@@ -100,6 +100,19 @@ directory alike; its WebAssembly build targets stay inert. `samples/ShowcaseDesk
 - **Errors.** A page that leaves, a broken connection or a malformed message closes that page's window and nothing
   else; the package's own errors never reach the application's run loop. A page reloaded opens a new window, painted
   in full. A version mismatch between page and application ends the connection with a message.
+- **Text fields and input methods.** `TextField`, `PasswordBox`, `TextArea` and number boxes are the page's own
+  `<input>` and `<textarea>` elements, as in WebAssembly: the browser's caret, selection, clipboard, password reveal
+  and input method, a composition reported as it starts and ends, so that composed text reaches the bound value as
+  one edit and one undo step. Focus moves between them and the rest of the window, and the page's loss of focus
+  reaches Fuju before the field's, as in WebAssembly. The field's text and selection live in the page, which never
+  waits for the application: keys in a field act at once (only Tab, which moves Fuju's focus, is kept from the
+  browser), and each edit then goes to the application. Text the application sets applies to the text it had read:
+  what was typed since stays and is moved past the change, and the result is reported back, so an echo of older text
+  changes nothing, a field emptied after Enter keeps the letters typed after it, and a binding that rewrites the
+  input rewrites them in turn. A selection or focus the application sets is not applied when the user has changed
+  it since without the application having read it. Keys typed after Tab, before the application has moved the
+  focus, go to the field Tab left. An editor Fuju draws itself takes its text through a hidden input, with the input
+  method's composition and its range.
 - **Text the bundled fonts lack** (Chinese, Japanese, Korean, emoji) is measured by the text system given as
   `FallbackTextSystem`, and the browser draws it in its own fonts at that width; without one, an em per ideograph or
   emoji is assumed. Where the browser's fallback font differs from the desktop's (in the Showcase on macOS, up to 8%
@@ -109,9 +122,8 @@ directory alike; its WebAssembly build targets stay inert. `samples/ShowcaseDesk
   WebSocket (`WebSocket.CreateFromStream`); `HttpListener` would add three times as much, Kestrel seven times as
   much and an ASP.NET Core framework reference.
 
-Not yet in a served page: native text fields (Fuju draws its own text fields, which take typed text but no input
-method's composition), popups (menus, tooltips and flyouts do not open; dialogs, drawn inside the window, do), the
-accessibility mirror, the clipboard, file pickers, opening links, settings storage (nothing is saved), input methods,
+Not yet in a served page: popups (menus, tooltips and flyouts do not open; dialogs, drawn inside the window, do), the
+accessibility mirror, the clipboard, file pickers, opening links, settings storage (nothing is saved),
 and the synchronous answer whether a key was handled (keys go to the application asynchronously; the page itself
 keeps the browser from acting on Tab, Enter, Backspace, Delete, the arrow and paging keys and the primary modifier
 with Z or Y). A secondary window opens in the same page, over the main one.
