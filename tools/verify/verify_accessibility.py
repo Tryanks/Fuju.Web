@@ -181,6 +181,23 @@ def main():
             wait(lambda: page.evaluate(ECHO) == "Echo ab", "the text typed to arrive")
             assert page.evaluate(same), "the mirror's elements were replaced while typing"
 
+        def typing_keeps_drawn_field():
+            # A field Fuju draws takes the text through the window's hidden input, which keeps the page's focus, named
+            # after the field, while every mirror element stays.
+            if focused_test_id() != "a11y-name":
+                tab_to("a11y-name")
+            assert drawn_field_focused(), "the hidden input does not stand for the focused field"
+            page.evaluate("""() => {
+                window.__field = document.activeElement;
+                window.__mirror = Array.from(document.querySelectorAll('.fuju-a11y [data-fuju-a11y-id]'));
+            }""")
+            same = "() => document.activeElement === window.__field && window.__mirror.every(e => e.isConnected)"
+            for ch in "ab":
+                page.keyboard.type(ch)
+                wait(lambda: page.evaluate(same), "the hidden input to keep the focus and the mirror its elements after a keystroke")
+            wait(lambda: page.evaluate(ECHO) == "Echo ab", "the text typed to arrive")
+            assert page.evaluate(same) and drawn_field_focused(), "the focus or the mirror's elements changed while typing"
+
         def composition_commits():
             if focused_test_id() != "a11y-name":
                 tab_to("a11y-name")
@@ -412,7 +429,10 @@ def main():
         needs_native_fields("a number box's field has the number box's name", number_box_field_is_named)
         page.keyboard.press("Escape")
         checks.run("focus follows Fuju's on every Tab, never inside aria-hidden", focus_follows_tab)
-        needs_native_fields("typing keeps the field, the focus and every mirror element", typing_keeps_elements)
+        if drawn_fields:
+            checks.run("typing keeps a field Fuju draws, the focus and every mirror element", typing_keeps_drawn_field)
+        else:
+            checks.run("typing keeps the field, the focus and every mirror element", typing_keeps_elements)
         needs_native_fields("a composition commits in place", composition_commits)
         checks.run("keys on a mirror element reach Fuju and act once", keys_act_once)
         if not checks.failures:
