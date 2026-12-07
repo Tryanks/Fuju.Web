@@ -1,0 +1,235 @@
+"""What a page a desktop application serves asks of the browser it is open in, and the application's lifetime.
+
+Runs the desktop Showcase itself (the executable ``dotnet build samples/ShowcaseDesktop`` or ``dotnet publish`` wrote),
+on a port of its own, and in one browser checks that the clipboard is the browser's (a copy in one drawn text field and
+a paste in another go through it), that a file picked in the browser is read by the application, that a file the
+application saves is offered as the browser's download and read back, that a link opens in a new tab of the browser
+and that a link the browser refuses (its popup blocker) is reported refused; that a setting saved from the page is the
+application's, read back after the application starts again; that quitting the application while two pages are open
+ends both, each saying the application ended, and that the process ends; and that a page whose application went away
+without a word (killed) keeps trying, and says to open the new address once the application is started again.
+
+    uv run --with playwright python3 tools/verify/verify_served.py artifacts/bin/ShowcaseDesktop/debug/ShowcaseDesktop --browser webkit
+
+The pages use the browser's ``<input type="file">`` and download (``FujuDomWebDebug.filePickers = 'input'``) in every
+browser: Chromium's File System Access pickers cannot be answered by a test.
+"""
+
+import argparse
+import os
+import secrets
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+from playwright.sync_api import sync_playwright
+
+from checks import click_center
+
+PRIMARY = '[data-fuju-testid="tf-primary"]'
+SECOND = '[data-fuju-testid="tf-second"]'
+
+
+class Desktop:
+    """The desktop Showcase, started on a port; ``url`` is the address it printed."""
+
+    def __init__(self, executable, port):
+        env = dict(os.environ, SHOWCASE_PORT=str(port))
+        self.process = subprocess.Popen([executable], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                        env=env, text=True, bufsize=1)
+        deadline = time.time() + 60
+        self.url = None
+        while time.time() < deadline:
+            line = self.process.stdout.readline()
+            if not line:
+                break
+            if line.startswith("SHOWCASE_URL "):
+                self.url = line.split(" ", 1)[1].strip()
+                break
+        assert self.url, f"The desktop Showcase printed no address (exit {self.process.poll()})"
+
+    def quit(self):
+        self.process.stdin.write("quit\n")
+        self.process.stdin.flush()
+
+    def wait(self, timeout=15):
+        return self.process.wait(timeout=timeout)
+
+    def kill(self):
+        if self.process.poll() is None:
+            self.process.kill()
+            self.process.wait(timeout=10)
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def open_page(context, url):
+    page = context.new_page()
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.goto(url, wait_until="domcontentloaded")
+    page.wait_for_function("() => document.querySelector('.fuju-surface span.fuju-text') && !document.querySelector('#fuju[data-fuju-loading]')",
+                           timeout=30000)
+    page.errors = errors
+    return page
+
+
+def text_of(page, testid):
+    return page.evaluate("(id) => document.querySelector(`[data-fuju-testid=\"${id}\"]`)?.textContent || ''", testid)
+
+
+def wait_text(page, testid, part, timeout=10000):
+    try:
+        page.wait_for_function("([id, part]) => (document.querySelector(`[data-fuju-testid=\"${id}\"]`)?.textContent || '').includes(part)",
+                               arg=[testid, part], timeout=timeout)
+    except Exception:
+        raise AssertionError(f"{testid} never showed {part!r}: {text_of(page, testid)!r}")
+
+
+def tab(page, testid):
+    click_center(page, f'[data-fuju-testid="{testid}"]')
+    page.wait_for_timeout(150)
+
+
+def type_into(page, field, text):
+    click_center(page, field)
+    page.keyboard.press("ControlOrMeta+A")
+    page.keyboard.press("Backspace")
+    if text:
+        page.keyboard.type(text)
+
+
+def check_clipboard(page, browser):
+    """A copy in one drawn field and a paste in another: the application writes the browser's clipboard as the copy key
+    reaches it, and reads the paste the browser's paste event carried, inserted once."""
+    tab(page, "tab-textfields")
+    text = f"copied {secrets.token_hex(3)}"
+    type_into(page, PRIMARY, text)
+    wait_text(page, "tf-mirror", f"Mirror=[{text}]")
+    page.keyboard.press("ControlOrMeta+A")
+    page.keyboard.press("ControlOrMeta+C")
+    page.wait_for_timeout(300)
+    type_into(page, SECOND, "")
+    page.keyboard.press("ControlOrMeta+V")
+    wait_text(page, "tf-mirror", f"Second=[{text}]")
+    page.wait_for_timeout(300)
+    assert f"Second=[{text}]" in text_of(page, "tf-mirror"), f"pasted more than once: {text_of(page, 'tf-mirror')!r}"
+    print(f"CLIPBOARD_PASS {browser}: copied and pasted {text!r} through the browser's clipboard, once")
+
+
+def check_files(page, browser, directory):
+    tab(page, "tab-controls")
+    picked = os.path.join(directory, "picked.txt")
+    with open(picked, "w", encoding="utf-8") as f:
+        f.write("first line of the picked file\n" + "x" * 200_000 + "\n")
+    expected = os.path.getsize(picked)
+    with page.expect_file_chooser(timeout=10000) as chooser:
+        click_center(page, '[data-fuju-testid="files-open"]')
+    chooser.value.set_files(picked)
+    wait_text(page, "files-state", f"Open=picked.txt:{expected}:first line of the picked file", timeout=20000)
+    print(f"FILE_PICK_PASS {browser}: the application read the {expected} bytes of the file picked in the browser")
+
+    with page.expect_download(timeout=10000) as download:
+        click_center(page, '[data-fuju-testid="files-save"]')
+    path = download.value.path()
+    with open(path, encoding="utf-8") as f:
+        content = f.read()
+    assert download.value.suggested_filename == "showcase.txt", download.value.suggested_filename
+    assert content == "Saved by the Showcase\n", repr(content)
+    wait_text(page, "files-state", "Save=showcase.txt:22")
+    print(f"DOWNLOAD_PASS {browser}: the application's file came as the browser's download and reads back")
+
+
+def check_link(page, browser):
+    context = page.context
+    context.route("https://example.com/**", lambda route: route.fulfill(status=200, content_type="text/html", body="<p>opened</p>"))
+    with context.expect_page(timeout=10000) as popup:
+        click_center(page, '[data-fuju-testid="link-open"]')
+    popup.value.wait_for_url("https://example.com/fuju-showcase", timeout=10000)
+    assert popup.value.evaluate("() => window.opener === null"), "the new tab has an opener"
+    wait_text(page, "files-state", "Link=opened")
+    popup.value.close()
+    # The browser's popup blocker refuses the tab: the application is told.
+    page.evaluate("() => { window.__open = window.open; window.open = () => null; }")
+    click_center(page, '[data-fuju-testid="link-open"]')
+    wait_text(page, "files-state", "Link=refused")
+    page.evaluate("() => { window.open = window.__open; }")
+    print(f"LINK_PASS {browser}: the link opened in a new tab without an opener, and a refused one was reported")
+
+
+def check_setting_saved(page, browser):
+    tab(page, "tab-textfields")
+    note = f"note {browser} {secrets.token_hex(3)}"
+    type_into(page, PRIMARY, note)
+    wait_text(page, "tf-mirror", f"Mirror=[{note}]")
+    click_center(page, '[data-fuju-testid="tf-save-note"]')
+    wait_text(page, "tf-state", f"Saved=[{note}]")
+    return note
+
+
+def wait_ended(page, text):
+    page.wait_for_function("(text) => document.querySelector('#fuju[data-fuju-exited]') && document.querySelector('.fuju-exited').textContent.includes(text)",
+                           arg=text, timeout=15000)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("executable")
+    parser.add_argument("--browser", default=os.environ.get("FUJU_BROWSER", "chromium"), choices=("chromium", "firefox", "webkit"))
+    args = parser.parse_args()
+    port = free_port()
+    with tempfile.TemporaryDirectory() as directory, sync_playwright() as p:
+        browser = getattr(p, args.browser).launch()
+        context = browser.new_context(accept_downloads=True, viewport={"width": 1100, "height": 760})
+        context.add_init_script("window.FujuDomWebDebug = Object.assign(window.FujuDomWebDebug || {}, { filePickers: 'input' });")
+        desktop = Desktop(args.executable, port)
+        try:
+            page = open_page(context, desktop.url)
+            check_clipboard(page, args.browser)
+            check_files(page, args.browser, directory)
+            check_link(page, args.browser)
+            note = check_setting_saved(page, args.browser)
+
+            # Quit with two pages open: both are told, and the process ends.
+            other = open_page(context, desktop.url)
+            desktop.quit()
+            code = desktop.wait()
+            wait_ended(page, "The application has ended.")
+            wait_ended(other, "The application has ended.")
+            assert code == 0, f"exit code {code}"
+            print(f"QUIT_PASS {args.browser}: quitting with two pages open told both the application ended, and it exited with 0")
+
+            # The setting was the application's: it reads it back when it starts again.
+            desktop = Desktop(args.executable, port)
+            page = open_page(context, desktop.url)
+            tab(page, "tab-textfields")
+            wait_text(page, "tf-state", f"Saved=[{note}]")
+            print(f"SETTINGS_PASS {args.browser}: the note saved from the page was read back by the application after it started again")
+            type_into(page, PRIMARY, "")
+            click_center(page, '[data-fuju-testid="tf-save-note"]')
+            wait_text(page, "tf-state", "Saved=[]")
+
+            # An application that goes away without a word: the page keeps trying, and once the application is started
+            # again (with a new token) it says to open the new address.
+            desktop.kill()
+            page.wait_for_function("() => document.querySelector('.fuju-exited')?.textContent.includes('Reconnecting')", timeout=15000)
+            desktop = Desktop(args.executable, port)
+            wait_ended(page, "open the address it printed")
+            print(f"RECONNECT_PASS {args.browser}: a page whose application was killed kept trying and found it started again")
+            assert not page.errors, page.errors
+            desktop.quit()
+            desktop.wait()
+        finally:
+            desktop.kill()
+            browser.close()
+    print(f"SERVED_PASS browser={args.browser}")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
