@@ -98,7 +98,9 @@ def tab(page, testid):
 
 
 def type_into(page, field, text):
+    # The page takes text once the application, a round trip after the click, has focused the field.
     click_center(page, field)
+    page.wait_for_timeout(250)
     page.keyboard.press("ControlOrMeta+A")
     page.keyboard.press("Backspace")
     if text:
