@@ -108,17 +108,13 @@ def main():
         }"""), "Missing expected typography nodes"
         save_shot(page, args.screenshots_dir, "01-typography.png")
 
-        if app.remote:
-            # A served page has no accessibility mirror: the link is clicked where its text is drawn.
-            link_box = text_center(page, "a clickable link")
-        else:
-            link_box = page.evaluate("""() => {
-                const link = document.querySelector('.fuju-a11y a, .fuju-a11y [role="link"]');
-                if (!link) return null;
-                const r = link.getBoundingClientRect();
-                return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-            }""")
-            assert link_box, "Inline hyperlink missing from accessibility mirror"
+        link_box = page.evaluate("""() => {
+            const link = document.querySelector('.fuju-a11y a, .fuju-a11y [role="link"]');
+            if (!link) return null;
+            const r = link.getBoundingClientRect();
+            return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        }""")
+        assert link_box, "Inline hyperlink missing from accessibility mirror"
         page.mouse.click(link_box["x"], link_box["y"])
         page.wait_for_function("() => document.querySelector('[data-fuju-testid=\"typo-link-count\"]')?.textContent === 'Inline link clicks: 1'", timeout=5000)
 
@@ -156,7 +152,7 @@ def main():
         click_center(page, '[data-fuju-testid="slider-val"]', x_ratio=0.85, y_ratio=0.5)
         page.wait_for_function("() => document.querySelector('[data-fuju-testid=\"slider-status\"]')?.textContent !== 'Level: 45%'", timeout=5000)
 
-        metrics_tab_box = text_center(page, "Metrics") if app.remote else page.evaluate("""() => {
+        metrics_tab_box = page.evaluate("""() => {
             const tab = Array.from(document.querySelectorAll('.fuju-a11y [role="tab"]'))
                 .find(el => (el.getAttribute('aria-label') || el.textContent || '').includes('Metrics'));
             if (!tab) return null;

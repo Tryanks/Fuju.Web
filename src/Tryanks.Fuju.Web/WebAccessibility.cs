@@ -85,8 +85,14 @@ internal sealed unsafe class WebAccessibility : IPlatformAccessibility
     {
         if (_disposed || _window.IsClosed)
             return;
+        if (ActionRequest(actionKind, payload) is { } req)
+            _tree.Perform(elementId, req);
+    }
 
-        SemanticActionRequest? request = actionKind switch
+    /// <summary>The request for an action the page asks for on a mirror element (0 click, 1 focus, 2 set value with <paramref name="payload"/>, 3 increment, 4 decrement, 5 expand, 6 collapse), or null.</summary>
+    internal static SemanticActionRequest? ActionRequest(int actionKind, ReadOnlySpan<char> payload)
+    {
+        return actionKind switch
         {
             0 => new SemanticActionRequest(SemanticAction.Click) { Number = double.NaN },
             1 => new SemanticActionRequest(SemanticAction.Focus) { Number = double.NaN },
@@ -97,8 +103,6 @@ internal sealed unsafe class WebAccessibility : IPlatformAccessibility
             6 => new SemanticActionRequest(SemanticAction.Collapse) { Number = double.NaN },
             _ => null,
         };
-        if (request is { } req)
-            _tree.Perform(elementId, req);
     }
 
     private static SemanticActionRequest BuildSetValueRequest(ReadOnlySpan<char> payload)

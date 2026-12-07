@@ -207,7 +207,7 @@
     case BYE:
       end(readString(dv, 1)[0]);
       return null;
-    case POPUP_CREATE: case POPUP_MOVE: case POPUP_SHOW: case POPUP_DESTROY:
+    case POPUP_CREATE: case POPUP_MOVE: case POPUP_SHOW: case POPUP_DESTROY: case A11Y_SYNC: case A11Y_DESTROY:
       return handleSurface(kind, dv, buffer);
     default:
       throw new Error('A message of an unknown kind: ' + kind);
@@ -220,8 +220,9 @@
   // surface is in the viewport (on creation, on a resize, when the viewport changes). The mirror is the window's
   // accessibility tree as JSON, reconciled by the core as in WebAssembly.
 
-  const POPUP_CREATE = 30, POPUP_MOVE = 31, POPUP_SHOW = 32, POPUP_DESTROY = 33;
+  const POPUP_CREATE = 30, POPUP_MOVE = 31, POPUP_SHOW = 32, POPUP_DESTROY = 33, A11Y_SYNC = 34, A11Y_DESTROY = 35;
   const WINDOW_VIEWPORT = 30;
+  const utf16 = new TextDecoder('utf-16le');
 
   function reportViewport(id) {
     const w = core.windows.get(id);
@@ -268,6 +269,21 @@
     case POPUP_DESTROY:
       core.guard(() => core.destroyPopup(id));
       break;
+    case A11Y_SYNC: {
+      const units = dv.getInt32(5, true);
+      if (units < 0 || 9 + units * 2 > buffer.byteLength) throw new Error('An accessibility tree shorter than it says');
+      const w = core.windows.get(id);
+      if (w && !w.closed && !w.isPopup) {
+        const tree = JSON.parse(utf16.decode(new Uint8Array(buffer, 9, units * 2)));
+        core.guard(() => core.a11ySync(w, tree));
+      }
+      break;
+    }
+    case A11Y_DESTROY: {
+      const w = core.windows.get(id);
+      if (w) core.guard(() => core.a11yDestroy(w));
+      break;
+    }
     }
     return null;
   }

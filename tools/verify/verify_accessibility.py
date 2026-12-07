@@ -12,6 +12,14 @@ from harness import argument_parser, open_app
 
 FOCUSED = "document.querySelector('[data-fuju-focused]')"
 ECHO = "() => document.querySelector('.fuju-a11y [data-testid=\"a11y-echo\"]')?.textContent"
+# A page without native text fields (one a desktop application serves, until it has them): a text field Fuju draws
+# is an element of the mirror with its role, and while it has the focus the window's hidden input, which takes the
+# text, has the page's focus and is named after it.
+DRAWN_FIELD_FOCUSED = """() => { const a = document.activeElement, f = document.querySelector('[data-fuju-focused]');
+    return !!a && !!f && ['TEXTAREA', 'INPUT'].includes(a.tagName) && !a.hasAttribute('data-fuju-field') &&
+        !!a.parentElement && a.parentElement.classList.contains('fuju-window') && a.getAttribute('aria-hidden') !== 'true' &&
+        ['textbox', 'searchbox', 'spinbutton', 'combobox'].includes(f.getAttribute('role')) &&
+        a.getAttribute('aria-label') === (f.getAttribute('aria-label') || f.textContent || '').trim(); }"""
 
 
 def wait(predicate, what, timeout=10.0):
@@ -94,6 +102,10 @@ def main():
         click_center(page, '[data-fuju-testid="tab-a11y"]')
         page.locator('[data-fuju-testid="a11y-name"]').wait_for(state="attached", timeout=30000)
         page.locator('[data-fuju-testid="a11y-calendar"]').wait_for(state="attached", timeout=30000)
+        drawn_fields = app.remote and not page.evaluate("() => !!document.querySelector('[data-fuju-field]')")
+
+        def drawn_field_focused():
+            return drawn_fields and page.evaluate(DRAWN_FIELD_FOCUSED)
 
         def check_focus(what):
             """The element that has the page's focus is a mirror element or a native field, not inside aria-hidden; it is
@@ -102,14 +114,16 @@ def main():
                 return [a.tagName, a.getAttribute('data-testid'), !!a.closest('.fuju-a11y'), a.hasAttribute('data-fuju-field'),
                         !!a.closest('[aria-hidden=true]')]; }"""
             def settled():
-                return page.evaluate("() => { const a = document.activeElement; return !!a.closest('.fuju-a11y') || a.hasAttribute('data-fuju-field'); }")
+                return page.evaluate("() => { const a = document.activeElement; return !!a.closest('.fuju-a11y') || a.hasAttribute('data-fuju-field'); }") \
+                    or drawn_field_focused()
             try:
                 wait(settled, "", timeout=5.0)
             except AssertionError:
                 raise AssertionError(f"the page's focus is on no mirror element or native field ({what}): {page.evaluate(where)}") from None
             assert not page.evaluate("() => !!document.activeElement.closest('[aria-hidden=true]')"), \
                 f"the focused element is inside aria-hidden ({what}): {page.evaluate(where)}"
-            wait(lambda: page.evaluate(f"() => document.activeElement === {FOCUSED}"), f"the page's focus to be Fuju's focused element ({what})")
+            wait(lambda: page.evaluate(f"() => document.activeElement === {FOCUSED}") or drawn_field_focused(),
+                 f"the page's focus to be Fuju's focused element ({what})")
             if tree.cdp:
                 def ax_settled():
                     node = tree.focused()
@@ -118,6 +132,8 @@ def main():
             return None
 
         def focused_test_id():
+            if drawn_field_focused():
+                return page.evaluate(f"() => {FOCUSED}.getAttribute('data-testid')")
             return page.evaluate("() => document.activeElement.getAttribute('data-testid')")
 
         def tab_to(test_id):
@@ -334,7 +350,11 @@ def main():
                 return { exposed: exposed.length, sample: exposed.slice(0, 3).map(e => e.outerHTML.slice(0, 120)), mirrorFields,
                          duplicateIds: ids.length - new Set(ids).size, fields: fields.length, unowned };
             }""")
-            assert dom["exposed"] == 0 and dom["mirrorFields"] == 0 and dom["duplicateIds"] == 0 and dom["fields"] >= 1 and dom["unowned"] == 0, f"{dom}"
+            if drawn_fields:
+                # The fields are the mirror's elements of their role, there being no native field.
+                assert dom["exposed"] == 0 and dom["mirrorFields"] >= 1 and dom["duplicateIds"] == 0 and dom["fields"] == 0, f"{dom}"
+            else:
+                assert dom["exposed"] == 0 and dom["mirrorFields"] == 0 and dom["duplicateIds"] == 0 and dom["fields"] >= 1 and dom["unowned"] == 0, f"{dom}"
             if tree.cdp:
                 nodes = tree.nodes()
                 for role, name in (("textbox", "Name"), ("button", "Bold"), ("checkbox", "Agree"), ("option", "Apple"), ("button", "Save")):
@@ -381,13 +401,19 @@ def main():
             if tree.cdp:
                 assert text(node, "role") == "spinbutton" and text(node, "name") == "Quantity", f"the focused number box's field: {node}"
 
+        def needs_native_fields(name, check):
+            if drawn_fields:
+                print(f"  skip {name}: the page has no native text fields")
+            else:
+                checks.run(name, check)
+
         checks.run("no node is exposed twice", exposed_once)
         checks.run("no text field is unlabelled", no_unlabelled_field)
-        checks.run("a number box's field has the number box's name", number_box_field_is_named)
+        needs_native_fields("a number box's field has the number box's name", number_box_field_is_named)
         page.keyboard.press("Escape")
         checks.run("focus follows Fuju's on every Tab, never inside aria-hidden", focus_follows_tab)
-        checks.run("typing keeps the field, the focus and every mirror element", typing_keeps_elements)
-        checks.run("a composition commits in place", composition_commits)
+        needs_native_fields("typing keeps the field, the focus and every mirror element", typing_keeps_elements)
+        needs_native_fields("a composition commits in place", composition_commits)
         checks.run("keys on a mirror element reach Fuju and act once", keys_act_once)
         if not checks.failures:
             app.assert_clean()

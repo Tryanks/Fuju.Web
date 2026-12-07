@@ -95,6 +95,12 @@ internal static class RemoteProtocol
     /// <summary>i32 popup.</summary>
     public const byte PopupDestroy = 33;
 
+    /// <summary>i32 window, i32 UTF-16 units, the units: the window's accessibility tree as JSON (WebAccessibility.SerializeTree).</summary>
+    public const byte AccessibilitySync = 34;
+
+    /// <summary>i32 window: its accessibility mirror goes.</summary>
+    public const byte AccessibilityDestroy = 35;
+
     /// <summary>
     /// From the page: i32 window, f64 left, top, width, height of its surface in the page's viewport, the viewport's
     /// width and height. Sent when the window is created and whenever its place or the viewport changes, so that a
@@ -140,6 +146,7 @@ internal static class RemoteProtocol
         Browser.Callbacks.Focus => 2,
         Browser.Callbacks.CloseRequested => 1,
         Browser.Callbacks.State => 2,
+        Browser.Callbacks.Accessibility => 5,
         _ => -1,
     };
 }

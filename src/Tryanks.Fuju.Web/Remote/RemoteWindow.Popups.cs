@@ -9,6 +9,7 @@ internal sealed partial class RemoteWindow : IRemotePopupOwner
 {
     private readonly List<RemotePopup> _ownedPopups = [];
     private WindowViewport? _viewport;
+    private RemoteAccessibility? _mirror;
     private RemotePopup? _textInputPopup;
     private TextInputState _ownTextInput;
 
@@ -39,6 +40,18 @@ internal sealed partial class RemoteWindow : IRemotePopupOwner
     {
         ArgumentNullException.ThrowIfNull(events);
         return _closed || _platform.HasEnded ? null : _platform.CreatePopup(this, request, events);
+    }
+
+    /// <inheritdoc/>
+    public IPlatformAccessibility? ConnectAccessibility(AccessibilityTree tree)
+    {
+        ArgumentNullException.ThrowIfNull(tree);
+        if (_closed)
+            return null;
+        if (AppContext.TryGetSwitch("Fuju.Accessibility.IsSupported", out bool supported) && !supported)
+            return null;
+        _mirror = new RemoteAccessibility(this, _platform, _sink, tree);
+        return _mirror;
     }
 
     void IRemotePopupOwner.RegisterPopup(RemotePopup popup) => _ownedPopups.Add(popup);
@@ -90,9 +103,7 @@ internal sealed partial class RemoteWindow : IRemotePopupOwner
         return true;
     }
 
-    void IRemotePopupOwner.OnPlacedFieldsChanged()
-    {
-    }
+    void IRemotePopupOwner.OnPlacedFieldsChanged() => _mirror?.ResyncSoon();
 
     private void ClosePopups()
     {
@@ -109,6 +120,8 @@ internal sealed partial class RemoteWindow : IRemotePopupOwner
         for (int i = popups.Length - 1; i >= 0; i--)
             popups[i].RequestClose();
     }
+
+    private void DeliverAccessibility(PageCallback callback) => _mirror?.Perform(callback);
 
     private Rect DefaultSurface()
     {

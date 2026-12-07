@@ -247,6 +247,9 @@ internal sealed partial class RemoteWindow : IPlatformWindow
             case Browser.Callbacks.CloseRequested:
                 _events.OnCloseRequested();
                 break;
+            case Browser.Callbacks.Accessibility:
+                DeliverAccessibility(callback);
+                break;
         }
     }
 
