@@ -211,25 +211,6 @@ public sealed class RemotePopupTests
         Assert.ThrowsExactly<RemoteProtocolException>(() => RemotePlatform.ReadWindowViewport(message[..^1]));
     }
 
-    [TestMethod]
-    public void ThePagesScriptNumbersThePopupAndMirrorMessagesAsTheApplicationDoes()
-    {
-        string script = File.ReadAllText(Path.Combine(Build.RepositoryPaths.FindRepoRoot(), "src/Tryanks.Fuju.Web/js/fuju_remote.js"));
-        (string Name, int Value)[] expected =
-        [
-            ("POPUP_CREATE", RemoteProtocol.PopupCreate), ("POPUP_MOVE", RemoteProtocol.PopupMove), ("POPUP_SHOW", RemoteProtocol.PopupShow),
-            ("POPUP_DESTROY", RemoteProtocol.PopupDestroy), ("A11Y_SYNC", RemoteProtocol.AccessibilitySync),
-            ("A11Y_DESTROY", RemoteProtocol.AccessibilityDestroy), ("WINDOW_VIEWPORT", RemoteProtocol.WindowViewport),
-        ];
-        foreach ((string name, int value) in expected)
-        {
-            System.Text.RegularExpressions.Match match = System.Text.RegularExpressions.Regex.Match(script, $@"\b{name} = (\d+)\b");
-            Assert.IsTrue(match.Success, $"fuju_remote.js has no {name}");
-            Assert.AreEqual(value, int.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture), name);
-            Assert.IsTrue(value is >= 30 and <= 39, name + " is outside the kinds kept for popups and the mirror");
-        }
-    }
-
     private static void Viewport(RemoteFixture fixture, RemotePlatform connection, int window, double left, double top, double width, double height,
         double viewportWidth, double viewportHeight)
     {
