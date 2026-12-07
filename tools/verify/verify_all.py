@@ -59,7 +59,7 @@ def main():
                 json.dump(nav_boxes, f, indent=2)
 
         # 1. Typography tab
-        check_text_spans(page, remote=app.remote, estimated=args.bare_server)
+        check_text_spans(page, remote=app.remote, estimated=args.estimated_text)
         assert page.evaluate("""() => {
             const st = document.querySelector('[data-fuju-testid="typo-static"]');
             const rtl = document.querySelector('[data-fuju-testid="typo-rtl"]');
@@ -235,8 +235,8 @@ def main():
         print("GRAPHICS_LIGHT:", gfx)
         assert gfx["svgOk"], f"Missing vector SVG paths: {gfx}"
         assert gfx["svgImg"] and gfx["svgImg"][3] > 0, f"Empty svg-image canvas: {gfx}"
-        if args.bare_server:
-            print("SKIPPED_BARE_SERVER: the raster image, a BMP the serving application's test platform has no decoder for")
+        if args.server:
+            print("SKIPPED_SERVER: the raster image, a BMP, which Fuju's own decoders (the server's) do not read")
         else:
             assert gfx["rasImg"] and gfx["rasImg"][3] > 0, f"Empty raster-image canvas: {gfx}"
         assert gfx["mutImg"] and gfx["mutImg"][3] > 0, f"Empty gfx-bitmap-canvas: {gfx}"

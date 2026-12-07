@@ -2,7 +2,7 @@
 
     python3 tools/verify/served.py <application> <check.py> [the check's arguments]
 
-starts <application> (tools/ShowcaseHeadless's or samples/ShowcaseDesktop's executable), waits for the address it prints
+starts <application> (samples/ShowcaseServer's or samples/ShowcaseDesktop's executable), waits for the address it prints
 (``SHOWCASE_URL <url>``), runs the check with that address in place of a ``wwwroot``, stops the application, and exits
 with the check's status."""
 

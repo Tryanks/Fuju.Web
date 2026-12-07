@@ -23,6 +23,15 @@ internal sealed unsafe class FontDirectoryCatalog : IFontCatalog
     internal static readonly string[] InterfaceFamilies =
         ["Noto Sans", "DejaVu Sans", "Liberation Sans", "Segoe UI", "Helvetica Neue", "Helvetica", "Arial"];
 
+    /// <summary>
+    /// Families tried first for what the interface font lacks, before the rest in the order of their files: the fonts
+    /// browsers themselves fall back to for Chinese, Japanese and Korean, whose kana and Hangul are as wide as an em.
+    /// </summary>
+    internal static readonly string[] FallbackFamilies =
+        ["Noto Sans CJK JP", "Noto Sans CJK SC", "Noto Sans CJK TC", "Noto Sans CJK KR", "Source Han Sans", "Hiragino Sans",
+         "Hiragino Kaku Gothic ProN", "PingFang SC", "Apple SD Gothic Neo", "Yu Gothic UI", "Microsoft YaHei UI", "Malgun Gothic",
+         "Noto Sans", "Noto Sans Hebrew", "Arial", "Arial Unicode MS", "DejaVu Sans"];
+
     private static readonly string[] s_extensions = [".ttf", ".otf", ".ttc", ".otc"];
 
     private readonly IReadOnlyList<string> _directories;
@@ -82,27 +91,34 @@ internal sealed unsafe class FontDirectoryCatalog : IFontCatalog
         return Best(faces, family, weight, italic, out match);
     }
 
-    /// <inheritdoc/>
+    /// <summary>
+    /// The faces that may measure what <paramref name="family"/> lacks: its own, then <see cref="FallbackFamilies"/>, then
+    /// every other face in the order of its file. Emoji are measured in none (an empty list for <paramref name="colour"/>,
+    /// and no colour face in another): each system draws emoji at a size of its own (Apple Color Emoji at about 1.27 em
+    /// through Core Text, more than its advance in the font), so an emoji is estimated (1.2 em) rather than measured in a
+    /// font the browser does not draw it in.
+    /// </summary>
     public IFallbackList Sort(string family, int weight, bool italic, string? language, bool colour)
     {
-        IReadOnlyList<Face> faces = Faces;
+        IReadOnlyList<Face> faces = colour ? [] : Faces;
         var order = new List<int>(faces.Count);
-        for (int pass = 0; pass < 3; pass++)
+        var taken = new bool[faces.Count];
+        void Take(Func<Face, bool> wanted)
         {
             for (int i = 0; i < faces.Count; i++)
             {
-                bool named = Named(faces[i], family);
-                bool wanted = pass switch
+                if (!taken[i] && !faces[i].Colour && wanted(faces[i]))
                 {
-                    0 => named,
-                    1 => !named && faces[i].Colour == colour,
-                    _ => !named && faces[i].Colour != colour,
-                };
-                if (wanted)
+                    taken[i] = true;
                     order.Add(i);
+                }
             }
         }
 
+        Take(f => Named(f, family));
+        foreach (string name in FallbackFamilies)
+            Take(f => Named(f, name));
+        Take(_ => true);
         return new FallbackList(faces, [.. order]);
     }
 

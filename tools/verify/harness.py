@@ -32,10 +32,14 @@ def argument_parser():
     parser = argparse.ArgumentParser()
     parser.add_argument("site_dir")
     parser.add_argument("--browser", default=os.environ.get("FUJU_BROWSER", "chromium"), choices=BROWSERS)
-    parser.add_argument("--bare-server", action="store_true",
-                        help="the serving application runs on Fuju.Testing's TestPlatform (tools/ShowcaseHeadless), whose "
-                             "text system is a test double that measures text the bundled fonts lack at half an em a glyph, "
-                             "and which has no image decoder, so the BMP sample is not decoded")
+    parser.add_argument("--server", action="store_true",
+                        help="the page is served by an application with no desktop (samples/ShowcaseServer, "
+                             "RemoteBrowserServer.Run), which decodes images with Fuju's own decoders (PNG; JPEG, WebP and "
+                             "GIF on Linux), so the BMP sample, which only a system decoder reads, is not decoded")
+    parser.add_argument("--estimated-text", action="store_true",
+                        help="the serving application measures the text the bundled fonts lack with no font (a server "
+                             "with no font files, which estimates by script), so the browser's natural width of such text "
+                             "is not compared with the advance")
     return parser
 
 

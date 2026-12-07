@@ -1,16 +1,17 @@
 """What a page a desktop application serves asks of the browser it is open in, and the application's lifetime.
 
-Runs the served Showcase itself (the executable ``dotnet build tools/ShowcaseHeadless`` or ``samples/ShowcaseDesktop``
+Runs the served Showcase itself (the executable ``dotnet build samples/ShowcaseServer`` or ``samples/ShowcaseDesktop``
 wrote), on a port of its own, and in one browser checks that the clipboard is the browser's (a copy and a cut in one native text field
 and a paste in another go through it), that a file picked in the browser is read by the application, that a file the
 application saves is offered as the browser's download and read back, that a link opens in a new tab of the browser
 and that a link the browser refuses (its popup blocker) is reported refused; that the same three work from a menu's
 items, a click in the menu's popup being the user's activation; that a setting saved from the page is the
 application's, read back after the application starts again; that quitting the application while two pages are open
-ends both, each saying the application ended, and that the process ends; and that a page whose application went away
+(SIGTERM for the server, which is what a service manager or ``docker stop`` sends; ``quit`` on standard input for the
+desktop sample, ``--quit stdin``) ends both, each saying the application ended, and that the process exits with 0; and that a page whose application went away
 without a word (killed) keeps trying, and says to open the new address once the application is started again.
 
-    uv run --with playwright python3 tools/verify/verify_served.py artifacts/bin/ShowcaseHeadless/debug/ShowcaseHeadless --browser webkit
+    uv run --with playwright python3 tools/verify/verify_served.py artifacts/bin/ShowcaseServer/debug/ShowcaseServer --browser webkit
 
 The pages use the browser's ``<input type="file">`` and download (``FujuDomWebDebug.filePickers = 'input'``) in every
 browser: Chromium's File System Access pickers cannot be answered by a test.
@@ -19,6 +20,7 @@ browser: Chromium's File System Access pickers cannot be answered by a test.
 import argparse
 import os
 import secrets
+import signal
 import socket
 import subprocess
 import sys
@@ -36,9 +38,10 @@ SECOND = '[data-fuju-testid="tf-second"]'
 class Desktop:
     """The desktop Showcase, started on a port; ``url`` is the address it printed."""
 
-    def __init__(self, executable, port, settings):
-        # SHOWCASE_SETTINGS: where tools/ShowcaseHeadless keeps its settings across runs (a desktop platform has its own).
+    def __init__(self, executable, port, settings, quit_with):
+        # SHOWCASE_SETTINGS: where samples/ShowcaseServer keeps its settings across runs (a desktop platform has its own).
         env = dict(os.environ, SHOWCASE_PORT=str(port), SHOWCASE_SETTINGS=settings)
+        self.quit_with = quit_with
         self.process = subprocess.Popen([executable], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                         env=env, text=True, bufsize=1)
         deadline = time.time() + 60
@@ -53,8 +56,11 @@ class Desktop:
         assert self.url, f"The desktop Showcase printed no address (exit {self.process.poll()})"
 
     def quit(self):
-        self.process.stdin.write("quit\n")
-        self.process.stdin.flush()
+        if self.quit_with == "sigterm":
+            self.process.send_signal(signal.SIGTERM)
+        else:
+            self.process.stdin.write("quit\n")
+            self.process.stdin.flush()
 
     def wait(self, timeout=15):
         return self.process.wait(timeout=timeout)
@@ -236,6 +242,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("executable")
     parser.add_argument("--browser", default=os.environ.get("FUJU_BROWSER", "chromium"), choices=("chromium", "firefox", "webkit"))
+    parser.add_argument("--quit", default="sigterm", choices=("sigterm", "stdin"),
+                        help="how the application is quit: SIGTERM (samples/ShowcaseServer) or a line 'quit' on its standard input "
+                             "(samples/ShowcaseDesktop)")
     args = parser.parse_args()
     port = free_port()
     with tempfile.TemporaryDirectory() as directory, sync_playwright() as p:
@@ -243,7 +252,7 @@ def main():
         context = browser.new_context(accept_downloads=True, viewport={"width": 1100, "height": 760})
         context.add_init_script("window.FujuDomWebDebug = Object.assign(window.FujuDomWebDebug || {}, { filePickers: 'input' });")
         settings = os.path.join(directory, "settings")
-        desktop = Desktop(args.executable, port, settings)
+        desktop = Desktop(args.executable, port, settings, args.quit)
         try:
             page = open_page(context, desktop.url)
             check_clipboard(page, args.browser)
@@ -262,7 +271,7 @@ def main():
             print(f"QUIT_PASS {args.browser}: quitting with two pages open told both the application ended, and it exited with 0")
 
             # The setting was the application's: it reads it back when it starts again.
-            desktop = Desktop(args.executable, port, settings)
+            desktop = Desktop(args.executable, port, settings, args.quit)
             page = open_page(context, desktop.url)
             tab(page, "tab-textfields")
             wait_text(page, "tf-state", f"Saved=[{note}]")
@@ -275,7 +284,7 @@ def main():
             # again (with a new token) it says to open the new address.
             desktop.kill()
             page.wait_for_function("() => document.querySelector('.fuju-exited')?.textContent.includes('Reconnecting')", timeout=15000)
-            desktop = Desktop(args.executable, port, settings)
+            desktop = Desktop(args.executable, port, settings, args.quit)
             wait_ended(page, "open the address it printed")
             print(f"RECONNECT_PASS {args.browser}: a page whose application was killed kept trying and found it started again")
             assert not page.errors, page.errors
