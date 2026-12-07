@@ -80,6 +80,7 @@
       if (slot === core.TEXT_FIELD) return reportField(args, strings);
       sendCallback(slot, args, strings);
       if (slot === core.RESIZE) reportViewport(args[0]);
+      if (slot === core.KEY && args[1] === 0 && strings[0] === 'Tab') holdKeys();
       return slot === core.KEY && strings.length === 2 && keyPrevented(strings[0], strings[1], args[4]) ? 1 : 0;
     },
     writeStrings(strings) {
@@ -93,7 +94,9 @@
 
   // ==== Native text fields (Remote/RemoteTextFields.cs, which says what the counts are for) ====
 
-  const FIELD_CREATE = 20, FIELD_UPDATE = 21, FIELD_TEXT = 22, FIELD_SELECTION = 23, FIELD_FOCUS = 24, FIELD_DESTROY = 25;
+  const FIELD_CREATE = 20, FIELD_UPDATE = 21, FIELD_TEXT = 22, FIELD_SELECTION = 23, FIELD_FOCUS = 24, FIELD_DESTROY = 25,
+    SYNCED = 26;
+  const SYNC = 20; // from the page
   // The most edits of a field kept for the application to read; a text set on older ones keeps what the page holds.
   const FIELD_LOG = 512;
   let fieldReports = 0;     // the field reports sent, which number them
@@ -265,9 +268,93 @@
       fieldStates.delete(id);
       core.guard(() => core.destroyField(id));
       return null;
+    case SYNCED:
+      releaseKeys(id);
+      return null;
     default:
       throw new Error('A message of an unknown kind: ' + kind);
     }
+  }
+
+  // ---- Keys typed while the application moves the focus ----
+  //
+  // Tab moves Fuju's focus in the application, a round trip away; the page's focus follows when the application says
+  // so. Keys typed in between would act where the page's focus still is (the field Tab left), so from Tab until the
+  // application answers a sync sent after it (it has acted on the key and sent the focus it moved), for at most
+  // HOLD_LIMIT, the page's keys are held, and then dispatched again where the focus is: to the field Fuju focused, or
+  // to the element that has the page's focus. The page dispatches them as its own events, which the browser gives no
+  // default action, so in a field the page applies a key's editing itself: a character, Backspace, Delete, and Enter in
+  // a multiline field. A Tab among them holds the keys after it again.
+
+  const HOLD_LIMIT = 1000;
+  let hold = null;     // { number, keys: [{ type, init }], timer }
+  let syncs = 0;       // the syncs sent, which number them
+  let replaying = false;
+
+  function holdKeys() {
+    if (hold) return;
+    const number = ++syncs;
+    hold = { number, keys: [], timer: setTimeout(() => releaseKeys(number), HOLD_LIMIT) };
+    const dv = new DataView(new ArrayBuffer(5));
+    dv.setUint8(0, SYNC);
+    dv.setInt32(1, number, true);
+    send(dv.buffer);
+  }
+
+  function heldKey(e) {
+    if (!hold || replaying || e.isComposing || e.keyCode === 229) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    hold.keys.push({
+      type: e.type,
+      init: {
+        key: e.key, code: e.code, location: e.location, repeat: e.repeat, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey,
+        altKey: e.altKey, metaKey: e.metaKey, bubbles: true, cancelable: true, composed: true,
+      },
+    });
+  }
+  window.addEventListener('keydown', heldKey, true);
+  window.addEventListener('keyup', heldKey, true);
+
+  function releaseKeys(number) {
+    if (!hold || hold.number !== number) return;
+    clearTimeout(hold.timer);
+    const keys = hold.keys;
+    hold = null;
+    for (let i = 0; i < keys.length; i++) {
+      if (hold) {
+        hold.keys.push(...keys.slice(i));
+        return;
+      }
+      core.guard(() => replayKey(keys[i]));
+    }
+  }
+
+  function replayKey(k) {
+    let field = null;
+    for (const f of core.fields.values()) {
+      if (f.focused && !f.disposed && f.el && f.el.isConnected && document.activeElement === f.el) field = f;
+    }
+    const target = field ? field.el : (document.activeElement || document.body);
+    const e = new KeyboardEvent(k.type, k.init);
+    replaying = true;
+    try {
+      target.dispatchEvent(e);
+    } finally {
+      replaying = false;
+    }
+    if (k.type !== 'keydown' || e.defaultPrevented || !editable(target, field)) return;
+    const { key, ctrlKey, metaKey } = k.init;
+    if (!ctrlKey && !metaKey && Array.from(key).length === 1) document.execCommand('insertText', false, key);
+    else if (key === 'Backspace') document.execCommand('delete');
+    else if (key === 'Delete') document.execCommand('forwardDelete');
+    else if (key === 'Enter' && target.tagName === 'TEXTAREA') document.execCommand('insertLineBreak');
+  }
+
+  // A field Fuju focused, or the input that takes the text of an editor Fuju draws; not a field Fuju has not focused.
+  function editable(el, field) {
+    if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) || el.readOnly || el.disabled) return false;
+    return !!field || !core.isNativeFieldTarget(el);
   }
 
   // ==== End of native text fields ====

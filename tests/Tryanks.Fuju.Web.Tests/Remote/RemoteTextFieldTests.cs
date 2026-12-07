@@ -63,6 +63,32 @@ public sealed class RemoteTextFieldTests
     }
 
     [TestMethod]
+    public void ASyncAfterTabIsAnsweredOnceTheFocusTabMovedHasBeenSent()
+    {
+        Node? first = null;
+        using var fixture = new RemoteFixture(content: () => Stack(
+            first = TextField(() => "", _ => { }).Width(200),
+            TextField(() => "", _ => { }).Width(200)));
+        (MemoryChannel channel, RemotePlatform connection) = fixture.Connect();
+        fixture.Frame(connection);
+        int[] fields = [.. channel.OfKind(RemoteProtocol.FieldCreate).Select(m => BinaryPrimitives.ReadInt32LittleEndian(m.AsSpan(1)))];
+        first!.Focus();
+        fixture.Platform.DrainPosted();
+
+        int from = channel.Sent.Count;
+        connection.Receive(PageMessages.Callback(Browser.Callbacks.Key, [1, 0, 3, 3, 0, 0], "Tab", "Tab"));
+        connection.Receive([RemoteProtocol.Sync, .. BitConverter.GetBytes(7)]);
+        fixture.Platform.DrainPosted();
+
+        List<byte[]> sent = channel.Sent[from..];
+        int focused = sent.FindIndex(m => m[0] == RemoteProtocol.FieldFocus && BinaryPrimitives.ReadInt32LittleEndian(m.AsSpan(1)) == fields[1] && m[9] == 1);
+        int synced = sent.FindIndex(m => m[0] == RemoteProtocol.Synced);
+        Assert.IsGreaterThanOrEqualTo(0, focused, "Tab focused the second field");
+        Assert.IsGreaterThan(focused, synced, "the answer comes after the focus");
+        Assert.AreEqual(7, BinaryPrimitives.ReadInt32LittleEndian(sent[synced].AsSpan(1)));
+    }
+
+    [TestMethod]
     public void AnInputMethodsCompositionInTheHiddenInputReachesADrawnEditorWithItsRange()
     {
         Composer? composer = null;

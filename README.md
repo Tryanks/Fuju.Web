@@ -117,8 +117,10 @@ directory alike; its WebAssembly build targets stay inert. `samples/ShowcaseDesk
   changes nothing, a field emptied after Enter keeps the letters typed after it, and a binding that rewrites the
   input rewrites them in turn; text set during a composition ends it, and what was composed that the application had
   not read stays as typed text. A selection or focus the application sets is not applied when the user has changed
-  it since without the application having read it. Keys typed after Tab, before the application has moved the
-  focus, go to the field Tab left. An editor Fuju draws itself takes its text through a hidden input, with the input
+  it since without the application having read it. Keys typed after Tab are held until the application has moved
+  the focus (a round trip, at most a second), then go where it is: in a field, the page applies characters,
+  Backspace, Delete and a multiline field's Enter itself, and other keys reach the application but do not move the
+  field's caret. An editor Fuju draws itself takes its text through a hidden input, with the input
   method's composition and its range.
 - **Text the bundled fonts lack** (Chinese, Japanese, Korean, emoji) is measured by the text system given as
   `FallbackTextSystem`, and the browser draws it in its own fonts at that width; without one, an em per ideograph or

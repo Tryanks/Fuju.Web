@@ -140,6 +140,7 @@ internal sealed partial class RemotePlatform : IPlatform, IPlatformUriLauncher, 
                 RemoteProtocol.Callback => (object?)PageMessageReader.ReadCallback(message) ?? s_disconnect,
                 RemoteProtocol.FrameRefused => new FrameRefusal(PageMessageReader.ReadFrameRefused(message)),
                 RemoteProtocol.WindowViewport => ReadWindowViewport(message),
+                RemoteProtocol.Sync => new SyncRequest(PageMessageReader.ReadSync(message)),
                 _ => throw new RemoteProtocolException("A message of an unknown kind."),
             };
         }
@@ -205,6 +206,10 @@ internal sealed partial class RemotePlatform : IPlatform, IPlatformUriLauncher, 
                 case WindowViewport viewport:
                     if (_windows.TryGetValue(viewport.Window, out RemoteWindow? placed))
                         placed.OnViewport(viewport);
+                    break;
+                case SyncRequest sync:
+                    // After the keys before it and what acting on them posted: the focus they moved has been sent.
+                    _host.Post(sync.Answer(this));
                     break;
                 case Failure failure:
                     End("The page sent a message this application does not understand: " + failure.Reason);
@@ -308,6 +313,15 @@ internal sealed partial class RemotePlatform : IPlatform, IPlatformUriLauncher, 
         foreach (RemoteWindow window in _windows.Values.ToArray())
             window.Close();
         _windows.Clear();
+    }
+
+    private sealed class SyncRequest(int number)
+    {
+        public Action Answer(RemotePlatform platform) => () =>
+        {
+            platform._writer.Start(RemoteProtocol.Synced).I32(number);
+            platform.Send(platform._writer.Written);
+        };
     }
 
     private sealed class FrameRefusal(int surface)

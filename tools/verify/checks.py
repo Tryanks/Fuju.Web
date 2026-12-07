@@ -577,6 +577,31 @@ def verify_purpose_selection(app):
     page.evaluate(f"() => FujuDomWebDebug.api.applyFieldPurpose(document.querySelector({PRIMARY!r}), 0)")
 
 
+def verify_keys_after_tab(app):
+    """Keys typed right after Tab go where Tab moved the focus, though the page learns it a round trip later on a
+    served page (the connection is slowed meanwhile): the field Tab left keeps its text, and the next one takes the
+    keys, Backspace included."""
+    page = app.page
+    focus_field(page, PRIMARY)
+    page.keyboard.press("End")
+    primary = field_value(page, PRIMARY)
+    page.evaluate("() => { window.__fujuSocketDelay = 250; }")
+    page.keyboard.press("Tab")
+    for key in ("q", "z", "x", "Backspace"):
+        page.keyboard.press(key)
+    page.evaluate("() => { window.__fujuSocketDelay = 0; }")
+    page.wait_for_function(f"() => document.activeElement === document.querySelector({SECOND!r})", timeout=5000)
+    try:
+        page.wait_for_function(f"() => document.querySelector({SECOND!r}).value.endsWith('qz')", timeout=5000)
+        wait_mirror(page, SECOND, field_value(page, SECOND), "Second=[")
+    except Exception:
+        raise AssertionError(f"Keys typed after Tab: the second field holds {field_value(page, SECOND)!r}") from None
+    second = field_value(page, SECOND)
+    assert f"Second=[{second}]" in mirror(page), f"The application has {mirror(page)!r}, the field {second!r}"
+    assert field_value(page, PRIMARY) == primary, f"The field Tab left took keys: {primary!r} -> {field_value(page, PRIMARY)!r}"
+    print(f"KEYS_AFTER_TAB: second={second!r}")
+
+
 def verify_disabled_focused_field(app):
     """A focused field that is disabled (through the accessibility mirror's button, which moves no DOM focus) gives the
     focus back to what had it before, here the Read Selection button, whose element in the accessibility mirror has

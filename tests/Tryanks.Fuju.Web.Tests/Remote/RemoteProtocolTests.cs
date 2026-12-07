@@ -115,6 +115,7 @@ public sealed class RemoteProtocolTests
             ("MAX_STRING", RemoteProtocol.MaxPageString),
             ("FIELD_CREATE", RemoteProtocol.FieldCreate), ("FIELD_UPDATE", RemoteProtocol.FieldUpdate), ("FIELD_TEXT", RemoteProtocol.FieldText),
             ("FIELD_SELECTION", RemoteProtocol.FieldSelection), ("FIELD_FOCUS", RemoteProtocol.FieldFocus), ("FIELD_DESTROY", RemoteProtocol.FieldDestroy),
+            ("SYNC", RemoteProtocol.Sync), ("SYNCED", RemoteProtocol.Synced),
             ("POPUP_CREATE", RemoteProtocol.PopupCreate), ("POPUP_MOVE", RemoteProtocol.PopupMove), ("POPUP_SHOW", RemoteProtocol.PopupShow),
             ("POPUP_DESTROY", RemoteProtocol.PopupDestroy), ("A11Y_SYNC", RemoteProtocol.AccessibilitySync),
             ("A11Y_DESTROY", RemoteProtocol.AccessibilityDestroy), ("WINDOW_VIEWPORT", RemoteProtocol.WindowViewport),

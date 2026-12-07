@@ -36,7 +36,8 @@ by its painted node's test id and skip the setting, which such a page does not s
   without joined letters is scaled); each word of the synthetic-bold Arabic sample must be one span in the bundled
   Noto Sans Arabic, not letter-spaced, as wide before correction as the joined word and not as its isolated letters.
 - `verify_textfields.py <wwwroot>`: the native text fields: editing, programmatic text without echo, Tab between fields
-  and from the last field to a button without the window losing focus, password reveal, multiline input and its own
+  and from the last field to a button without the window losing focus, keys typed right after Tab reaching the next field
+  (on a served page while the connection is slowed), password reveal, multiline input and its own
   scrolling under the wheel, one named accessible text box per field, and the focus staying in the window when a
   focused field goes away. Then compositions: in Chromium the browser's IME path through the DevTools Protocol
   (`Input.imeSetComposition`, `Input.insertText`), elsewhere the composition events dispatched by the page. Composed

@@ -101,6 +101,19 @@ internal static class RemoteProtocol
     /// <summary>i32 field.</summary>
     public const byte FieldDestroy = 25;
 
+    /// <summary>
+    /// i32 number, the page's <see cref="Sync"/>: the application has acted on everything the page sent before it (the
+    /// focus a key moved has been sent).
+    /// </summary>
+    public const byte Synced = 26;
+
+    /// <summary>
+    /// From the page: i32 number, answered with <see cref="Synced"/>. The page sends it after a key that moves the focus
+    /// (Tab) and holds the keys typed after that key until the answer, so that they go where the application has moved
+    /// the focus.
+    /// </summary>
+    public const byte Sync = 20;
+
     // ---- Popups and the accessibility mirror (RemotePopup, RemoteAccessibility): kinds 30 to 39 each way ----
 
     /// <summary>
@@ -232,6 +245,9 @@ internal static class PageMessageReader
             throw new RemoteProtocolException("A viewport out of range.");
         return hello;
     }
+
+    public static int ReadSync(ReadOnlySpan<byte> message) =>
+        message.Length == 5 ? BinaryPrimitives.ReadInt32LittleEndian(message[1..]) : throw new RemoteProtocolException("Malformed sync.");
 
     public static int ReadFrameRefused(ReadOnlySpan<byte> message) =>
         message.Length == 5 ? BinaryPrimitives.ReadInt32LittleEndian(message[1..]) : throw new RemoteProtocolException("Malformed frame refusal.");
