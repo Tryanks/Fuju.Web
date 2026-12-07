@@ -41,6 +41,32 @@ public sealed class RemoteConnectionTests
     }
 
     [TestMethod]
+    public void AWindowAsksThePageOnceUntilItAnswers()
+    {
+        // The window itself, asked many times (as Fuju's core, an animation and a delayed request may), asks the page once.
+        using var fixture = new RemoteFixture();
+        (MemoryChannel channel, RemotePlatform connection) = fixture.Connect();
+        fixture.Frame(connection);
+        RemoteWindow window = connection.Windows.Single();
+        int requests = channel.Count(RemoteProtocol.RequestFrame);
+
+        window.RequestFrame();
+        window.RequestFrame();
+        window.RequestFrameAfter(TimeSpan.FromMilliseconds(500));
+        window.RequestFrame();
+        Assert.AreEqual(requests + 1, channel.Count(RemoteProtocol.RequestFrame));
+
+        fixture.Frame(connection);
+        window.RequestFrameAfter(TimeSpan.FromMilliseconds(500));
+        window.RequestFrameAfter(TimeSpan.FromMilliseconds(100));
+        Assert.AreEqual(requests + 2, channel.Count(RemoteProtocol.RequestFrame), "a delayed request, once");
+        window.RequestFrame();
+        Assert.AreEqual(requests + 3, channel.Count(RemoteProtocol.RequestFrame), "a request for now overtakes a delayed one");
+        window.RequestFrame();
+        Assert.AreEqual(requests + 3, channel.Count(RemoteProtocol.RequestFrame));
+    }
+
+    [TestMethod]
     public void AFrameThePageRefusedIsPaintedAgainFromNothing()
     {
         using var fixture = new RemoteFixture();

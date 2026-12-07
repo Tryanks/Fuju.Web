@@ -99,6 +99,30 @@ public sealed class RemoteProtocolTests
     }
 
     [TestMethod]
+    public void ThePagesScriptNumbersTheMessagesAsTheApplicationDoes()
+    {
+        string script = File.ReadAllText(Path.Combine(Build.RepositoryPaths.FindRepoRoot(), "src/Tryanks.Fuju.Web/js/fuju_remote.js"));
+        (string Name, int Value)[] expected =
+        [
+            ("VERSION", RemoteProtocol.Version),
+            ("WELCOME", RemoteProtocol.Welcome), ("WINDOW_CREATE", RemoteProtocol.WindowCreate),
+            ("WINDOW_DESTROY", RemoteProtocol.WindowDestroy), ("REQUEST_FRAME", RemoteProtocol.RequestFrame),
+            ("FRAME", RemoteProtocol.Frame), ("BITMAP", RemoteProtocol.Bitmap), ("TITLE", RemoteProtocol.Title),
+            ("CURSOR", RemoteProtocol.Cursor), ("TEXT_INPUT", RemoteProtocol.TextInput), ("FONT", RemoteProtocol.Font),
+            ("BYE", RemoteProtocol.Bye), ("LOG", RemoteProtocol.Log),
+            ("FRAME_HEADER", RemoteProtocol.FrameHeader), ("BITMAP_HEADER", RemoteProtocol.BitmapHeader),
+            ("HELLO", RemoteProtocol.Hello), ("CALLBACK", RemoteProtocol.Callback), ("FRAME_REFUSED", RemoteProtocol.FrameRefused),
+            ("MAX_STRING", RemoteProtocol.MaxPageString),
+        ];
+        foreach ((string name, int value) in expected)
+        {
+            System.Text.RegularExpressions.Match match = System.Text.RegularExpressions.Regex.Match(script, $@"\b{name} = (\d+)\b");
+            Assert.IsTrue(match.Success, $"fuju_remote.js has no {name}");
+            Assert.AreEqual(value, int.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture), name);
+        }
+    }
+
+    [TestMethod]
     public void TheHandshakeAcceptsAKeyAsRfc6455Does()
     {
         // RFC 6455, section 1.3.
