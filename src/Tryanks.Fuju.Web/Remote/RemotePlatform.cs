@@ -303,7 +303,7 @@ internal sealed class RemotePlatform : IPlatform, IPlatformUriLauncher, IPlatfor
     {
         _windows.Remove(window.Id);
         if (_windows.Count == 0 && !_ended)
-            End("The application closed this window.");
+            End(_host.App.HasOpenWindows ? "The application closed this window." : "The application has ended.");
     }
 
     /// <summary>Ends the connection: says why to the page (when it has a reason), and closes the windows.</summary>

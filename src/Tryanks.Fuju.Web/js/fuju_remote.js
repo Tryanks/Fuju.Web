@@ -649,7 +649,9 @@
   const flags = core.start();
   socket = new WebSocket(new URL('socket?t=' + encodeURIComponent(token), location.href).href.replace(/^http/, 'ws'));
   socket.binaryType = 'arraybuffer';
+  let opened = false;
   socket.onopen = () => {
+    opened = true;
     send(hello(flags));
     sendFeatures();
   };
@@ -658,5 +660,22 @@
     queue.push(e.data);
     if (!pumping) pump();
   };
-  socket.onclose = (e) => end(e.reason || null);
+  socket.onclose = (e) => {
+    const lost = opened && !ended; // Closed without the application's Bye: the network, or the application stopped.
+    end(e.reason || null);
+    if (lost) watchForApplication();
+  };
+
+  // While the application runs, the same address (its token included) answers again once the network is back: the page
+  // then loads afresh and opens a new window. The token is made anew each time the application starts, so a restarted
+  // application answers this address with a refusal, and the page says to open the address it printed.
+  function watchForApplication() {
+    const box = host.querySelector('.fuju-exited');
+    if (box) box.textContent = 'The connection to the application was lost. Reconnecting…';
+    const retry = () => fetch(location.href, { cache: 'no-store' }).then((response) => {
+      if (response.ok) location.reload();
+      else if (box) box.textContent = 'The application was started again: open the address it printed.';
+    }, () => setTimeout(retry, 2000));
+    setTimeout(retry, 1000);
+  }
 })();

@@ -15,6 +15,24 @@ internal sealed class SocketChannel(WebSocket socket, long maxQueuedBytes) : IRe
     private long _queuedBytes;
     private volatile bool _closing;
     private volatile bool _dead;
+    private Task _sending = Task.CompletedTask;
+
+    /// <summary>Completes once the sending side has stopped: what was queued was sent, or the connection is gone.</summary>
+    public Task Sent => _sending;
+
+    /// <summary>
+    /// Tells the page why the connection ends (<see cref="RemoteProtocol.Bye"/>) and closes it once that is sent, unless
+    /// it is closing already (the page has its Bye then); any thread.
+    /// </summary>
+    public void SayBye(string reason)
+    {
+        if (_closing || _dead)
+            return;
+        var bye = new MessageWriter();
+        bye.Start(RemoteProtocol.Bye).String(reason);
+        Send(bye.Written);
+        Close();
+    }
 
     /// <inheritdoc/>
     public void Send(ReadOnlySpan<byte> message)
@@ -52,7 +70,7 @@ internal sealed class SocketChannel(WebSocket socket, long maxQueuedBytes) : IRe
     /// <summary>Receives until the page leaves or the connection fails, then tells <paramref name="platform"/>.</summary>
     public async Task RunAsync(RemotePlatform platform, CancellationToken stopping)
     {
-        Task sending = SendLoopAsync();
+        Task sending = _sending = SendLoopAsync();
         byte[] buffer = ArrayPool<byte>.Shared.Rent(RemoteProtocol.MaxPageMessage);
         try
         {
