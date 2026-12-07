@@ -269,7 +269,8 @@
       core.guard(() => core.destroyField(id));
       return null;
     case SYNCED:
-      releaseKeys(id);
+      // Out of the message's handling, where the core would queue the keys' callbacks until after the last of them.
+      setTimeout(() => releaseKeys(id), 0);
       return null;
     default:
       throw new Error('A message of an unknown kind: ' + kind);
@@ -326,7 +327,8 @@
         hold.keys.push(...keys.slice(i));
         return;
       }
-      core.guard(() => replayKey(keys[i]));
+      // Not inside core.guard, which would queue the key's callback until after the loop, and a Tab's hold with it.
+      replayKey(keys[i]);
     }
   }
 

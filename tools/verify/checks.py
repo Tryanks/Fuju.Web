@@ -597,6 +597,22 @@ def verify_keys_after_tab(app):
     second = field_value(page, SECOND)
     assert f"Second=[{second}]" in mirror(page), f"The application has {mirror(page)!r}, the field {second!r}"
     assert field_value(page, PRIMARY) == primary, f"The field Tab left took keys: {primary!r} -> {field_value(page, PRIMARY)!r}"
+
+    # A Tab among the keys held holds those after it in turn: Tab and Shift+Tab come back to the field, which takes the
+    # letter typed after them.
+    page.wait_for_timeout(300)
+    page.evaluate("() => { window.__fujuSocketDelay = 250; }")
+    page.keyboard.press("Tab")
+    page.keyboard.press("Shift+Tab")
+    page.keyboard.press("w")
+    page.evaluate("() => { window.__fujuSocketDelay = 0; }")
+    try:
+        page.wait_for_function(f"() => document.activeElement === document.querySelector({SECOND!r}) && "
+                               f"document.querySelector({SECOND!r}).value.endsWith('w')", timeout=5000)
+    except Exception:
+        raise AssertionError(f"Keys typed after Tab and Shift+Tab: the second field holds {field_value(page, SECOND)!r}") from None
+    second = field_value(page, SECOND)
+    wait_mirror(page, SECOND, second, f"Second=[{second}]")
     print(f"KEYS_AFTER_TAB: second={second!r}")
 
 
