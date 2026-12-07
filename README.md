@@ -106,15 +106,15 @@ directory alike; its WebAssembly build targets stay inert. `samples/ShowcaseDesk
   for kana), the glyphs are spaced to fit, the layout is the desktop's.
 - **Size.** The Showcase's desktop sample, published with Native AOT for `osx-arm64`, is 8.48 MB with the server and
   6.85 MB without it (`-p:ServeBrowsers=false`). The server is a socket, a minimal HTTP reader and .NET's own
-  WebSocket (`WebSocket.CreateFromStream`); `HttpListener` would add three times as much, Kestrel seven times as much and an
-  ASP.NET Core framework reference.
+  WebSocket (`WebSocket.CreateFromStream`); `HttpListener` would add three times as much, Kestrel seven times as
+  much and an ASP.NET Core framework reference.
 
 Not yet in a served page: native text fields (Fuju draws its own text fields, which take typed text but no input
-method's composition), popups (menus,
-tooltips, flyouts and dialogs do not open), the accessibility mirror, the clipboard, file pickers, opening links,
-settings storage, input methods, and the synchronous answer whether a key was handled (keys go to the application
-asynchronously; the page itself keeps the browser from acting on Tab, Enter, Backspace, Delete, the arrow and paging
-keys and the primary modifier with Z or Y). A secondary window opens in the same page, over the main one.
+method's composition), popups (menus, tooltips and flyouts do not open; dialogs, drawn inside the window, do), the
+accessibility mirror, the clipboard, file pickers, opening links, settings storage (nothing is saved), input methods,
+and the synchronous answer whether a key was handled (keys go to the application asynchronously; the page itself
+keeps the browser from acting on Tab, Enter, Backspace, Delete, the arrow and paging keys and the primary modifier
+with Z or Y). A secondary window opens in the same page, over the main one.
 
 ## How it draws
 

@@ -216,7 +216,7 @@ def main():
         save_shot(page, args.screenshots_dir, "05-overlays.png")
 
         if app.remote:
-            skipped(app, "menu, tooltip and dialog", "a served page does not open popups yet")
+            skipped(app, "menu and tooltip", "a served page does not open popups yet")
         else:
             click_center(page, '[data-fuju-testid="menu-btn"]')
             page.locator('.fuju-popup').first.wait_for(state="attached", timeout=5000)
@@ -229,11 +229,11 @@ def main():
             page.mouse.move(tip_box["x"] + tip_box["width"] / 2, tip_box["y"] + tip_box["height"] / 2)
             page.wait_for_function("() => Array.from(document.querySelectorAll('.fuju-popup')).some(p => p.textContent.includes('Helpful tooltip text'))", timeout=5000)
 
-            # Dialog
-            click_center(page, '[data-fuju-testid="dialog-btn"]')
-            confirm_box = text_center_when_still(page, 'body', 'Confirm')
-            page.mouse.click(confirm_box["x"], confirm_box["y"])
-            page.wait_for_function("() => document.querySelector('[data-fuju-testid=\"overlay-status\"]')?.textContent.includes('Dialog=Confirmed')", timeout=5000)
+        # Dialog (drawn inside the window, so a served page shows it as well)
+        click_center(page, '[data-fuju-testid="dialog-btn"]')
+        confirm_box = text_center_when_still(page, 'body', 'Confirm')
+        page.mouse.click(confirm_box["x"], confirm_box["y"])
+        page.wait_for_function("() => document.querySelector('[data-fuju-testid=\"overlay-status\"]')?.textContent.includes('Dialog=Confirmed')", timeout=5000)
 
         # Secondary window
         click_center(page, '[data-fuju-testid="secondary-switch"]')
@@ -316,7 +316,7 @@ def main():
         save_shot(page, args.screenshots_dir, "07-graphics-dark.png")
 
         app.assert_clean()
-        skipped_note = " textfields=skipped popups=skipped (served page)" if app.remote else " textfields=ok"
+        skipped_note = " textfields=skipped menu+tooltip=skipped (served page)" if app.remote else " textfields=ok"
         print(f"SHOWCASE_PASS browser={args.browser} tabs=7 theme=dark graphics=ok list_virtualized=ok{skipped_note} typography=ok")
 
 
