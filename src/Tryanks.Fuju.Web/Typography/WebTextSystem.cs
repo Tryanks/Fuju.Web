@@ -19,8 +19,17 @@ public sealed class WebTextSystem : ITextSystem, IDomGlyphSource, IDisposable
 
     /// <summary>Creates a browser text system backed by an in-memory <see cref="WebFontCatalog"/>.</summary>
     public WebTextSystem()
+        : this(new BrowserFallbackGlyphs())
     {
-        _inner = new HarfRustTextSystem(new WebFontCatalog(), unavailableReason: null, new BrowserFallbackGlyphs());
+    }
+
+    /// <summary>
+    /// Creates the text system with what measures and draws the text no added font covers: the page in WebAssembly, a
+    /// measurement on the desktop when the page is served to a browser.
+    /// </summary>
+    internal WebTextSystem(IFallbackGlyphSource fallback)
+    {
+        _inner = new HarfRustTextSystem(new WebFontCatalog(), unavailableReason: null, fallback);
     }
 
     /// <summary>
