@@ -1,14 +1,15 @@
 # Builds the package and the Showcase, runs the unit tests under the JIT and as a Native AOT executable, checks the
 # page's frame reader against frames the sink wrote, runs the browser checks (tools/verify) on the published Showcase and
-# on the Showcase served by an application (tools/ShowcaseHeadless, which needs no desktop session) in Chromium, Firefox
-# and WebKit, and consumes the package from a feed as an application does (check_package.py). Each step is what a
-# contributor runs; tools/verify/README.md describes the checks.
+# on the Showcase served by an application with no desktop (samples/ShowcaseServer) in Chromium, Firefox and WebKit,
+# runs that application as a Native AOT linux-x64 server, and consumes the package from a feed as an application does
+# (check_package.py, a served application included). Each step is what a contributor runs; tools/verify/README.md
+# describes the checks.
 #
 # The jobs: "Publish the Showcase" and "Build the served Showcase" build what the browser checks open and pass it on as
 # artifacts (tarred, which keeps the executable's mode); one job per browser runs the checks on the published Showcase
-# and one per browser those on a served page, each installing its own browser only; "Build and unit tests" and "The
-# package as an application consumes it" need nothing from another job. The run fails when any job fails, and a check
-# job whose build failed does not run.
+# and one per browser those on a served page, each installing its own browser only; "Build and unit tests", "The served
+# Showcase as a Native AOT server" and "The package as an application consumes it" need nothing from another job. The
+# run fails when any job fails, and a check job whose build failed does not run.
 name: Build and test
 
 on:
@@ -100,15 +101,15 @@ jobs:
           global-json-file: global.json
 
       - name: Build the served Showcase
-        run: dotnet build tools/ShowcaseHeadless
+        run: dotnet build samples/ShowcaseServer
 
       - name: Pack the application
-        run: tar -cf "$RUNNER_TEMP/showcase-headless.tar" artifacts/bin/ShowcaseHeadless/debug
+        run: tar -cf "$RUNNER_TEMP/showcase-server.tar" artifacts/bin/ShowcaseServer/debug
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: showcase-headless
-          path: ${{ runner.temp }}/showcase-headless.tar
+          name: showcase-server
+          path: ${{ runner.temp }}/showcase-server.tar
           if-no-files-found: error
           retention-days: 1
 
@@ -170,11 +171,11 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: showcase-headless
+          name: showcase-server
           path: ${{ runner.temp }}
 
       - name: Unpack the application
-        run: tar -xf "$RUNNER_TEMP/showcase-headless.tar"
+        run: tar -xf "$RUNNER_TEMP/showcase-server.tar"
 
       - uses: ./.github/actions/playwright
         with:
@@ -185,17 +186,63 @@ jobs:
         env:
           BROWSER: ${{ matrix.browser }}
         run: |
-          host=artifacts/bin/ShowcaseHeadless/debug/ShowcaseHeadless
+          host=artifacts/bin/ShowcaseServer/debug/ShowcaseServer
           for check in verify_all verify_text verify_textfields verify_frames verify_accessibility verify_two_pages; do
             echo "::group::$check on a served page in $BROWSER"
-            python tools/verify/served.py "$host" tools/verify/$check.py --browser "$BROWSER" --bare-server
+            python tools/verify/served.py "$host" tools/verify/$check.py --browser "$BROWSER" --server
             echo "::endgroup::"
           done
           echo "::group::verify_all on a served page in $BROWSER, the sinks verifying what they keep"
-          python tools/verify/served.py "$host" tools/verify/verify_all.py --browser "$BROWSER" --bare-server --content-hint verify
+          python tools/verify/served.py "$host" tools/verify/verify_all.py --browser "$BROWSER" --server --content-hint verify
           echo "::endgroup::"
-          echo "::group::verify_served in $BROWSER: the browser's clipboard, files and links, settings, quitting and reconnecting"
+          echo "::group::verify_served in $BROWSER: the browser's clipboard, files and links, settings, SIGTERM and reconnecting"
           python tools/verify/verify_served.py "$host" --browser "$BROWSER"
+          echo "::endgroup::"
+
+  server:
+    name: The served Showcase as a Native AOT server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Install the Native AOT toolchain
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang zlib1g-dev
+
+      - name: Publish the served Showcase for linux-x64
+        run: |
+          dotnet publish samples/ShowcaseServer -c Release -r linux-x64
+          ls -l artifacts/publish/ShowcaseServer/release_linux-x64/ShowcaseServer
+
+      # A server needs the C library only: no OpenSSL, ICU, fontconfig, FreeType, X11 or Wayland.
+      - name: The shared libraries it needs
+        run: |
+          ldd artifacts/publish/ShowcaseServer/release_linux-x64/ShowcaseServer | tee "$RUNNER_TEMP/ldd.txt"
+          if grep -vE '^\s*(linux-vdso\.so\.1|libc\.so\.6|libm\.so\.6|libgcc_s\.so\.1|/lib64/ld-linux-x86-64\.so\.2)\b' "$RUNNER_TEMP/ldd.txt"; then
+            echo "::error::the server needs a library beyond the C library's"
+            exit 1
+          fi
+
+      - uses: ./.github/actions/playwright
+        with:
+          version: ${{ env.PLAYWRIGHT_VERSION }}
+          browser: chromium
+
+      # No font directories: the server estimates the text the page's fonts lack, as in a minimal image.
+      - name: Browser checks on a page the Native AOT server serves, and SIGTERM
+        env:
+          SHOWCASE_FONT_DIRECTORIES: ""
+        run: |
+          host=artifacts/publish/ShowcaseServer/release_linux-x64/ShowcaseServer
+          echo "::group::verify_all on a page the Native AOT server serves"
+          python tools/verify/served.py "$host" tools/verify/verify_all.py --browser chromium --server --estimated-text
+          echo "::endgroup::"
+          echo "::group::verify_served: settings, SIGTERM and reconnecting"
+          python tools/verify/verify_served.py "$host" --browser chromium
           echo "::endgroup::"
 
   package:
@@ -219,4 +266,4 @@ jobs:
           browser: chromium
 
       - name: The package as an application consumes it
-        run: python tools/verify/check_package.py --browser chromium
+        run: python tools/verify/check_package.py --browser chromium --server

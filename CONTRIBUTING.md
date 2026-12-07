@@ -7,9 +7,10 @@ message is one imperative line.
 
 Two GitHub Actions workflows build, verify and release the package; what runs there is what you run here.
 `.github/workflows/build.yml` runs on every push to `main` and every pull request; `.github/workflows/release.yml` packs,
-checks and publishes. CI runs in jobs: one publishes the Showcase and one builds `tools/ShowcaseHeadless`, each browser
+checks and publishes. CI runs in jobs: one publishes the Showcase and one builds `samples/ShowcaseServer`, each browser
 runs the browser checks in a job of its own on the published Showcase and in another on a served page, and the build
-with the unit tests and the package's consumption by an application run beside them.
+with the unit tests, the served Showcase as a Native AOT linux-x64 server and the package's consumption by an
+application run beside them.
 
 ## What you need
 
@@ -73,10 +74,20 @@ python3 tools/verify/verify_served.py artifacts/bin/ShowcaseServer/debug/Showcas
 `verify_served.py` starts the application itself, quits it (SIGTERM; `--quit stdin` for `samples/ShowcaseDesktop`),
 kills it and starts it again.
 
+CI also publishes the served Showcase as a Native AOT linux-x64 executable on an x64 runner, refuses it if `ldd` lists a
+library beyond the C library's, and serves the checks from it with no font directories:
+
+```sh
+dotnet publish samples/ShowcaseServer -c Release -r linux-x64
+ldd artifacts/publish/ShowcaseServer/release_linux-x64/ShowcaseServer
+SHOWCASE_FONT_DIRECTORIES= python3 tools/verify/served.py artifacts/publish/ShowcaseServer/release_linux-x64/ShowcaseServer tools/verify/verify_all.py --browser chromium --server --estimated-text
+SHOWCASE_FONT_DIRECTORIES= python3 tools/verify/verify_served.py artifacts/publish/ShowcaseServer/release_linux-x64/ShowcaseServer --browser chromium
+```
+
 ## The package as an application consumes it
 
 ```sh
-python3 tools/verify/check_package.py --browser chromium
+python3 tools/verify/check_package.py --browser chromium --server
 ```
 
 packs the package into a temporary feed and publishes an application outside the repository that selects it as the
