@@ -160,6 +160,58 @@ public sealed class ServerPlatformTests
     }
 
     [TestMethod]
+    public void APageThatSendsWhatTheApplicationDoesNotUnderstandIsEndedAndTheOthersRunOn()
+    {
+        using var run = new ServedRun();
+        (MemoryChannel bad, RemotePlatform badPage) = run.Connect();
+        (MemoryChannel good, RemotePlatform goodPage) = run.Connect();
+
+        badPage.Receive([0xEE, 1, 2, 3]);
+        run.OnUi(() => 0); // the failure is posted; this runs after it
+        Assert.IsTrue(badPage.HasEnded);
+        StringAssert.StartsWith(ByeReason(bad.OfKind(RemoteProtocol.Bye).Single()), "The page sent a message this application does not understand");
+
+        Assert.IsTrue(run.IsRunning);
+        Assert.IsTrue(run.OnUi(() => goodPage.IsOpen));
+        Assert.AreEqual(1, run.OnUi(() => run.Server.ConnectionCount));
+        (MemoryChannel later, _) = run.Connect();
+        Assert.AreEqual(1, later.Count(RemoteProtocol.Welcome), "a page that comes later is served");
+
+        run.OnUi(() => run.App.Quit());
+        Assert.AreEqual(0, run.ExitCode());
+        Assert.AreEqual(RemoteHost.EndedReason, ByeReason(good.OfKind(RemoteProtocol.Bye).Single()));
+    }
+
+    [TestMethod]
+    public void APageWhoseConnectionBreaksInTheMiddleOfAMessageLosesOnlyItsWindow()
+    {
+        using var run = new ServedRun();
+        (MemoryChannel good, RemotePlatform goodPage) = run.Connect();
+
+        int port = run.Server.Port;
+        string host = $"127.0.0.1:{port}";
+        (string head, NetworkStream stream) = Task.Run(() => RemoteBrowserServerTests.RequestAsync(
+            port, "/socket?t=" + run.Server.Token, host, RemoteBrowserServerTests.Upgrade("http://" + host))).GetAwaiter().GetResult();
+        StringAssert.StartsWith(head, "HTTP/1.1 101");
+        stream.Write(RemoteBrowserServerTests.ClientFrame(PageMessages.Hello(400, 300)));
+        Assert.IsTrue(SpinWait.SpinUntil(() => run.OnUi(() => run.Server.ConnectionCount) == 2, s_wait));
+
+        // A binary frame that says 200 bytes follow, then 10 of them, then the connection ends.
+        byte[] frame = RemoteBrowserServerTests.ClientFrame(new byte[200]);
+        stream.Write(frame.AsSpan(0, 18));
+        stream.Flush();
+        stream.Socket.Close();
+        stream.Dispose();
+
+        Assert.IsTrue(SpinWait.SpinUntil(() => run.OnUi(() => run.Server.ConnectionCount) == 1, s_wait));
+        Assert.IsTrue(run.IsRunning);
+        Assert.IsTrue(run.OnUi(() => goodPage.IsOpen));
+        run.OnUi(() => run.App.Quit());
+        Assert.AreEqual(0, run.ExitCode());
+        Assert.AreEqual(RemoteHost.EndedReason, ByeReason(good.OfKind(RemoteProtocol.Bye).Single()));
+    }
+
+    [TestMethod]
     public void AnExceptionInTheApplicationsCodeEndsItTellsThePagesAndIsThrownFromRun()
     {
         using var run = new ServedRun();
