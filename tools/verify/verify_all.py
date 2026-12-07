@@ -5,7 +5,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from checks import check_text_spans, click_center, get_box, sample_pixels, text_center_when_still, verify_text_fields_tab
+from checks import check_text_spans, click_and_wait, click_center, get_box, sample_pixels, text_center_when_still, verify_text_fields_tab
 from harness import argument_parser, open_app
 
 
@@ -171,8 +171,8 @@ def main():
         click_center(page, '[data-fuju-testid="menu-btn"]')
         page.locator('.fuju-popup').first.wait_for(state="attached", timeout=5000)
         action_a = text_center_when_still(page, '.fuju-popup', 'Action A')
-        page.mouse.click(action_a["x"], action_a["y"])
-        page.wait_for_function("() => document.querySelector('[data-fuju-testid=\"overlay-status\"]')?.textContent.includes('Menu=Action A')", timeout=5000)
+        click_and_wait(page, action_a, "() => document.querySelector('[data-fuju-testid=\"overlay-status\"]')?.textContent.includes('Menu=Action A')",
+                       '[data-fuju-testid="overlay-status"]')
 
         # ToolTip
         tip_box = get_box(page, '[data-fuju-testid="tooltip-btn"]')

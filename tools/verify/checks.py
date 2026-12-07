@@ -3,6 +3,8 @@
 import base64
 import sys
 
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
 
 def get_box(page, selector):
     loc = page.locator(selector).first
@@ -49,6 +51,33 @@ def text_center_when_still(page, container, text):
         timeout=5000,
     )
     return handle.json_value()
+
+
+def click_and_wait(page, point, condition, shown, timeout=5000):
+    """Clicks at ``point`` and waits for ``condition`` (a page function). When it does not hold in time, fails with what
+    the page shows then: the element at the point, each popup with its text and place, the focused element and the
+    text of ``shown`` (a selector)."""
+    page.mouse.click(point["x"], point["y"])
+    try:
+        page.wait_for_function(condition, timeout=timeout)
+    except PlaywrightTimeoutError:
+        state = page.evaluate(
+            """([x, y, shown]) => {
+                const describe = (e) => e ? e.tagName.toLowerCase() + (e.className ? '.' + String(e.className).replace(/ /g, '.') : '')
+                    + (e.closest('[data-fuju-testid]') ? ' in ' + e.closest('[data-fuju-testid]').getAttribute('data-fuju-testid') : '') : null;
+                return {
+                    at: describe(document.elementFromPoint(x, y)),
+                    popups: Array.from(document.querySelectorAll('.fuju-popup')).map(p => {
+                        const r = p.getBoundingClientRect();
+                        return `${Math.round(r.left)},${Math.round(r.top)} ${Math.round(r.width)}x${Math.round(r.height)} ${p.textContent.trim().slice(0, 60)}`;
+                    }),
+                    focused: describe(document.activeElement),
+                    shown: document.querySelector(shown)?.textContent,
+                };
+            }""",
+            [point["x"], point["y"], shown],
+        )
+        raise AssertionError(f"{condition} did not hold {timeout} ms after a click at {point}: {state}") from None
 
 
 def click_center(page, selector, x_ratio=0.5, y_ratio=0.5):
