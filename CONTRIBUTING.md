@@ -54,8 +54,9 @@ describes what each one checks.
 
 The same scripts check the Showcase served by an application, each against an application started afresh by
 `served.py`; CI serves it from `tools/ShowcaseHeadless`, which runs on `Fuju.Testing`'s `TestPlatform` and needs no
-desktop session (`--bare-server`: it has no system text system or image decoder), and `samples/ShowcaseDesktop` is the
-same with a desktop window (`tools/verify/README.md`):
+desktop session (`--bare-server`: the server uses the application's platform's text system and decoder, which there
+are the test platform's, a text system without fonts and no decoder), and `samples/ShowcaseDesktop` is the same with a
+desktop window, whose system's text system and decoder the checks then also cover (`tools/verify/README.md`):
 
 ```sh
 dotnet build tools/ShowcaseHeadless

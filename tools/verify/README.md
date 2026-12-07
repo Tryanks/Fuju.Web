@@ -38,10 +38,12 @@ application runs again. It uses the `<input>` and download in every browser (`Fu
 instead of failing a span in the browser's fonts whose natural width differs by up to 15% from the desktop text
 system's (the span is drawn at the latter), and the text field checks find each field by its painted node's test id
 and check that a saved setting is the application's (the page stores none, and the application reads it back after a
-reload). `--bare-server` says the application was given no `FallbackTextSystem` or `ImageDecoder`
-(`tools/ShowcaseHeadless`): the width of text the bundled fonts lack is then an estimate, which a span's natural width
-is not compared with (it is still drawn at it), and the Graphics tab's BMP image, which only a system decoder reads, is
-not checked.
+reload). The server measures the text the bundled fonts lack and decodes images with the application's platform's own
+text system and decoder. `--bare-server` says that platform is `Fuju.Testing`'s `TestPlatform`
+(`tools/ShowcaseHeadless`): its text system is a test double that gives every glyph half an em, which a span's natural
+width is not compared with (the span is still drawn at it), and it has no decoder, so the Graphics tab's BMP image,
+which only a system decoder reads, is not checked. Served by `samples/ShowcaseDesktop`, without `--bare-server`, both
+are checked: the widths against the system's text system (Core Text on macOS) and the BMP decoded by its decoder.
 
 - `verify_all.py <wwwroot> [--screenshots-dir <dir>] [--content-hint verify]`: every Showcase tab: start-up without
   presentation canvases, DOM text width and baseline, hover changing elements in place, buttons and toggles, native
@@ -69,7 +71,10 @@ not checked.
   one agrees with its value. Also: an email and a number field (their purpose set through the page's debug hook)
   report a keyboard selection to Fuju; typing fast into a field whose binding rewrites every edit (upper case) keeps
   every letter in its place and ends with the rewritten text, on a served page with what the application sends held
-  back 250 ms meanwhile, and there letters typed after a click that empties a field stay in it; a focused field that is disabled gives up the focus without the window losing
+  back 250 ms meanwhile, and there letters typed after a click that empties a field stay in it; two letters typed inside
+  "hello" as the application replaces it with "Programmatic 42", before the new text reaches the field, are each kept
+  once and the field and the application agree (on a served page both at the caret's offset, in WebAssembly the second
+  where Fuju leaves the caret, at the end); a focused field that is disabled gives up the focus without the window losing
   it, and so does one the page focuses after Fuju disabled it but before the frame that disables its element (the
   page's frames held in between); the page's loss of focus reaches Fuju before the field's, which Fuju does not take
   for the user's, and when the page has the focus back Fuju focuses the field again and it takes keys; the keys that move the caret in a text area inside a

@@ -58,7 +58,7 @@ the page downloads about 185 KB of HTML and script and the fonts its text is lai
 uncompressed, of which 380 KB fonts, against 18 MB for its WebAssembly site, 14.1 MB of it `dotnet.native.wasm`).
 
 Reference the package as a plain `PackageReference` (not through `FujuPlatformPackage`, which would make it the
-application's platform) and start the server from `OnStarted`:
+application's platform) and start the server from `OnStarted`, in one call:
 
 ```xml
 <PackageReference Include="Tryanks.Fuju.Web" Version="0.1.0-preview.3" />
@@ -67,27 +67,15 @@ application's platform) and start the server from `OnStarted`:
 ```csharp
 protected override void OnStarted()
 {
-    var server = RemoteBrowserServer.Start(this, new RemoteBrowserOptions
-    {
-        // The system's text system measures text the page's fonts lack, and its decoder decodes images.
-        FallbackTextSystem = new Fuju.Apple.Typography.CoreTextSystem(),
-        ImageDecoder = new Fuju.Apple.Imaging.ImageIODecoder(),
-    });
+    var server = RemoteBrowserServer.Start(this);
     Console.WriteLine(server.Url); // http://127.0.0.1:<port>/?t=<token>
 }
 ```
 
-The two option lines on each system:
-
-| System | `FallbackTextSystem` | `ImageDecoder` |
-|---|---|---|
-| macOS | `new Fuju.Apple.Typography.CoreTextSystem()` | `new Fuju.Apple.Imaging.ImageIODecoder()` |
-| Windows | `new Fuju.Windows.Typography.DirectWriteTextSystem()` | `new Fuju.Windows.Imaging.WicDecoder()` |
-| Linux | `new Fuju.Linux.Typography.LinuxTextSystem()` | `new Fuju.Imaging.NativeImageDecoder()` |
-
-The application passes these two itself: Fuju gives a package no public way to the running application's platform
-(its text system and decoder), so the package cannot take them as defaults. Without them, text the bundled fonts lack
-gets an assumed width (an em per ideograph or emoji) and only PNG images decode.
+The server measures the text the page's fonts lack with the application's platform's own text system
+(`App.TextSystem`: Core Text on macOS, DirectWrite on Windows, the Linux platform's on Linux) and decodes the pages'
+images with its decoder (`App.ImageDecoder`), as the application's own windows do; nothing is given for either.
+`RemoteBrowserOptions` says where to listen (below).
 
 The package's build files copy the page, its two scripts and the fonts (`default.ttf` unless `FujuWebDefaultFont` is
 `false`, and the `FujuWebFont` items) to `fuju-web/` beside the executable, in the build output and the publish
@@ -110,8 +98,8 @@ directory alike; its WebAssembly build targets stay inert. `samples/ShowcaseDesk
   window); the application places them, the page having reported where each window is in its viewport, and a click
   elsewhere in the page dismisses them. The window's accessibility tree, its popups' content in it, goes to the page
   when it changes and is mirrored as the "Accessibility" section says, with the same focus and actions.
-- **Text the bundled fonts lack** (Chinese, Japanese, Korean, emoji) is measured by the `FallbackTextSystem`, and the
-  browser draws it in its own fonts at that width. Where the browser's fallback font differs from the desktop's (in
+- **Text the bundled fonts lack** (Chinese, Japanese, Korean, emoji) is measured by the application's platform's text
+  system, and the browser draws it in its own fonts at that width. Where the browser's fallback font differs from the desktop's (in
   the Showcase on macOS, up to 8% for kana), the glyphs are spaced to fit; the layout is the desktop's.
 
 ### Text fields and keys
@@ -124,12 +112,17 @@ step. Focus moves between them and the rest of the window, and the page's loss o
 field's.
 
 The field's text and selection live in the page, which never waits for the application: keys in a field act at once
-(only Tab, which moves Fuju's focus, is kept from the browser), and each edit then goes to the application. Text the
-application sets applies to the text it had read: what was typed since stays and is moved past the change, and the
+(only Tab, which moves Fuju's focus, is kept from the browser), and each edit then goes to the application, where it is
+an event of the window as a key is: what the application left pending (a value it gave the field since its last frame)
+runs first, and Fuju reads the edit in the text that gave the field, at the place it maps it to (before the part that
+changed, after it, or at its offset inside it), and the field is given the result. Text the application sets reaches
+the page after the user may have typed more: each edit typed since is made again on it, mapped the same way, and the
 result is reported back, so an echo of older text changes nothing, a field emptied after Enter keeps the letters typed
-after it, and a binding that rewrites the input rewrites them in turn; text set during a composition ends it, and what
-was composed that the application had not read stays as typed text. A selection or focus the application sets is not
-applied when the user has changed it since without the application having read it.
+after it, a binding that rewrites the input rewrites them in turn, and letters typed inside a part the application
+replaced stay together inside the new one. Text set during a composition ends it: a change composed before the
+application set the text is given up, as Fuju gives it up, and what was composed after it stays as typed text. A
+selection or focus the application sets is not applied when the user has changed it since without the application
+having read it.
 
 Keys typed after Tab are held until the application has moved the focus (a round trip, at most a second), then go
 where it is, a Tab among them holding those after it again. In a field the page applies characters, Backspace, Delete
@@ -198,9 +191,11 @@ over plain HTTP from another computer is not a secure context, which the browser
 
 ### Lifetime and errors
 
-- When the application ends (Cmd+Q, `App.Quit`, its last window closed where that ends it) the pages' windows close
-  and each page shows that the application ended; the process waits up to a second for the pages to have been told.
-  `Dispose` tells each page the application stopped serving it and closes its window.
+- When the application ends (Cmd+Q, `App.Quit`, its last window closed where that ends it), every page is told so
+  before its window closes (`App.Ending`), a page still connecting included, and the application waits up to a second
+  for the pages to have been told; `Environment.Exit` tells them as well. A page whose window the application's code
+  closes says so instead. `Dispose` tells each page the application stopped serving it and closes its window. A
+  signal that ends the process (SIGTERM, SIGINT) tells no page: each finds its connection gone.
 - A page that leaves, a broken connection or a malformed message closes that page's window and nothing else; the
   package's own errors never reach the application's run loop. A page reloaded opens a new window, painted in full. A
   version mismatch between page and application ends the connection with a message.
@@ -335,6 +330,9 @@ and in Firefox, which emboldens with wider advances itself, by -1.2% to 2.5% on 
 - **Email and number fields** are `<input type="text">` with `inputmode="email"` or `inputmode="decimal"`, since
   browsers give `type="email"` and `type="number"` no selection API. Fuju's text controls do not ask for these
   purposes yet; the page supports them (the browser checks set them through the page's debug hook).
+- **Typing into text the application has just replaced**, in WebAssembly before a frame has brought it to the field:
+  Fuju applies the letter at its offset in the new text but leaves the caret where the new text put it (its end), so
+  the next letter goes there. On a served page the letters typed stay together.
 - **Publishing through a symbolic link.** The .NET 11.0.100 WebAssembly SDK fails to publish a project reached through
   a symbolic link (on macOS, `/tmp` is one) outside the artifacts layout, with or without Fuju: `Source file
   '<project>/obj/Release/net11.0/_framework/<app>.<hash>.pdb' does not exist for framework asset materialization`.
