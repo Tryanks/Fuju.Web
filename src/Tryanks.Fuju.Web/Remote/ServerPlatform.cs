@@ -13,7 +13,7 @@ namespace Tryanks.Fuju.Web.Remote;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>The loop.</b> <see cref="RunLoop"/> runs on the thread that started the application and runs what is posted, in
+/// <b>The loop.</b> <see cref="Run"/> runs on the thread that started the application and runs what is posted, in
 /// order, never inline; with nothing posted it sleeps until something is (a page's message, a continuation, a signal),
 /// so an idle server takes no processor time. It has no frames: it has no window, and each page's window is paced by
 /// its page's animation frames, a frame asked for later (<see cref="IPlatformWindow.RequestFrameAfter"/>) by the
@@ -21,7 +21,9 @@ namespace Tryanks.Fuju.Web.Remote;
 /// timer thread and post their continuation here.
 /// </para>
 /// <para>
-/// <b>What a server has not.</b> No window opens on it (<see cref="CreateWindow"/> throws). It has no clipboard, file
+/// <b>What a server has not.</b> It has no windows of its own (<see cref="HasWindows"/> is false): the application starts
+/// without a main window, <see cref="App.OnStarted"/> running outside every window, and runs until it quits, its pages
+/// coming and going. It has no clipboard, file
 /// pickers, notifications, links or tray: the code of a page's window gets each from that page's browser
 /// (<see cref="RemotePlatform"/>), and code outside every window gets none, as on a platform without them
 /// (<see cref="IPlatform.Clipboard"/> is null, <c>SystemNotification.IsSupported</c> and <c>FilePicker</c> refuse).
@@ -70,30 +72,39 @@ internal sealed class ServerPlatform : IPlatform, IPlatformSettingsStore, IDispo
     public IImageDecoder? ImageDecoder => _imageDecoder ??= OperatingSystem.IsLinux() ? new NativeImageDecoder() : new PngDecoder();
 
     /// <summary>
-    /// <see langword="true"/>: the application runs with no window of its own, its pages coming and going, until it is
-    /// told to stop (<see cref="App.Quit"/>, a signal).
+    /// <see langword="false"/>: a server has no screen. The application starts without a main window and runs with no
+    /// window of its own until it quits (<see cref="App.Quit"/>, a signal); its windows are the pages'.
     /// </summary>
-    public bool RunsWithoutWindows => true;
+    public bool HasWindows => false;
 
     /// <summary>
-    /// Refuses: a server has no screen. The application's windows open in the pages that connect, each on the page's
-    /// own platform (<see cref="App.OpenMainWindow(IPlatform)"/>, which <see cref="RemoteBrowserServer"/> calls).
+    /// Refuses: a server has no screen, and the core never asks it for a window (<see cref="HasWindows"/> is false). The
+    /// application's windows open in the pages that connect, each on the page's own platform
+    /// (<see cref="App.OpenMainWindow(IPlatform)"/>, which <see cref="RemoteBrowserServer"/> calls).
     /// </summary>
     /// <exception cref="NotSupportedException">Always.</exception>
     public IPlatformWindow CreateWindow(in WindowOptions options, IWindowEvents events) =>
-        throw new NotSupportedException(
-            "An application served with RemoteBrowserServer.Run has no screen: its windows open in the browsers' pages. " +
-            "Start it with RemoteBrowserServer.Run, not App.Run, and open windows from a page's window.");
+        throw new NotSupportedException("A server has no screen: the application's windows open in the browsers' pages.");
 
     /// <summary>
-    /// Posts <paramref name="onReady"/> and runs the loop (<see cref="RunLoop"/>) until <see cref="Quit"/>. Through
-    /// <see cref="App.Run(App, IPlatform)"/>, <paramref name="onReady"/> opens the main window here, which
-    /// <see cref="CreateWindow"/> refuses; <see cref="RemoteBrowserServer.Run"/> starts the application without it.
+    /// Runs once the platform is ready, right after the core's <c>onReady</c> (<see cref="Run"/>), so after
+    /// <see cref="App.OnStarted"/>: <see cref="RemoteBrowserServer.Run"/> starts listening here. On the UI thread; an
+    /// exception it throws leaves the loop, and <see cref="App.Run(App, IPlatform)"/> throws it.
+    /// </summary>
+    internal Action? Ready { get; set; }
+
+    /// <summary>
+    /// Posts <paramref name="onReady"/> (the core starts the application: <see cref="App.OnStarted"/> runs), then
+    /// <see cref="Ready"/>, and runs what is posted, in order, on the calling thread, until <see cref="Quit"/>.
     /// </summary>
     public void Run(Action onReady)
     {
         ArgumentNullException.ThrowIfNull(onReady);
+        if (Interlocked.CompareExchange(ref _thread, Environment.CurrentManagedThreadId, 0) != 0)
+            throw new InvalidOperationException("The loop is running already.");
         Post(onReady);
+        if (Ready is { } ready)
+            Post(ready);
         RunLoop();
     }
 
@@ -101,10 +112,8 @@ internal sealed class ServerPlatform : IPlatform, IPlatformSettingsStore, IDispo
     /// Runs what is posted, in order, on the calling thread, sleeping while nothing is, until <see cref="Quit"/>. An
     /// exception thrown by a posted action leaves the loop, as it leaves a desktop platform's.
     /// </summary>
-    public void RunLoop()
+    private void RunLoop()
     {
-        if (Interlocked.CompareExchange(ref _thread, Environment.CurrentManagedThreadId, 0) != 0)
-            throw new InvalidOperationException("The loop is running already.");
         try
         {
             while (true)

@@ -282,12 +282,14 @@ the pages for windows, not a web server's with a session per user:
 - It ends when its code calls `App.Quit` (its exit code is what `Run` returns) or when the process receives SIGTERM
   (`docker stop`, systemd) or SIGINT (Ctrl+C): every page is told "The application has ended.", the pages still
   connecting included, and `Run` returns 0. A second signal while it ends ends the process at once.
-- `App.OnStarted` is not called: it runs in the main window's scope, and there is no main window. What the application
-  does at start goes in `RemoteBrowserOptions.Started`, called on the UI thread once the server listens, before any
-  page connects (without it, `Run` prints `Serving at <address>`).
-- An application-level computation (an `Effect` started outside any window) that becomes dirty while no page is open
-  runs only when a page next paints: the core flushes such work in a window's frame, and with no page there is none.
-- `App.Run` on this platform fails: it opens the main window on the application's own platform, which has no screen.
+- `App.OnStarted` runs once, when the application starts, outside every window (`AppWindow.Current` throws there), and
+  before the server listens, so no page connects before it has run. `RemoteBrowserOptions.Started` runs after it, on
+  the UI thread, with the server listening (without it, `Run` prints `Serving at <address>`).
+  `RemoteBrowserServer.Start` is for a desktop application's window and throws there: the server is listening already.
+- State outside every window works with no page open: an `Effect` started in `OnStarted` runs again when what it read
+  changes, whether or not a page is connected.
+- If the address and port cannot be listened on, `Run` throws the `SocketException` after `OnStarted` has run, and the
+  application has ended (`App.Ending` was raised).
 
 ### What the server's platform is
 
@@ -296,8 +298,9 @@ something is posted to it (a page's message, a continuation, a signal) and paint
 window is paced by its page's animation frames. With no page and with an idle page open it takes no measurable
 processor time (below).
 
-- **Windows.** None opens on it; each page's window is on the page's own platform, as with a desktop application, and
-  a secondary window opens in the page that asked for it.
+- **Windows.** It has none of its own (`IPlatform.HasWindows` is false), so the core starts the application without
+  a main window and never asks it for one; each page's window is on the page's own platform, as with a desktop
+  application, and a secondary window opens in the page that asked for it.
 - **Clipboard, files, links, notifications.** A page's window has its browser's, as the section on desktop
   applications says. Code outside every window (in `Started`, in application-level work) has none: there is no
   clipboard of the server's own (`Clipboard` is null), `FilePicker` and `UriLauncher` refuse, and

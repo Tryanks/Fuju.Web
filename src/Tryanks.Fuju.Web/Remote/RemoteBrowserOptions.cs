@@ -71,8 +71,8 @@ public sealed class RemoteBrowserOptions
     public IReadOnlyList<string>? FontDirectories { get; init; }
 
     /// <summary>
-    /// For <see cref="RemoteBrowserServer.Run"/>: called on the UI thread once the server listens, outside any window,
-    /// with the server, before any page connects; the application keeps it (for <see cref="RemoteBrowserServer.ConnectionCount"/>)
+    /// For <see cref="RemoteBrowserServer.Run"/>: called on the UI thread once the server listens, after
+    /// <see cref="App.OnStarted"/>, outside any window, with the server, before any page connects; the application keeps it (for <see cref="RemoteBrowserServer.ConnectionCount"/>)
     /// or prints its address. Null, the default, writes <c>Serving at &lt;address&gt;</c> to standard output.
     /// </summary>
     public Action<RemoteBrowserServer>? Started { get; init; }

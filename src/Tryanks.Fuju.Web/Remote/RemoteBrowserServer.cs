@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Runtime.InteropServices;
 using Fuju.Imaging;
+using Fuju.Platform;
 using Tryanks.Fuju.Web.Typography;
 
 namespace Tryanks.Fuju.Web.Remote;
@@ -127,7 +128,10 @@ public sealed class RemoteBrowserServer : IDisposable
     /// <param name="app">The running application.</param>
     /// <param name="options">Where to listen; by default on the loopback address on a free port.</param>
     /// <returns>The server, listening.</returns>
-    /// <exception cref="InvalidOperationException">No window of the application is open on this thread, or the page's files are not beside the application.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// Not called from a window of the application's (an application with no window of its own, served by
+    /// <see cref="Run"/>, is served already), or the page's files are not beside the application.
+    /// </exception>
     /// <exception cref="SocketException">The address and port cannot be listened on (another program has the port).</exception>
     public static RemoteBrowserServer Start(App app, RemoteBrowserOptions? options = null) =>
         Start(app, options, Path.Combine(AppContext.BaseDirectory, AssetsDirectoryName));
@@ -139,7 +143,19 @@ public sealed class RemoteBrowserServer : IDisposable
     internal static RemoteBrowserServer Start(App app, RemoteBrowserOptions? options, string directory, TimeSpan keepAlive)
     {
         ArgumentNullException.ThrowIfNull(app);
-        AppWindow main = AppWindow.Current;
+        AppWindow main;
+        try
+        {
+            main = AppWindow.Current;
+        }
+        catch (InvalidOperationException e)
+        {
+            throw new InvalidOperationException(
+                "RemoteBrowserServer.Start serves a desktop application from its window's code (its OnStarted, say), and this " +
+                "code is outside every window. An application with no window of its own is served by " +
+                "RemoteBrowserServer.Run(app, options), which listens itself once its OnStarted has run.", e);
+        }
+
         return Start(app, options, directory, keepAlive, main.Post, main.Title);
     }
 
@@ -166,9 +182,10 @@ public sealed class RemoteBrowserServer : IDisposable
     /// thread ends it too, the pages told the same, and is thrown from here.
     /// </para>
     /// <para>
-    /// <see cref="App.OnStarted"/> is not called: it runs in the main window's scope, and the application has no main
-    /// window of its own. What it would do at start goes in <see cref="RemoteBrowserOptions.Started"/>, which runs on the
-    /// UI thread once the server listens.
+    /// It runs through <see cref="App.Run(App, IPlatform)"/>: <see cref="App.OnStarted"/> runs once, outside every window
+    /// (<see cref="AppWindow.Current"/> throws there), before the server listens, so no page connects before it has run;
+    /// then <see cref="RemoteBrowserOptions.Started"/> runs, on the UI thread, with the server listening. State the
+    /// application keeps outside every window (an effect started in <see cref="App.OnStarted"/>) works with no page open.
     /// </para>
     /// </remarks>
     /// <param name="app">The application, not running yet.</param>
@@ -188,10 +205,10 @@ public sealed class RemoteBrowserServer : IDisposable
         Validate(options);
         using var platform = new ServerPlatform(SettingsFile(options.SettingsPath),
             options.FontDirectories ?? FontDirectoryCatalog.SystemDirectories());
-        AppSession session = App.Start(app, platform);
         RemoteBrowserServer? server = null;
         var signals = new List<PosixSignalRegistration>();
-        try
+        // Once the application has started (OnStarted has run), on its thread: no page connects before then.
+        platform.Ready = () =>
         {
             server = Start(app, options, directory, keepAlive, platform.Post, options.Title ?? ApplicationId());
             if (handleSignals)
@@ -214,15 +231,17 @@ public sealed class RemoteBrowserServer : IDisposable
                 started(server);
             else
                 Console.WriteLine($"Serving at {server.Url}");
-            platform.RunLoop();
-            return session.ExitCode;
+        };
+
+        try
+        {
+            // The application ends inside: App.Ending tells every page so, and the server stops with it.
+            return App.Run(app, platform);
         }
         finally
         {
             foreach (PosixSignalRegistration signal in signals)
                 signal.Dispose();
-            // The application ends: App.Ending tells every page so, and the server stops with it.
-            session.Dispose();
             server?.Dispose();
         }
     }

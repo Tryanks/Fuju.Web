@@ -33,7 +33,7 @@ public sealed class ServerPlatformTests
         var thread = new Thread(() =>
         {
             loopThread = Environment.CurrentManagedThreadId;
-            platform.RunLoop();
+            platform.Run(static () => { });
         });
 
         platform.Post(() =>
@@ -61,7 +61,7 @@ public sealed class ServerPlatformTests
     public void AnIdleLoopSleepsUntilSomethingIsPosted()
     {
         using var platform = new ServerPlatform(null, []);
-        var thread = new Thread(platform.RunLoop);
+        var thread = new Thread(() => platform.Run(static () => { }));
         thread.Start();
         var ran = new ManualResetEventSlim();
         platform.Post(ran.Set);
@@ -85,9 +85,14 @@ public sealed class ServerPlatformTests
     {
         using var platform = new ServerPlatform(null, []);
         bool later = false;
-        platform.Post(platform.Quit);
-        platform.Post(() => later = true);
-        platform.RunLoop();
+        bool ready = false;
+        platform.Run(() =>
+        {
+            ready = true;
+            platform.Post(() => later = true);
+            platform.Quit();
+        });
+        Assert.IsTrue(ready);
         Assert.IsFalse(later);
     }
 
@@ -99,10 +104,16 @@ public sealed class ServerPlatformTests
         Assert.IsNull(((IPlatform)platform).Clipboard, "a server has no clipboard of its own: a page's window has its browser's");
         Assert.IsNotInstanceOfType<IPlatformNotifications>(platform);
         Assert.IsNotInstanceOfType<IPlatformUriLauncher>(platform);
-        Assert.IsTrue(platform.RunsWithoutWindows);
+        Assert.IsFalse(((IPlatform)platform).HasWindows);
+    }
 
-        // App.Run opens the main window on the application's platform, which a server refuses.
-        Assert.ThrowsExactly<NotSupportedException>(() => App.Run(new ServedApp(), new ServerPlatform(null, [])));
+    [TestMethod]
+    public void AppRunStartsTheApplicationOnTheServersPlatformWithNoWindowAndReturnsItsExitCode()
+    {
+        using var platform = new ServerPlatform(null, []);
+        var app = new ServedApp { OnStart = app => _ = app.Quit(5) };
+        Assert.AreEqual(5, App.Run(app, platform));
+        CollectionAssert.AreEqual(new[] { "started outside every window" }, app.Calls);
     }
 
     // ---- The application's lifetime ----
@@ -144,6 +155,88 @@ public sealed class ServerPlatformTests
         Assert.AreEqual(0, run.OnUi(() => run.Server.ConnectionCount));
         run.OnUi(() => run.App.Quit());
         Assert.AreEqual(0, run.ExitCode());
+    }
+
+    [TestMethod]
+    public void OnStartedRunsOnceOutsideEveryWindowBeforeTheServerListens()
+    {
+        var order = new List<string>();
+        int listening = -1;
+        var app = new ServedApp { OnStart = _ => order.Add("OnStarted") };
+        using var run = new ServedRun(app: app, started: server =>
+        {
+            order.Add("listening");
+            listening = server.Port;
+        });
+        CollectionAssert.AreEqual(new[] { "OnStarted", "listening" }, order, "no page can connect before OnStarted has run");
+        CollectionAssert.AreEqual(new[] { "started outside every window" }, app.Calls);
+        Assert.IsGreaterThan(0, listening);
+        run.Connect();
+        Assert.AreEqual(1, app.Calls.Count, "a page's window opening does not start the application again");
+    }
+
+    [TestMethod]
+    public void AnEffectOfTheApplicationsRunsWithNoPageOpen()
+    {
+        var count = new Signal<int>(0);
+        var seen = new List<int>();
+        var app = new ServedApp { OnStart = _ => Effect.Start(() => seen.Add(count.Value)) };
+        using var run = new ServedRun(app: app);
+        Assert.AreEqual(0, run.OnUi(() => run.Server.ConnectionCount));
+
+        run.OnUi(() => count.Value = 1);
+        run.OnUi(() => 0); // the flush the change posted runs before this
+        CollectionAssert.AreEqual(new[] { 0, 1 }, run.OnUi(() => seen.ToArray()));
+
+        // And again after a page came and went.
+        (_, RemotePlatform page) = run.Connect();
+        run.OnUi(() => page.Disconnected());
+        run.OnUi(() => count.Value = 2);
+        run.OnUi(() => 0);
+        CollectionAssert.AreEqual(new[] { 0, 1, 2 }, run.OnUi(() => seen.ToArray()));
+    }
+
+    [TestMethod]
+    public void APortThatCannotBeListenedOnIsThrownFromRunAndTheApplicationEnds()
+    {
+        using var taken = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        taken.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+        taken.Listen(1);
+        int port = ((System.Net.IPEndPoint)taken.LocalEndPoint!).Port;
+        var app = new ServedApp();
+        int ended = 0;
+        app.Ending += () => ended++;
+
+        SocketException error = Assert.ThrowsExactly<SocketException>(() =>
+            new ServedRun(new RemoteBrowserOptions { Port = port }, app: app).Dispose());
+        Assert.AreEqual(SocketError.AddressAlreadyInUse, error.SocketErrorCode);
+        CollectionAssert.AreEqual(new[] { "started outside every window" }, app.Calls, "OnStarted ran before listening was tried");
+        Assert.AreEqual(1, ended, "the application ended");
+        Assert.ThrowsExactly<InvalidOperationException>(() => App.Current, "no application runs any more");
+    }
+
+    [TestMethod]
+    public void StartFromAnApplicationWithNoWindowOfItsOwnSaysToCallRun()
+    {
+        InvalidOperationException? error = null;
+        var app = new ServedApp
+        {
+            OnStart = app =>
+            {
+                try
+                {
+                    RemoteBrowserServer.Start(app, null, RemoteBrowserServerTests.Assets());
+                }
+                catch (InvalidOperationException e)
+                {
+                    error = e;
+                }
+            },
+        };
+        using var run = new ServedRun(app: app);
+        Assert.IsNotNull(error);
+        StringAssert.Contains(error.Message, "RemoteBrowserServer.Run(app, options)");
+        Assert.IsTrue(run.IsRunning);
     }
 
     [TestMethod]
@@ -372,7 +465,26 @@ public sealed class ServerPlatformTests
 
     private sealed class ServedApp : App
     {
+        public readonly List<string> Calls = [];
+
+        public Action<ServedApp>? OnStart { get; init; }
+
         protected override Window MainWindow() => new("Served", new Size(320, 200), () => UI.Text("served"));
+
+        protected override void OnStarted()
+        {
+            try
+            {
+                _ = AppWindow.Current;
+                Calls.Add("started in a window");
+            }
+            catch (InvalidOperationException)
+            {
+                Calls.Add("started outside every window");
+            }
+
+            OnStart?.Invoke(this);
+        }
     }
 
     /// <summary>An application served on a thread of its own until it ends.</summary>
@@ -383,11 +495,12 @@ public sealed class ServerPlatformTests
         private int _exitCode = int.MinValue;
         private Exception? _failure;
 
-        public ServedRun(RemoteBrowserOptions? options = null, bool handleSignals = false)
+        public ServedRun(RemoteBrowserOptions? options = null, bool handleSignals = false, ServedApp? app = null,
+            Action<RemoteBrowserServer>? started = null)
         {
+            App = app ?? new ServedApp();
             string assets = RemoteBrowserServerTests.Assets();
             options ??= new RemoteBrowserOptions();
-            var started = options.Started;
             options = new RemoteBrowserOptions
             {
                 Address = options.Address,
@@ -400,6 +513,7 @@ public sealed class ServerPlatformTests
                 Started = server =>
                 {
                     Server = server;
+                    started?.Invoke(server);
                     _started.Set();
                 },
             };
@@ -424,7 +538,7 @@ public sealed class ServerPlatformTests
                 throw _failure;
         }
 
-        public ServedApp App { get; } = new();
+        public ServedApp App { get; }
 
         public ServerPlatform Platform { get; private set; } = null!;
 
