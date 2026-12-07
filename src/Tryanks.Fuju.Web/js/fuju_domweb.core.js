@@ -1067,7 +1067,8 @@ addToLibrary({
       setTimeout(() => { if (region.isConnected) region.textContent = announce.text || ''; }, 50);
     },
 
-    a11ySync(w, data) {
+    // keepFocus: the tree's focus is older than the page's (a served page's), which stays.
+    a11ySync(w, data, keepFocus) {
       let root = w.a11yRoot;
       if (!root) {
         root = w.a11yRoot = FujuDomWeb.createA11yRoot(w);
@@ -1089,7 +1090,7 @@ addToLibrary({
         if (f.rootWindowId === w.id && !w.a11ySeenFields.has(f.id) && (f.a11yAttrs || f.a11yKey)) FujuDomWeb.applyFieldA11y(f, null, false, null);
       }
       // The focus moves before anything is removed, so that it never falls to the page's body.
-      if (hadFocus) FujuDomWeb.focusInput(w);
+      if (hadFocus && !keepFocus) FujuDomWeb.focusInput(w);
       for (const el of w.a11yStale) el.remove();
       w.a11yStale = [];
       for (const [key, el] of w.a11yNodes) {

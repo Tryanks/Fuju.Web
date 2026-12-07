@@ -63,7 +63,7 @@ internal sealed class RemoteAccessibility : IPlatformAccessibility
             return;
         _lastJson = json;
         MessageWriter writer = _platform.Writer;
-        writer.Start(RemoteProtocol.AccessibilitySync).I32(_window.Id).I32(json.Length).Chars(json);
+        writer.Start(RemoteProtocol.AccessibilitySync).I32(_window.Id).I32(_platform.Fields.Seen).I32(json.Length).Chars(json);
         _platform.Send(writer.Written);
     }
 

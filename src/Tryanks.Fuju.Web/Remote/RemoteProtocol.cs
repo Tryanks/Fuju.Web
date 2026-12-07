@@ -131,7 +131,10 @@ internal static class RemoteProtocol
     /// <summary>i32 popup.</summary>
     public const byte PopupDestroy = 33;
 
-    /// <summary>i32 window, i32 UTF-16 units, the units: the window's accessibility tree as JSON (WebAccessibility.SerializeTree).</summary>
+    /// <summary>
+    /// i32 window, i32 the page's field reports read (<see cref="FieldFocus"/>'s), i32 UTF-16 units, the units: the
+    /// window's accessibility tree as JSON (WebAccessibility.SerializeTree).
+    /// </summary>
     public const byte AccessibilitySync = 34;
 
     /// <summary>i32 window: its accessibility mirror goes.</summary>

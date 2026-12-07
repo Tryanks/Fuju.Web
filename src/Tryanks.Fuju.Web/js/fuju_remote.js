@@ -553,12 +553,15 @@
       core.guard(() => core.destroyPopup(id));
       break;
     case A11Y_SYNC: {
-      const units = dv.getInt32(5, true);
-      if (units < 0 || 9 + units * 2 > buffer.byteLength) throw new Error('An accessibility tree shorter than it says');
+      const seen = dv.getInt32(5, true), units = dv.getInt32(9, true);
+      if (units < 0 || 13 + units * 2 > buffer.byteLength) throw new Error('An accessibility tree shorter than it says');
       const w = core.windows.get(id);
       if (w && !w.closed && !w.isPopup) {
-        const tree = JSON.parse(utf16.decode(new Uint8Array(buffer, 9, units * 2)));
-        core.guard(() => core.a11ySync(w, tree));
+        const tree = JSON.parse(utf16.decode(new Uint8Array(buffer, 13, units * 2)));
+        // A tree made before the application read the user's move of the focus into a field leaves the page's focus
+        // where the user put it, as a field's focus does (FIELD_FOCUS).
+        const keepFocus = fieldFocusReport > seen;
+        core.guard(() => core.a11ySync(w, tree, keepFocus));
       }
       break;
     }

@@ -39,9 +39,9 @@ public sealed class RemoteAccessibilityTests
     {
         byte[] m = channel.OfKind(RemoteProtocol.AccessibilitySync).LastOrDefault() ?? throw new AssertFailedException("no tree was sent");
         window = BinaryPrimitives.ReadInt32LittleEndian(m.AsSpan(1));
-        int units = BinaryPrimitives.ReadInt32LittleEndian(m.AsSpan(5));
-        Assert.AreEqual(9 + units * 2, m.Length);
-        return JsonDocument.Parse(System.Text.Encoding.Unicode.GetString(m, 9, units * 2)).RootElement;
+        int units = BinaryPrimitives.ReadInt32LittleEndian(m.AsSpan(9));
+        Assert.AreEqual(13 + units * 2, m.Length);
+        return JsonDocument.Parse(System.Text.Encoding.Unicode.GetString(m, 13, units * 2)).RootElement;
     }
 
     private static JsonElement? Find(JsonElement node, string text)
