@@ -33,6 +33,22 @@ def text_center_when_still(page, container, text):
     return handle.json_value()
 
 
+def text_center(page, text):
+    """The centre of the first text span in the window whose text is ``text``."""
+    box = page.evaluate("""(text) => {
+        const span = Array.from(document.querySelectorAll('.fuju-surface span.fuju-text')).find(s => s.textContent.trim() === text);
+        if (!span) return null;
+        const r = span.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    }""", text)
+    assert box, f"No text span '{text}'"
+    return box
+
+
+def skipped(app, what, why):
+    print(f"SKIPPED_REMOTE: {what}: {why}")
+
+
 def save_shot(page, shots_dir, name):
     if not shots_dir:
         return
@@ -83,7 +99,7 @@ def main():
                 json.dump(nav_boxes, f, indent=2)
 
         # 1. Typography tab
-        check_text_spans(page)
+        check_text_spans(page, remote=app.remote)
         assert page.evaluate("""() => {
             const st = document.querySelector('[data-fuju-testid="typo-static"]');
             const rtl = document.querySelector('[data-fuju-testid="typo-rtl"]');
@@ -92,13 +108,17 @@ def main():
         }"""), "Missing expected typography nodes"
         save_shot(page, args.screenshots_dir, "01-typography.png")
 
-        link_box = page.evaluate("""() => {
-            const link = document.querySelector('.fuju-a11y a, .fuju-a11y [role="link"]');
-            if (!link) return null;
-            const r = link.getBoundingClientRect();
-            return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-        }""")
-        assert link_box, "Inline hyperlink missing from accessibility mirror"
+        if app.remote:
+            # A served page has no accessibility mirror: the link is clicked where its text is drawn.
+            link_box = text_center(page, "a clickable link")
+        else:
+            link_box = page.evaluate("""() => {
+                const link = document.querySelector('.fuju-a11y a, .fuju-a11y [role="link"]');
+                if (!link) return null;
+                const r = link.getBoundingClientRect();
+                return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+            }""")
+            assert link_box, "Inline hyperlink missing from accessibility mirror"
         page.mouse.click(link_box["x"], link_box["y"])
         page.wait_for_function("() => document.querySelector('[data-fuju-testid=\"typo-link-count\"]')?.textContent === 'Inline link clicks: 1'", timeout=5000)
 
@@ -136,7 +156,7 @@ def main():
         click_center(page, '[data-fuju-testid="slider-val"]', x_ratio=0.85, y_ratio=0.5)
         page.wait_for_function("() => document.querySelector('[data-fuju-testid=\"slider-status\"]')?.textContent !== 'Level: 45%'", timeout=5000)
 
-        metrics_tab_box = page.evaluate("""() => {
+        metrics_tab_box = text_center(page, "Metrics") if app.remote else page.evaluate("""() => {
             const tab = Array.from(document.querySelectorAll('.fuju-a11y [role="tab"]'))
                 .find(el => (el.getAttribute('aria-label') || el.textContent || '').includes('Metrics'));
             if (!tab) return null;
@@ -148,11 +168,14 @@ def main():
         page.wait_for_function("() => document.body.textContent.includes('Live slider=')", timeout=5000)
 
         # 3. Text Fields tab
-        click_center(page, '[data-fuju-testid="tab-textfields"]')
-        page.locator('input[data-fuju-field][data-testid="tf-primary"]').wait_for(state="attached", timeout=10000)
-        page.wait_for_timeout(120)
-        save_shot(page, args.screenshots_dir, "03-textfields.png")
-        verify_text_fields_tab(app)
+        if app.remote:
+            skipped(app, "text fields", "a served page has no native text fields yet")
+        else:
+            click_center(page, '[data-fuju-testid="tab-textfields"]')
+            page.locator('input[data-fuju-field][data-testid="tf-primary"]').wait_for(state="attached", timeout=10000)
+            page.wait_for_timeout(120)
+            save_shot(page, args.screenshots_dir, "03-textfields.png")
+            verify_text_fields_tab(app)
 
         # 4. List tab (250-item virtualized ListView)
         click_center(page, '[data-fuju-testid="tab-list"]')
@@ -192,22 +215,25 @@ def main():
         page.wait_for_timeout(120)
         save_shot(page, args.screenshots_dir, "05-overlays.png")
 
-        click_center(page, '[data-fuju-testid="menu-btn"]')
-        page.locator('.fuju-popup').first.wait_for(state="attached", timeout=5000)
-        action_a = text_center_when_still(page, '.fuju-popup', 'Action A')
-        page.mouse.click(action_a["x"], action_a["y"])
-        page.wait_for_function("() => document.querySelector('[data-fuju-testid=\"overlay-status\"]')?.textContent.includes('Menu=Action A')", timeout=5000)
+        if app.remote:
+            skipped(app, "menu, tooltip and dialog", "a served page does not open popups yet")
+        else:
+            click_center(page, '[data-fuju-testid="menu-btn"]')
+            page.locator('.fuju-popup').first.wait_for(state="attached", timeout=5000)
+            action_a = text_center_when_still(page, '.fuju-popup', 'Action A')
+            page.mouse.click(action_a["x"], action_a["y"])
+            page.wait_for_function("() => document.querySelector('[data-fuju-testid=\"overlay-status\"]')?.textContent.includes('Menu=Action A')", timeout=5000)
 
-        # ToolTip
-        tip_box = get_box(page, '[data-fuju-testid="tooltip-btn"]')
-        page.mouse.move(tip_box["x"] + tip_box["width"] / 2, tip_box["y"] + tip_box["height"] / 2)
-        page.wait_for_function("() => Array.from(document.querySelectorAll('.fuju-popup')).some(p => p.textContent.includes('Helpful tooltip text'))", timeout=5000)
+            # ToolTip
+            tip_box = get_box(page, '[data-fuju-testid="tooltip-btn"]')
+            page.mouse.move(tip_box["x"] + tip_box["width"] / 2, tip_box["y"] + tip_box["height"] / 2)
+            page.wait_for_function("() => Array.from(document.querySelectorAll('.fuju-popup')).some(p => p.textContent.includes('Helpful tooltip text'))", timeout=5000)
 
-        # Dialog
-        click_center(page, '[data-fuju-testid="dialog-btn"]')
-        confirm_box = text_center_when_still(page, 'body', 'Confirm')
-        page.mouse.click(confirm_box["x"], confirm_box["y"])
-        page.wait_for_function("() => document.querySelector('[data-fuju-testid=\"overlay-status\"]')?.textContent.includes('Dialog=Confirmed')", timeout=5000)
+            # Dialog
+            click_center(page, '[data-fuju-testid="dialog-btn"]')
+            confirm_box = text_center_when_still(page, 'body', 'Confirm')
+            page.mouse.click(confirm_box["x"], confirm_box["y"])
+            page.wait_for_function("() => document.querySelector('[data-fuju-testid=\"overlay-status\"]')?.textContent.includes('Dialog=Confirmed')", timeout=5000)
 
         # Secondary window
         click_center(page, '[data-fuju-testid="secondary-switch"]')
@@ -290,7 +316,8 @@ def main():
         save_shot(page, args.screenshots_dir, "07-graphics-dark.png")
 
         app.assert_clean()
-        print(f"SHOWCASE_PASS browser={args.browser} tabs=7 theme=dark graphics=ok list_virtualized=ok textfields=ok typography=ok")
+        skipped_note = " textfields=skipped popups=skipped (served page)" if app.remote else " textfields=ok"
+        print(f"SHOWCASE_PASS browser={args.browser} tabs=7 theme=dark graphics=ok list_virtualized=ok{skipped_note} typography=ok")
 
 
 if __name__ == "__main__":

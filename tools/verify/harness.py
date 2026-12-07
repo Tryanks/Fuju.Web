@@ -1,5 +1,9 @@
 """Serves a published wwwroot and opens it in a Playwright browser.
 
+``site_dir`` may instead be an http:// address: the page a desktop application serves (RemoteBrowserServer), with its
+token, which is opened as it is; ``App.remote`` is then true, and checks of what such a page does not have yet are
+skipped and say so.
+
 The browser is chosen with --browser (chromium, firefox or webkit) or the FUJU_BROWSER environment variable; the
 default is chromium. Checks that need the Chrome DevTools Protocol run only in Chromium and print that they were not
 run elsewhere.
@@ -40,9 +44,10 @@ class _QuietHandler(http.server.SimpleHTTPRequestHandler):
 class App:
     """The page under test and what it reported."""
 
-    def __init__(self, page, browser_name):
+    def __init__(self, page, browser_name, remote=False):
         self.page = page
         self.browser_name = browser_name
+        self.remote = remote
         self.console_logs = []
         self.console_errors = []
         self.page_errors = []
@@ -80,12 +85,8 @@ def open_app(site_dir, browser_name="chromium", viewport=(960, 680), debug=None)
     """Opens the site and waits for its first frame. ``debug`` becomes the page's ``FujuDomWebDebug`` before the
     application starts: ``contentHint`` ('verify' or 'ignore'), ``frameLog`` (true: an array of each frame's numbers)
     and ``exposeApi`` (true: ``FujuDomWebDebug.api`` is the page's library)."""
-    handler = functools.partial(_QuietHandler, directory=site_dir)
-    with socketserver.TCPServer(("127.0.0.1", 0), handler) as httpd:
-        port = httpd.server_address[1]
-        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-        thread.start()
-        try:
+    with _site(site_dir) as url:
+        if True:
             with sync_playwright() as p:
                 launcher = getattr(p, browser_name)
                 launch_kwargs = {"headless": True}
@@ -94,7 +95,7 @@ def open_app(site_dir, browser_name="chromium", viewport=(960, 680), debug=None)
                 browser = launcher.launch(**launch_kwargs)
                 try:
                     page = browser.new_page(viewport={"width": viewport[0], "height": viewport[1]})
-                    app = App(page, browser_name)
+                    app = App(page, browser_name, remote=_is_address(site_dir))
                     if debug:
                         page.add_init_script(
                             "window.FujuDomWebDebug = Object.assign({}, %s, { frameLog: %s ? [] : null });"
@@ -108,7 +109,7 @@ def open_app(site_dir, browser_name="chromium", viewport=(960, 680), debug=None)
                         window.addEventListener('fuju:error', (e) => { window.__fujuErrorSeen = e.detail; });
                         window.addEventListener('fuju:exit', (e) => { window.__fujuExitSeen = e.detail; });
                     """)
-                    page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="domcontentloaded", timeout=60000)
+                    page.goto(url, wait_until="domcontentloaded", timeout=60000)
                     app.wait_started = lambda: page.wait_for_function(
                         "() => Boolean(window.__fujuFirstFrameSeen) && Boolean(document.querySelector('.fuju-surface span.fuju-text'))",
                         timeout=25000)
@@ -138,5 +139,23 @@ def open_app(site_dir, browser_name="chromium", viewport=(960, 680), debug=None)
                     yield app
                 finally:
                     browser.close()
+
+
+def _is_address(site_dir):
+    return site_dir.startswith("http://") or site_dir.startswith("https://")
+
+
+@contextmanager
+def _site(site_dir):
+    """The address to open: a served page as given, else the published wwwroot served here."""
+    if _is_address(site_dir):
+        yield site_dir
+        return
+    handler = functools.partial(_QuietHandler, directory=site_dir)
+    with socketserver.TCPServer(("127.0.0.1", 0), handler) as httpd:
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{httpd.server_address[1]}/index.html"
         finally:
             httpd.shutdown()

@@ -83,8 +83,19 @@ TEXT_SPANS_SCRIPT = """() => {
 }"""
 
 
-def check_text_spans(page, minimum=10, verbose=False):
+def check_text_spans(page, minimum=10, verbose=False, remote=False):
+    """``remote``: the page is served by a desktop application, which measures text the bundled fonts lack with its own
+    text system and fonts; the browser draws it in its own at that advance, so such a span's natural width may differ
+    from it by what two fonts differ by (bounded here at 15%), and the span is corrected to it all the same."""
     res = page.evaluate(TEXT_SPANS_SCRIPT)
+    if remote:
+        kept = []
+        for it in res["failures"]:
+            if it["problems"] == ["natural width"] and it["browserFont"] and it["naturalErr"] <= 0.15 * it["adv"]:
+                print(f"REMOTE_FALLBACK_WIDTH text={it['text']!r} desktop={it['adv']:.2f} browser={it['natural']:.2f} drawn={it['rectW']:.2f}")
+            else:
+                kept.append(it)
+        res["failures"] = kept
     if verbose:
         for it in res["items"]:
             print(f"  span={it['text']!r} fam={it['family']} size={it['size']} w={it['weight']} adv={it['adv']} "
