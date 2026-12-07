@@ -283,14 +283,13 @@ def verify_text_fields_tab(app):
     page.mouse.wheel(0, 120)
     page.wait_for_function(f"() => document.querySelector({multi_sel!r}).scrollTop > 0", timeout=5000)
 
-    if not has_mirror(app, "Tab out of a field to a button's mirror element, and the accessible text boxes"):
-        return
     # Tab out of the last field goes to a button: the focus moves to the button's element in the accessibility mirror
-    # without the window reporting a loss of focus, and the button has Fuju's focus (Space presses it).
+    # (on a page without one, to the window's element) without the window reporting a loss of focus, and the button has
+    # Fuju's focus (Space presses it).
     reports_before = page.evaluate(reports)
     page.keyboard.press("Tab")
     page.wait_for_function(
-        "() => { const a = document.activeElement; return a && a.closest('.fuju-a11y') && a.tagName === 'BUTTON' && a.hasAttribute('data-fuju-focused'); }",
+        "() => { const a = document.activeElement; return a && (document.querySelector('.fuju-a11y') ? a.closest('.fuju-a11y') && a.tagName === 'BUTTON' && a.hasAttribute('data-fuju-focused') : a.closest('.fuju-main-window') && !a.hasAttribute('data-fuju-field')); }",
         timeout=5000,
     )
     page.keyboard.press("Space")
@@ -298,6 +297,8 @@ def verify_text_fields_tab(app):
     reports_after = page.evaluate(reports)
     assert reports_after == reports_before, f"The window reported {reports_after - reports_before} focus changes on Tab out of a field"
 
+    if not has_mirror(app, "the accessible text boxes"):
+        return
     # One accessible text box per field (the field itself, which no mirror element repeats), and no unnamed one.
     ax_counts = {name: count_textboxes(app, name) for name in ("Primary Input", "Second Input", "Password", "Multiline")}
     print("FIELD_AX_COUNTS:", ax_counts, "source:", "CDP" if app.is_chromium else "Playwright roles")
