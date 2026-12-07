@@ -54,8 +54,8 @@ The application's settings are stored in the page's `localStorage` under its id:
 A desktop application (macOS, Windows or Linux, Native AOT included) can also serve its interface to browsers: every
 page that opens the address it prints gets the application's main window again, painted with the DOM as in
 WebAssembly and sharing the application's state, while the desktop window runs as usual. No WebAssembly is involved:
-the page downloads about 166 KB of HTML and script and the fonts its text is laid out in (the Showcase's page: 546 KB
-uncompressed, of which 380 KB fonts, against 17 MB for its WebAssembly site, 13.4 MB of it `dotnet.native.wasm`).
+the page downloads about 185 KB of HTML and script and the fonts its text is laid out in (the Showcase's page: 565 KB
+uncompressed, of which 380 KB fonts, against 18 MB for its WebAssembly site, 14.1 MB of it `dotnet.native.wasm`).
 
 Reference the package as a plain `PackageReference` (not through `FujuPlatformPackage`, which would make it the
 application's platform) and start the server from `OnStarted`:
@@ -214,7 +214,7 @@ over plain HTTP from another computer is not a secure context, which the browser
 
 ### Size
 
-The Showcase's desktop sample, published with Native AOT for `osx-arm64`, is 8.67 MB with the server and 6.85 MB
+The Showcase's desktop sample, published with Native AOT for `osx-arm64`, is 8.81 MB with the server and 6.99 MB
 without it (`-p:ServeBrowsers=false`). The server is a socket, a minimal HTTP reader and .NET's own WebSocket
 (`WebSocket.CreateFromStream`); `HttpListener` or Kestrel would each add more than the whole mode does, Kestrel with an
 ASP.NET Core framework reference.
