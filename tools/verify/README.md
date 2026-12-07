@@ -17,7 +17,15 @@ dotnet run --project samples/ShowcaseDesktop        # prints SHOWCASE_URL http:/
 uv run --with playwright python3 tools/verify/verify_all.py 'http://127.0.0.1:<port>/?t=<token>'
 ```
 
-`verify_all.py`, `verify_text.py` and `verify_frames.py` apply. On such a page `verify_all.py` skips the native text
+`verify_all.py`, `verify_text.py` and `verify_frames.py` apply. `verify_served.py <executable>` starts the desktop
+Showcase itself (`dotnet build samples/ShowcaseDesktop` writes `artifacts/bin/ShowcaseDesktop/debug/ShowcaseDesktop`)
+and checks what the page asks of its browser and the application's lifetime: a copy and a paste in two drawn fields
+through the browser's clipboard (inserted once), a file picked in the browser and read by the application, a file the
+application saves offered as the browser's download and read back, a link opened in a new tab without an opener and one
+the popup blocker refuses reported refused, a note saved from the page read back by the application after it starts
+again, quitting with two pages open (both say the application ended, the process exits with 0), and a page whose
+application was killed trying the address until the application runs again. It uses the `<input>` and download in
+every browser (`FujuDomWebDebug.filePickers = 'input'`): a test cannot answer Chromium's File System Access pickers. On such a page `verify_all.py` skips the native text
 fields, the menu and the tooltip (the page has neither yet), clicks the link and the TabView's tab where their
 text is drawn (it has no accessibility mirror), and `check_text_spans` reports instead of failing a span in the
 browser's fonts whose natural width differs by up to 15% from the desktop text system's (the span is drawn at the

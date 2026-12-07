@@ -69,13 +69,19 @@ protected override void OnStarted()
 {
     var server = RemoteBrowserServer.Start(this, new RemoteBrowserOptions
     {
-        // On macOS: the system's text system measures text the page's fonts lack, and ImageIO decodes images.
+        // The system's text system measures text the page's fonts lack, and its decoder decodes images. On macOS:
         FallbackTextSystem = new Fuju.Apple.Typography.CoreTextSystem(),
         ImageDecoder = new Fuju.Apple.Imaging.ImageIODecoder(),
+        // On Windows: new Fuju.Windows.Typography.DirectWriteTextSystem() and new Fuju.Windows.Imaging.WicDecoder().
+        // On Linux: new Fuju.Linux.Typography.LinuxTextSystem() and new Fuju.Imaging.NativeImageDecoder().
     });
     Console.WriteLine(server.Url); // http://127.0.0.1:<port>/?t=<token>
 }
 ```
+
+The application passes these two itself: Fuju gives a package no public way to the running application's platform
+(its text system and decoder), so the package cannot take them as defaults. Without them, text the bundled fonts lack
+gets an assumed width and only PNG images decode.
 
 The package's build files copy the page, its two scripts and the fonts (`default.ttf` unless `FujuWebDefaultFont` is
 `false`, and the `FujuWebFont` items) to `fuju-web/` beside the executable, in the build output and the publish
@@ -100,6 +106,40 @@ directory alike; its WebAssembly build targets stay inert. `samples/ShowcaseDesk
 - **Errors.** A page that leaves, a broken connection or a malformed message closes that page's window and nothing
   else; the package's own errors never reach the application's run loop. A page reloaded opens a new window, painted
   in full. A version mismatch between page and application ends the connection with a message.
+- **What the person at the browser asks for happens in their browser**, never on the computer the application runs on:
+  - *Clipboard.* A window's clipboard (`AppWindow.Clipboard`) is the browser's, text and HTML, as in WebAssembly. The
+    page writes when the application's request arrives, a round trip after the user's key or click; browsers allow a
+    write for a while after the gesture (five seconds in Chromium, Firefox and WebKit), so a copy the application makes
+    while it handles the key or click succeeds, and a write the browser refuses (made later, or without a gesture)
+    returns `false`. A paste the user starts (Ctrl+V, Command+V) is answered from the browser's own paste event, without
+    a prompt; a read at another time asks `navigator.clipboard.readText`, which the browser may refuse or prompt for.
+  - *Files.* `FilePicker` opens the browser's pickers: the File System Access API's in Chromium (open, save, folders),
+    an `<input type="file">` and a download elsewhere. The picker opens within the same time after the user's gesture;
+    asked later, it answers as cancelled. The files' bytes go over the connection in chunks of 60 KB the reader asks
+    for, a few ahead, and are written in chunks the page acknowledges, so neither side holds more than a few chunks;
+    reads seek. The items work for as long as the page stays connected, and fail with an `IOException` once it is gone;
+    none can be remembered for a later run (`Remember` returns null).
+  - *Links.* `UriLauncher.Open` opens a new tab of the browser, without an opener or a referrer; when the browser
+    refuses (its popup blocker, a link opened long after the click) the result is `false`.
+  - *Notifications* are not shown: the WebAssembly platform shows none either, and the application's computer shows
+    none on a page's behalf (`SystemNotification.IsSupported` is `false` in a page's window).
+  - *Settings* are the application's (`AppSettings`): a setting changed from a page is stored where the application
+    stores its settings and shows in every window, desktop and browser.
+
+  | | Loopback (`127.0.0.1`, a secure context) | Another computer over plain HTTP |
+  |---|---|---|
+  | Copy | Clipboard API, or `execCommand('copy')` where refused | `execCommand('copy')`: Chromium and Firefox; WebKit refuses (`false`) |
+  | Paste the user starts | the paste event | the paste event |
+  | Read at another time | `navigator.clipboard.readText` (may prompt) | none (`null`) |
+  | File pickers, download, links | as above | as above (no File System Access API: `<input>` and download) |
+- **Lifetime.** When the application ends (Cmd+Q, `App.Quit`, its last window closed where that ends it) the pages'
+  windows close and each page shows that the application ended; the process waits up to a second for the pages to have
+  been told. `Dispose` tells each page the application stopped serving it and closes its window. A page that answers
+  no ping for 20 seconds (its computer slept, its network went away) loses its window. A page whose connection drops
+  without a word keeps trying the same address and loads afresh, with a new window, once the application answers it
+  again; an application started again has a new token, so the page then says to open the address it printed.
+  `RemoteBrowserServer.ConnectionCount` is tracked: a binding that reads it (`Text(() => $"{server.ConnectionCount}
+  browsers")`) follows pages as they come and go.
 - **Text the bundled fonts lack** (Chinese, Japanese, Korean, emoji) is measured by the text system given as
   `FallbackTextSystem`, and the browser draws it in its own fonts at that width; without one, an em per ideograph or
   emoji is assumed. Where the browser's fallback font differs from the desktop's (in the Showcase on macOS, up to 8%
@@ -111,8 +151,7 @@ directory alike; its WebAssembly build targets stay inert. `samples/ShowcaseDesk
 
 Not yet in a served page: native text fields (Fuju draws its own text fields, which take typed text but no input
 method's composition), popups (menus, tooltips and flyouts do not open; dialogs, drawn inside the window, do), the
-accessibility mirror, the clipboard, file pickers, opening links, settings storage (nothing is saved), input methods,
-and the synchronous answer whether a key was handled (keys go to the application asynchronously; the page itself
+accessibility mirror, input methods, and the synchronous answer whether a key was handled (keys go to the application asynchronously; the page itself
 keeps the browser from acting on Tab, Enter, Backspace, Delete, the arrow and paging keys and the primary modifier
 with Z or Y). A secondary window opens in the same page, over the main one.
 
