@@ -94,8 +94,8 @@ directory alike; its WebAssembly build targets stay inert. `samples/ShowcaseDesk
 - **Safety.** The server listens on the loopback address, on a free port unless told otherwise, and every request
   must carry the token made when it starts (`?t=` in `Url`). On the loopback address it answers only to the names
   `127.0.0.1`, `[::1]` and `localhost` (against DNS rebinding), and the WebSocket must come from the server's own page
-  (its `Origin`). `RemoteBrowserOptions.Address` listens elsewhere (`IPAddress.Any` for other computers): then the
-  token is the only lock, there is no TLS, and a page over plain HTTP from another computer is not a secure context
+  (its `Origin`). `RemoteBrowserOptions.Address` listens elsewhere (`IPAddress.Any` for other computers, which open
+  `Url` with this computer's network address in place of `127.0.0.1`): then the token is the only lock, there is no TLS, and a page over plain HTTP from another computer is not a secure context
   (no clipboard API, for one).
 - **Errors.** A page that leaves, a broken connection or a malformed message closes that page's window and nothing
   else; the package's own errors never reach the application's run loop. A page reloaded opens a new window, painted

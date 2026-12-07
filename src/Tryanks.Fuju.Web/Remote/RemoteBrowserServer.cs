@@ -67,7 +67,10 @@ public sealed class RemoteBrowserServer : IDisposable
         Url = new Uri($"http://{name}:{Port}/?t={token}");
     }
 
-    /// <summary>The address a browser on this computer opens, with the token.</summary>
+    /// <summary>
+    /// The address a browser on this computer opens, with the token; listening on every address, another computer
+    /// opens it with this computer's network address in place of 127.0.0.1.
+    /// </summary>
     public Uri Url { get; }
 
     /// <summary>The port the server listens on.</summary>
