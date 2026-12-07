@@ -11,7 +11,12 @@ PackageReference and serves its interface to browsers (RemoteBrowserServer): the
 and fonts in fuju-web/ beside it, and the application, run, must serve a page whose first frame shows its text (opened
 in --browser, Chromium by default). It opens a window on the desktop while it runs.
 
-  python3 tools/verify/check_package.py [--source FEED]... [--browser chromium] [--desktop]
+With --server it also builds, from the same feed, an application that serves browsers with no desktop
+(RemoteBrowserServer.Run) as the README's project file and program have it: plain Microsoft.NET.Sdk, the package and
+Fuju.Native for the runtime. Run, it must open no window, serve a page whose first frame shows its text, and, sent
+SIGTERM, tell the page the application has ended and exit with 0.
+
+  python3 tools/verify/check_package.py [--source FEED]... [--browser chromium] [--desktop] [--server]
 
 --source adds a feed for the Fuju packages, for a Fuju version global.json pins that is not on nuget.org. Exits
 non-zero on the first failure; the temporary directory is removed unless --keep is given.
@@ -61,6 +66,21 @@ public sealed class DesktopCheckApp : App
     protected override Window MainWindow() => Window("Package check", new Size(480, 320), () => UI.Text("Hello from a feed"));
 
     protected override void OnStarted() => System.Console.WriteLine("CHECK_URL " + RemoteBrowserServer.Start(this).Url);
+}
+"""
+
+SERVER_PROGRAM = """using Fuju;
+using Tryanks.Fuju.Web.Remote;
+
+return RemoteBrowserServer.Run(new ServerCheckApp(), new RemoteBrowserOptions
+{
+    SettingsPath = "",
+    Started = server => System.Console.WriteLine("CHECK_URL " + server.Url),
+});
+
+internal sealed class ServerCheckApp : App
+{
+    protected override Window MainWindow() => Window("Package check", new Size(480, 320), () => UI.Text("Hello from a feed"));
 }
 """
 
@@ -123,6 +143,76 @@ def check_desktop(work, version, browser):
     return url
 
 
+def check_server(work, version, browser):
+    """An application that serves browsers with no desktop, as the README writes it."""
+    app = os.path.join(work, "server")
+    os.makedirs(app)
+    shutil.copy(os.path.join(work, "nuget.config"), os.path.join(app, "nuget.config"))
+    with open(os.path.join(app, "ServerCheckApp.csproj"), "w") as f:
+        f.write(f"""<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <PublishAot>true</PublishAot>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <FujuNativeRid>$(RuntimeIdentifier)</FujuNativeRid>
+    <FujuNativeRid Condition="'$(FujuNativeRid)' == ''">$(NETCoreSdkRuntimeIdentifier)</FujuNativeRid>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="{PACKAGE}" Version="{version}" />
+    <PackageReference Include="Fuju.Native.$(FujuNativeRid)" Version="{fuju_version()}" />
+  </ItemGroup>
+</Project>
+""")
+    with open(os.path.join(app, "Program.cs"), "w") as f:
+        f.write(SERVER_PROGRAM)
+    out = os.path.join(work, "server-out")
+    run(["dotnet", "build", "-c", "Release", "-o", out], app, os.path.join(work, "server.log"))
+    missing = [name for name in FUJU_WEB_FILES if not os.path.exists(os.path.join(out, "fuju-web", name))]
+    if missing:
+        fail(f"the server build lacks fuju-web/{missing}")
+
+    exe = os.path.join(out, "ServerCheckApp" + (".exe" if os.name == "nt" else ""))
+    process = subprocess.Popen([exe], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        url = None
+        deadline = time.time() + 60
+        while url is None and time.time() < deadline:
+            line = process.stdout.readline()
+            if not line:
+                break
+            if line.startswith("CHECK_URL "):
+                url = line.split(" ", 1)[1].strip()
+        if url is None:
+            fail(f"the server printed no address (exit {process.poll()})")
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from harness import open_app
+
+        with open_app(url, browser) as page:
+            page.page.wait_for_function(
+                "() => Array.from(document.querySelectorAll('span.fuju-text')).some(s => s.textContent.includes('Hello'))",
+                timeout=10000)
+            page.assert_clean()
+            if os.name != "nt":
+                import signal
+                process.send_signal(signal.SIGTERM)
+                code = process.wait(15)
+                page.page.wait_for_function(
+                    "() => (document.querySelector('.fuju-exited')?.textContent || '').includes('The application has ended')",
+                    timeout=10000)
+                if code != 0:
+                    fail(f"the server exited with {code} on SIGTERM")
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.wait()
+    return url
+
+
 def fail(message):
     print(f"PACKAGE_CHECK_FAIL {message}")
     sys.exit(1)
@@ -160,6 +250,7 @@ def main():
     parser.add_argument("--source", action="append", default=[], help="an extra feed for the Fuju packages")
     parser.add_argument("--browser", choices=("chromium", "firefox", "webkit"))
     parser.add_argument("--desktop", action="store_true", help="also check a desktop application serving its interface")
+    parser.add_argument("--server", action="store_true", help="also check an application serving browsers with no desktop")
     parser.add_argument("--keep", action="store_true", help="keep the temporary directory")
     args = parser.parse_args()
 
@@ -263,6 +354,8 @@ def main():
 
         if args.desktop:
             check_desktop(work, version, args.browser or "chromium")
+        if args.server:
+            check_server(work, version, args.browser or "chromium")
 
         leaked = glob.glob(os.path.join(user_cache, PACKAGE.lower(), "0.0.0-check.*"))
         if leaked:
@@ -270,7 +363,7 @@ def main():
 
         print(f"PACKAGE_CHECK_PASS version={version} assemblies={os.path.basename(fuju[0])},{os.path.basename(ours[0])} "
               f"scene-types=0 gpu-code=0" + (f" browser={args.browser}" if args.browser else "")
-              + (" desktop=served" if args.desktop else ""))
+              + (" desktop=served" if args.desktop else "") + (" server=served,sigterm" if args.server else ""))
     finally:
         if args.keep:
             print("kept " + work)
