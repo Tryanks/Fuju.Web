@@ -112,17 +112,17 @@ step. Focus moves between them and the rest of the window, and the page's loss o
 field's.
 
 The field's text and selection live in the page, which never waits for the application: keys in a field act at once
-(only Tab, which moves Fuju's focus, is kept from the browser), and each edit then goes to the application, where it is
-an event of the window as a key is: what the application left pending (a value it gave the field since its last frame)
-runs first, and Fuju reads the edit in the text that gave the field, at the place it maps it to (before the part that
-changed, after it, or at its offset inside it), and the field is given the result. Text the application sets reaches
-the page after the user may have typed more: each edit typed since is made again on it, mapped the same way, and the
-result is reported back, so an echo of older text changes nothing, a field emptied after Enter keeps the letters typed
-after it, a binding that rewrites the input rewrites them in turn, and letters typed inside a part the application
-replaced stay together inside the new one. Text set during a composition ends it: a change composed before the
-application set the text is given up, as Fuju gives it up, and what was composed after it stays as typed text. A
-selection or focus the application sets is not applied when the user has changed it since without the application
-having read it.
+(only Tab, which moves Fuju's focus, is kept from the browser), and each edit then goes to the application, where it
+is an event of the window as a key is: what the application left pending (a value it gave the field since its last
+frame) runs first, and Fuju reads the edit in the text that gave the field, at the place it maps it to (before the
+part that changed, after it, or at its offset inside it), and the field is given the result, with the caret after the
+edit. Text the application sets reaches the page after the user may have typed more: each edit typed since is made
+again on it, mapped the same way, and the result is reported back, so an echo of older text changes nothing, a field
+emptied after Enter keeps the letters typed after it, a binding that rewrites the input rewrites them in turn, and
+letters typed inside a part the application replaced stay together inside the new one. Text set during a composition
+ends it: a change composed before the application set the text is given up, as Fuju gives it up, and what was composed
+after it stays as typed text. A selection or focus the application sets is not applied when the user has changed it
+since without the application having read it.
 
 Keys typed after Tab are held until the application has moved the focus (a round trip, at most a second), then go
 where it is, a Tab among them holding those after it again. In a field the page applies characters, Backspace, Delete
@@ -330,10 +330,6 @@ and in Firefox, which emboldens with wider advances itself, by -1.2% to 2.5% on 
 - **Email and number fields** are `<input type="text">` with `inputmode="email"` or `inputmode="decimal"`, since
   browsers give `type="email"` and `type="number"` no selection API. Fuju's text controls do not ask for these
   purposes yet; the page supports them (the browser checks set them through the page's debug hook).
-- **Typing into text the application has just replaced**, before the new text has reached the field: Fuju applies the
-  letter at its offset in the new text but leaves the caret where the new text put it (its end), so the next letter
-  goes there. On a served page, letters typed before the application's text arrives stay together, at the offset; a
-  letter typed after it arrives goes to the end, as in WebAssembly.
 - **Publishing through a symbolic link.** The .NET 11.0.100 WebAssembly SDK fails to publish a project reached through
   a symbolic link (on macOS, `/tmp` is one) outside the artifacts layout, with or without Fuju: `Source file
   '<project>/obj/Release/net11.0/_framework/<app>.<hash>.pdb' does not exist for framework asset materialization`.

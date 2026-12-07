@@ -569,10 +569,9 @@ def verify_typing_into_replaced_text(app):
     WebAssembly before a frame, on a served page while what the application sends is held back): the field holds
     "hello" with the caret at 2, the application sets "Programmatic 42" (pressed through the accessibility mirror, which
     leaves the focus in the field) and "x" and "y" are typed at once. The core reads the first letter's report in the
-    new text, at its offset in the part replaced; each letter is kept once, and the field and the application agree. On
-    a served page the page reads the second letter's report in the text the application sends, as the core read the
-    first, so the two stay together where the caret was. In WebAssembly the second goes where the field's caret is
-    then, which the core leaves where the application's text put it, at the end."""
+    new text, at its offset in the part replaced, and puts the caret after it, where WebAssembly's field takes the
+    second; on a served page the page makes the second, which the application had not read, again on the text it is
+    sent, mapped as the core maps a report. Either way both stay, in order, where the caret was."""
     page = app.page
     clear_primary(page)
     focus_field(page, PRIMARY)
@@ -589,7 +588,7 @@ def verify_typing_into_replaced_text(app):
     }}""")
     if app.remote:
         page.evaluate("() => { window.__fujuSocketDelay = 0; }")
-    expected = "Prxyogrammatic 42" if app.remote else "Prxogrammatic 42y"
+    expected = "Prxyogrammatic 42"
     try:
         wait_mirror(page, PRIMARY, expected, f"Mirror=[{expected}]")
     except Exception:

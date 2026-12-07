@@ -59,27 +59,26 @@ are checked: the widths against the system's text system (Core Text on macOS) an
   a span. Synthetic-bold ligatures must be spans of their own, neither letter-spaced nor scaled (no synthetic-bold span
   without joined letters is scaled); each word of the synthetic-bold Arabic sample must be one span in the bundled
   Noto Sans Arabic, not letter-spaced, as wide before correction as the joined word and not as its isolated letters.
-- `verify_textfields.py <wwwroot>`: the native text fields: editing, programmatic text without echo, Tab between fields
-  and from the last field to a button without the window losing focus, keys typed right after Tab reaching the next field
-  (on a served page while the connection is slowed), password reveal, multiline input and its own
-  scrolling under the wheel, one named accessible text box per field, and the focus staying in the window when a
-  focused field goes away. Then compositions: in Chromium the browser's IME path through the DevTools Protocol
+- `verify_textfields.py <wwwroot>`: the native text fields: editing, programmatic text without echo, Tab between
+  fields and from the last field to a button without the window losing focus, keys typed right after Tab reaching the
+  next field (on a served page while the connection is slowed), password reveal, multiline input and its own scrolling
+  under the wheel, one named accessible text box per field, and the focus staying in the window when a focused field
+  goes away. Then compositions: in Chromium the browser's IME path through the DevTools Protocol
   (`Input.imeSetComposition`, `Input.insertText`), elsewhere the composition events dispatched by the page. Composed
-  text stays out of the bound value until committed, each commit is one edit (and, in Chromium, one undo step),
-  Escape and Tab act as usual after one, a composition ended by the loss of focus leaves the field and the value
-  agreeing, text the application sets during one ends it without the end being reported, and a field disabled during
-  one agrees with its value. Also: an email and a number field (their purpose set through the page's debug hook)
-  report a keyboard selection to Fuju; typing fast into a field whose binding rewrites every edit (upper case) keeps
-  every letter in its place and ends with the rewritten text, on a served page with what the application sends held
-  back 250 ms meanwhile, and there letters typed after a click that empties a field stay in it; two letters typed inside
-  "hello" as the application replaces it with "Programmatic 42", before the new text reaches the field, are each kept
-  once and the field and the application agree (on a served page, where both are typed before the new text
-  arrives, both at the caret's offset; in WebAssembly the second where Fuju leaves the caret, at the end); a focused field that is disabled gives up the focus without the window losing
-  it, and so does one the page focuses after Fuju disabled it but before the frame that disables its element (the
-  page's frames held in between); the page's loss of focus reaches Fuju before the field's, which Fuju does not take
-  for the user's, and when the page has the focus back Fuju focuses the field again and it takes keys; the keys that move the caret in a text area inside a
-  scrolled view reach the text area and leave the view where it is; and a setting is stored under the application's
-  id and read back after a reload.
+  text stays out of the bound value until committed, each commit is one edit (and, in Chromium, one undo step), Escape
+  and Tab act as usual after one, a composition ended by the loss of focus leaves the field and the value agreeing,
+  text the application sets during one ends it without the end being reported, and a field disabled during one agrees
+  with its value. Also: an email and a number field (their purpose set through the page's debug hook) report a
+  keyboard selection to Fuju; typing fast into a field whose binding rewrites every edit (upper case) keeps every
+  letter in its place and ends with the rewritten text, on a served page with what the application sends held back 250
+  ms meanwhile, and there letters typed after a click that empties a field stay in it; two letters typed inside
+  "hello" as the application replaces it with "Programmatic 42", before the new text reaches the field, stay together
+  at the caret's offset, in order, and the field and the application agree; a focused field that is disabled gives up
+  the focus without the window losing it, and so does one the page focuses after Fuju disabled it but before the frame
+  that disables its element (the page's frames held in between); the page's loss of focus reaches Fuju before the
+  field's, which Fuju does not take for the user's, and when the page has the focus back Fuju focuses the field again
+  and it takes keys; the keys that move the caret in a text area inside a scrolled view reach the text area and leave
+  the view where it is; and a setting is stored under the application's id and read back after a reload.
 - `verify_accessibility.py <wwwroot> [--keep-going]`: the Accessibility tab read back from the browser's accessibility
   tree (Chromium's through the DevTools Protocol `Accessibility.getFullAXTree`) and from the mirror's DOM (in every
   browser): a toggle button is pressed, a check box checked, a selectable list a list box of options with one

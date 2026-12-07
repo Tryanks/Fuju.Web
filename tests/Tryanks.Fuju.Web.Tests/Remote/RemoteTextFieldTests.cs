@@ -72,6 +72,30 @@ public sealed class RemoteTextFieldTests
     }
 
     [TestMethod]
+    public void ALetterTypedInTextTheApplicationReplacedReachesThePageWithTheCaretAfterIt()
+    {
+        var text = new Signal<string>("hello");
+        using var fixture = new RemoteFixture(content: () => TextField(() => text.Value, v => text.Value = v).Width(200));
+        (MemoryChannel channel, RemotePlatform connection) = fixture.Connect();
+        fixture.Frame(connection);
+        int field = BinaryPrimitives.ReadInt32LittleEndian(channel.OfKind(RemoteProtocol.FieldCreate).Single().AsSpan(1));
+        Assert.AreEqual((1, 0, "hello"), LastText(channel));
+
+        // The page typed "x" at 2 before the application's new text reached it: the page is sent one text, the letter at its
+        // offset in the new one, and the caret after the letter, both as having read the report.
+        text.Value = "Programmatic 42";
+        int texts = channel.Count(RemoteProtocol.FieldText);
+        Edit(fixture, connection, field, 2, 0, "x", number: 1, texts: 1);
+        Assert.AreEqual("Prxogrammatic 42", text.Value);
+        Assert.AreEqual(texts + 1, channel.Count(RemoteProtocol.FieldText));
+        Assert.AreEqual((2, 1, "Prxogrammatic 42"), LastText(channel));
+        byte[] selection = channel.OfKind(RemoteProtocol.FieldSelection).Last();
+        Assert.AreEqual((1, 3, 3), (BinaryPrimitives.ReadInt32LittleEndian(selection.AsSpan(5)),
+            BinaryPrimitives.ReadInt32LittleEndian(selection.AsSpan(9)), BinaryPrimitives.ReadInt32LittleEndian(selection.AsSpan(13))));
+        Assert.IsTrue(channel.Sent.IndexOf(selection) > channel.Sent.IndexOf(channel.OfKind(RemoteProtocol.FieldText).Last()));
+    }
+
+    [TestMethod]
     public void ASyncAfterTabIsAnsweredOnceTheFocusTabMovedHasBeenSent()
     {
         Node? first = null;
