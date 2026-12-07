@@ -16,7 +16,9 @@ namespace Tryanks.Fuju.Web.Remote;
 /// <remarks>
 /// The connection's thread hands every message to <see cref="Receive"/>, which reads and checks it there and queues it
 /// for the UI thread; a message that is not one of the protocol's ends the connection there, so nothing the page sends
-/// can throw on the UI thread. When the page leaves (<see cref="Disconnected"/>) its windows are closed.
+/// can throw on the UI thread. What the page sent and the UI thread has not yet taken is bounded
+/// (<see cref="MaxQueuedPageBytes"/>): past it the connection ends, as it does when the page does not take what the
+/// application sends. When the page leaves (<see cref="Disconnected"/>) its windows are closed.
 /// </remarks>
 internal sealed partial class RemotePlatform : IPlatform, IPlatformUriLauncher, IPlatformNotifications, IPlatformStorageAccess
 {
@@ -24,15 +26,22 @@ internal sealed partial class RemotePlatform : IPlatform, IPlatformUriLauncher, 
     private static readonly Task<StorageItem?> s_noItem = Task.FromResult<StorageItem?>(null);
     private static readonly object s_disconnect = new();
 
+    /// <summary>
+    /// The most bytes of the page's messages queued for the UI thread and not yet taken by it. A page sends a few hundred
+    /// small messages a second; this many is a page that sends faster than the application acts on them.
+    /// </summary>
+    internal const long MaxQueuedPageBytes = 16L * 1024 * 1024;
+
     private readonly RemoteHost _host;
     private readonly IRemoteChannel _channel;
-    private readonly ConcurrentQueue<object> _inbox = new();
+    private readonly ConcurrentQueue<(object Item, int Size)> _inbox = new();
     private readonly Dictionary<int, RemoteWindow> _windows = [];
     private readonly MessageWriter _writer = new();
     private readonly Action _drain;
     private readonly RemoteServices _services;
     private readonly RemoteClipboard _clipboard;
     private int _drainPosted;
+    private long _queuedBytes;
     private int _nextWindowId;
     private volatile bool _failed;
     private PageHello _hello = new(0, RemoteProtocol.PageFlags.None, 0, 0, 0, 0, 1);
@@ -185,7 +194,13 @@ internal sealed partial class RemotePlatform : IPlatform, IPlatformUriLauncher, 
 
         if (ReferenceEquals(item, s_disconnect))
             return; // a callback this version does not act on (clipboard, files, accessibility)
-        Enqueue(item);
+        if (Interlocked.Add(ref _queuedBytes, message.Length) > MaxQueuedPageBytes)
+        {
+            Fail("The page sent more than the application has taken.");
+            return;
+        }
+
+        Enqueue(item, message.Length);
     }
 
     /// <summary>The page left, or the connection broke: its windows close. Any thread.</summary>
@@ -199,9 +214,9 @@ internal sealed partial class RemotePlatform : IPlatform, IPlatformUriLauncher, 
         Enqueue(new Failure(reason));
     }
 
-    private void Enqueue(object item)
+    private void Enqueue(object item, int size = 0)
     {
-        _inbox.Enqueue(item);
+        _inbox.Enqueue((item, size));
         if (Interlocked.Exchange(ref _drainPosted, 1) == 0)
             _host.Post(_drain);
     }
@@ -211,9 +226,12 @@ internal sealed partial class RemotePlatform : IPlatform, IPlatformUriLauncher, 
     private void Drain()
     {
         Volatile.Write(ref _drainPosted, 0);
-        while (_inbox.TryDequeue(out object? item))
+        while (_inbox.TryDequeue(out (object Item, int Size) queued))
         {
-            if (_ended)
+            Interlocked.Add(ref _queuedBytes, -queued.Size);
+            object item = queued.Item;
+            // Once the connection has failed, only its end is acted on.
+            if (_ended || _failed && item is not Failure)
                 continue;
             switch (item)
             {

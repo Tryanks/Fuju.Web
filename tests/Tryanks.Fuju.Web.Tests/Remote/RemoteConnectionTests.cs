@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using Tryanks.Fuju.Web.Interop;
 using Tryanks.Fuju.Web.Remote;
 
 namespace Tryanks.Fuju.Web.Tests.Remote;
@@ -88,6 +89,37 @@ public sealed class RemoteConnectionTests
         fixture.Frame(connection);
         Assert.Contains("count=1", channel.FrameText(sent));
     }
+
+    [TestMethod]
+    public void APageThatSendsMoreThanTheApplicationTakesIsEnded()
+    {
+        using var fixture = new RemoteFixture();
+        (MemoryChannel channel, RemotePlatform connection) = fixture.Connect();
+        // A report of a field the application does not have, of 32 KB: read, queued, and dropped on the UI thread.
+        byte[] report = PageMessages.Callback(Browser.Callbacks.TextField, [99, 0, 0, 0, 0, 1, 0], new string('x', RemoteProtocol.MaxPageString));
+        int under = (int)(RemotePlatform.MaxQueuedPageBytes / report.Length) - 1;
+
+        // Up to the bound, twice over: what the UI thread has taken no longer counts.
+        for (int round = 0; round < 2; round++)
+        {
+            for (int i = 0; i < under; i++)
+                connection.Receive(report);
+            fixture.Platform.DrainPosted();
+            Assert.IsFalse(connection.HasEnded);
+        }
+
+        // Past it, before the UI thread takes any: the connection ends and says why.
+        for (int i = 0; i < under + 2; i++)
+            connection.Receive(report);
+        fixture.Platform.DrainPosted();
+
+        Assert.IsTrue(connection.HasEnded);
+        Assert.IsTrue(channel.Closed);
+        Assert.Contains("more than the application has taken", ByeReason(channel.OfKind(RemoteProtocol.Bye).Single()));
+        Assert.IsFalse(fixture.Platform.Windows[0].IsClosed, "the application runs on");
+    }
+
+    private static string ByeReason(byte[] bye) => System.Text.Encoding.Unicode.GetString(bye.AsSpan(3));
 
     [TestMethod]
     public void APageDroppedWhileAFrameIsOutstandingClosesItsWindowAndNothingElse()
