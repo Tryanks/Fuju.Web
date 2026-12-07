@@ -165,11 +165,10 @@ def verify_text_fields_tab(app):
     for sel in (primary_sel, second_sel, pw_sel, multi_sel):
         page.locator(sel).wait_for(state="attached", timeout=15000)
 
-    # Each field is one element, which the mirror (where there is one) names and does not repeat.
+    # Each field is one element, which the mirror names and does not repeat.
     counts = page.evaluate("""() => {
-        const mirror = Boolean(document.querySelector('.fuju-a11y'));
         const count = (id) => document.querySelectorAll(`[data-fuju-testid="${id}"] [data-fuju-field]`).length
-            + (mirror ? document.querySelectorAll(`[data-testid="${id}"]:not([data-fuju-field])`).length : 0);
+            + document.querySelectorAll(`[data-testid="${id}"]:not([data-fuju-field])`).length;
         return {
             primary: count('tf-primary'), second: count('tf-second'), password: count('tf-password'), multiline: count('tf-multiline'),
             a11yInputs: document.querySelectorAll('.fuju-a11y input[data-testid], .fuju-a11y textarea[data-testid]').length,
@@ -276,12 +275,11 @@ def verify_text_fields_tab(app):
     page.wait_for_function(f"() => document.querySelector({multi_sel!r}).scrollTop > 0", timeout=5000)
 
     # Tab out of the last field goes to a button: the focus moves to the button's element in the accessibility mirror
-    # (on a page without one, to the window's element) without the window reporting a loss of focus, and the button has
-    # Fuju's focus (Space presses it).
+    # without the window reporting a loss of focus, and the button has Fuju's focus (Space presses it).
     reports_before = page.evaluate(reports)
     page.keyboard.press("Tab")
     page.wait_for_function(
-        "() => { const a = document.activeElement; return a && (document.querySelector('.fuju-a11y') ? a.closest('.fuju-a11y') && a.tagName === 'BUTTON' && a.hasAttribute('data-fuju-focused') : a.closest('.fuju-main-window') && !a.hasAttribute('data-fuju-field')); }",
+        "() => { const a = document.activeElement; return a && a.closest('.fuju-a11y') && a.tagName === 'BUTTON' && a.hasAttribute('data-fuju-focused'); }",
         timeout=5000,
     )
     page.keyboard.press("Space")
@@ -698,7 +696,7 @@ def verify_window_blur_order(app):
     page.wait_for_function("() => window.__focusLog.length >= 2", timeout=5000)
     page.wait_for_timeout(200)
     # Fuju's focus is still the field's: the mirror marks it as the focused element.
-    marked = page.evaluate(f"() => !document.querySelector('.fuju-a11y') || document.querySelector({PRIMARY!r}).hasAttribute('data-fuju-focused')")
+    marked = page.evaluate(f"() => document.querySelector({PRIMARY!r}).hasAttribute('data-fuju-focused')")
     assert marked, "The field's loss of focus as the page lost it was taken for the user's: Fuju's focus left the field"
     # The page gets the focus back; nothing focuses the field but Fuju.
     page.evaluate("""() => {
