@@ -1,12 +1,17 @@
 # Packs Tryanks.Fuju.Web, checks the package, and publishes it to nuget.org.
 #
-# Started by hand (Actions > Release > Run workflow) or by pushing a version tag. The version is FujuVersionPrefix
-# (src/Directory.Build.props) with a suffix: by hand, the suffix given ("preview.1"), none with "release", or "dev" with
-# neither; from a tag, v<prefix> is the release and v<prefix>-<suffix> a preview, and the tag must match the prefix. By
-# hand, nothing is published unless "publish" is ticked: the run stops after the package is made and checked, and it is
-# kept as the run's "packages" artifact. Publishing uses nuget.org's trusted publishing: the job exchanges GitHub's OIDC
-# token for a short-lived key of the nuget.org account named by the "nuget-user" input or, without it, the repository
-# variable NUGET_USER, whose trusted publishing policy names this repository and release.yml. There is no API key.
+# Started by pushing a version tag or by hand (Actions > Release > Run workflow). The version is FujuVersionPrefix
+# (src/Directory.Build.props) with a suffix: from a tag, v<prefix> is the release and v<prefix>-<suffix> a preview, and
+# the tag must match the prefix; by hand, the suffix given ("preview.1"), none with "release", or "dev" with neither. The
+# run packs the package and checks its version, commit, licence, notices and symbols, which is what CI's checks do not
+# cover: CI ("Build and test", build.yml) builds and checks everything else on the same commit, and consumes a package
+# packed from it that differs from this one only by its version. By hand, nothing is published unless "publish" is
+# ticked: the run stops after the package is made and checked, and it is kept as the run's "packages" artifact. A run
+# that publishes (a tag, or "publish" ticked) has a job, "gate", that the publishing job needs: it fails unless the
+# commit is main or an ancestor of it and build.yml has a successful run for that commit pushed to main. Publishing uses
+# nuget.org's trusted publishing: the job exchanges GitHub's OIDC token for a short-lived key of the nuget.org account
+# named by the "nuget-user" input or, without it, the repository variable NUGET_USER, whose trusted publishing policy
+# names this repository and release.yml. There is no API key.
 name: Release
 
 on:
@@ -117,25 +122,41 @@ jobs:
           rm -r pdb
           { echo "| Package | Bytes |"; echo "|---|---:|"; for f in *; do echo "| $f | $(stat -c %s "$f") |"; done; } >> "$GITHUB_STEP_SUMMARY"
 
-      # An application restores the package from a feed, publishes, trims Fuju's scene rendering away and starts.
-      - name: Install Playwright and Chromium
-        run: |
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install playwright==1.65.3
-          "$RUNNER_TEMP/venv/bin/python" -m playwright install --with-deps chromium
-
-      - name: The package as an application consumes it
-        run: '"$RUNNER_TEMP/venv/bin/python" tools/verify/check_package.py --browser chromium'
-
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: packages
           path: artifacts/package/release/*
           if-no-files-found: error
 
+  gate:
+    name: Check the commit is on main and passed CI
+    if: github.ref_type == 'tag' || inputs.publish
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Check the commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The commit is main or an ancestor of it when main is "identical" to it or "ahead" of it.
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...main" --jq .status)
+          case "$status" in
+            identical|ahead) ;;
+            *) echo "::error::$GITHUB_SHA is not on main (main is $status of it)"; exit 1 ;;
+          esac
+          # The runs are read by commit and their conclusions counted here: the list filtered by status=success has
+          # left a run out for twenty minutes after it succeeded. Only a run of a push counts: a pull request's run
+          # checks the pull request merged into its base, not the commit.
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?head_sha=$GITHUB_SHA&per_page=100" \
+            --jq '[.workflow_runs[] | select(.event == "push" and .conclusion == "success")] | length')
+          [ "$runs" -gt 0 ] || { echo "::error::Build and test (build.yml) has no successful run for $GITHUB_SHA pushed to main"; exit 1; }
+          echo "$GITHUB_SHA is on main and passed Build and test" >> "$GITHUB_STEP_SUMMARY"
+
   publish:
     name: Publish to nuget.org
-    needs: [version, pack]
+    needs: [version, pack, gate]
     if: github.ref_type == 'tag' || inputs.publish
     runs-on: ubuntu-24.04
     permissions:
