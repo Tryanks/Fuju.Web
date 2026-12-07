@@ -94,13 +94,21 @@ internal sealed partial class RemoteWindow : IRemotePopupOwner
         }
     }
 
-    // While a popup's text input is the window's, the window's own is kept, not applied.
+    // Before the window's text input changes: while a popup's text input is the window's, the window's own is kept, not
+    // applied (true). Otherwise, when text input starts or ends (Fuju's focus entering or leaving a field it draws), the
+    // mirror goes first with the focus as it is now, so that the page, which moves its focus between the hidden input
+    // and the mirror on either message, never puts it on the element Fuju's focus just left.
     private bool KeepsOwnTextInput(in TextInputState state)
     {
-        if (_textInputPopup is null)
-            return false;
-        _ownTextInput = state;
-        return true;
+        if (_textInputPopup is not null)
+        {
+            _ownTextInput = state;
+            return true;
+        }
+
+        if (state.IsActive != _textInput.IsActive && !_closed)
+            _mirror?.TreeChanged();
+        return false;
     }
 
     void IRemotePopupOwner.OnPlacedFieldsChanged() => _mirror?.ResyncSoon();
