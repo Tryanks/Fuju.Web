@@ -101,9 +101,13 @@
   // what it removed, to be undone), the number of the field's last report and of the last edit no longer kept.
   const fieldStates = new Map();
 
+  function newFieldState() {
+    return { texts: 0, text: '', log: [], last: 0, lost: 0 };
+  }
+
   function fieldState(id) {
     let s = fieldStates.get(id);
-    if (!s) fieldStates.set(id, s = { texts: 0, text: '', log: [], last: 0, lost: 0 });
+    if (!s) fieldStates.set(id, s = newFieldState());
     return s;
   }
 
@@ -163,17 +167,18 @@
 
   // Text the application set, its `texts`th, having read the page's reports up to `seen`. Edits of the field it had not
   // read stay: the page applies the application's change of the text it had (the part it replaced, moved past those
-  // edits) to what it holds, and reports the result as an edit of the application's text.
+  // edits) to what it holds, and reports the result, and the selection, as the application's text changed. Setting the
+  // text ends a composition: what was composed that the application had not read stays as typed text.
   function setFieldText(id, texts, seen, text) {
     flushFieldReports();
     const s = fieldState(id);
     fieldRead(s, seen);
-    const unread = s.log, lost = seen < s.lost;
+    const unread = s.log, lost = seen < s.lost, unreadReports = s.last > seen;
     const f = core.fields.get(id);
     s.texts = texts;
     s.log = [];
     s.text = text;
-    if (unread.length === 0 || !f || f.disposed || !f.el) {
+    if (!unreadReports || !f || f.disposed || !f.el) {
       core.guard(() => core.setFieldText(id, text));
       return;
     }
@@ -220,7 +225,7 @@
     const id = dv.getInt32(1, true);
     switch (kind) {
     case FIELD_CREATE:
-      fieldStates.set(id, { texts: 0, text: '', log: [], last: 0, lost: 0 });
+      fieldStates.set(id, newFieldState());
       core.guard(() => core.createField(id, dv.getInt32(5, true), dv.getInt32(9, true)));
       return null;
     case FIELD_UPDATE: {

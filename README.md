@@ -54,7 +54,7 @@ The application's settings are stored in the page's `localStorage` under its id:
 A desktop application (macOS, Windows or Linux, Native AOT included) can also serve its interface to browsers: every
 page that opens the address it prints gets the application's main window again, painted with the DOM as in
 WebAssembly and sharing the application's state, while the desktop window runs as usual. No WebAssembly is involved:
-the page downloads about 140 KB of HTML and script and the fonts its text is laid out in (the Showcase's page: 520 KB
+the page downloads about 155 KB of HTML and script and the fonts its text is laid out in (the Showcase's page: 536 KB
 uncompressed, of which 380 KB fonts, against 17 MB for its WebAssembly site, 13.4 MB of it `dotnet.native.wasm`).
 
 Reference the package as a plain `PackageReference` (not through `FujuPlatformPackage`, which would make it the
@@ -109,7 +109,8 @@ directory alike; its WebAssembly build targets stay inert. `samples/ShowcaseDesk
   browser), and each edit then goes to the application. Text the application sets applies to the text it had read:
   what was typed since stays and is moved past the change, and the result is reported back, so an echo of older text
   changes nothing, a field emptied after Enter keeps the letters typed after it, and a binding that rewrites the
-  input rewrites them in turn. A selection or focus the application sets is not applied when the user has changed
+  input rewrites them in turn; text set during a composition ends it, and what was composed that the application had
+  not read stays as typed text. A selection or focus the application sets is not applied when the user has changed
   it since without the application having read it. Keys typed after Tab, before the application has moved the
   focus, go to the field Tab left. An editor Fuju draws itself takes its text through a hidden input, with the input
   method's composition and its range.
