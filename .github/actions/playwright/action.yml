@@ -34,8 +34,12 @@ runs:
         echo "image=$image" >> "$GITHUB_OUTPUT"
         echo "debs=$HOME/.cache/fuju-playwright-debs" >> "$GITHUB_OUTPUT"
 
+    # A download of the cache that stalls is given up after a minute and counts as a miss, which then downloads from
+    # the browsers' and the system's own servers: left to the default it held a job for twelve minutes.
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       id: cache
+      env:
+        SEGMENT_DOWNLOAD_TIMEOUT_MINS: 1
       with:
         path: |
           ~/.cache/ms-playwright
