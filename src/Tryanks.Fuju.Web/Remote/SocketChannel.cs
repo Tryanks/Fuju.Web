@@ -8,14 +8,26 @@ namespace Tryanks.Fuju.Web.Remote;
 /// A page's WebSocket: sends what the UI thread queued, in order, on a task of its own, and hands what the page sends to
 /// its <see cref="RemotePlatform"/>. Nothing here runs on the UI thread or throws into it.
 /// </summary>
-internal sealed class SocketChannel(WebSocket socket, long maxQueuedBytes) : IRemoteChannel
+internal sealed class SocketChannel : IRemoteChannel
 {
+    private readonly WebSocket _socket;
+    private readonly long _maxQueuedBytes;
     private readonly ConcurrentQueue<(byte[] Buffer, int Length)> _queue = new();
     private readonly SemaphoreSlim _signal = new(0);
+    private readonly Task _sending;
     private long _queuedBytes;
     private volatile bool _closing;
     private volatile bool _dead;
-    private Task _sending = Task.CompletedTask;
+
+    /// <summary>Starts sending what is queued; <see cref="RunAsync"/> receives.</summary>
+    public SocketChannel(WebSocket socket, long maxQueuedBytes)
+    {
+        _socket = socket;
+        _maxQueuedBytes = maxQueuedBytes;
+        // Sending runs from the start, so that a page told to go before its connection receives (the application ending
+        // as it connects) has its Bye sent, and Sent waits for it.
+        _sending = Task.Run(SendLoopAsync);
+    }
 
     /// <summary>Completes once the sending side has stopped: what was queued was sent, or the connection is gone.</summary>
     public Task Sent => _sending;
@@ -40,7 +52,7 @@ internal sealed class SocketChannel(WebSocket socket, long maxQueuedBytes) : IRe
         if (_closing || _dead)
             return;
         // A page that stops reading is gone: frames are paced by the page, so only a page that never answers lets this grow.
-        if (Interlocked.Add(ref _queuedBytes, message.Length) > maxQueuedBytes)
+        if (Interlocked.Add(ref _queuedBytes, message.Length) > _maxQueuedBytes)
         {
             Abort();
             return;
@@ -63,14 +75,14 @@ internal sealed class SocketChannel(WebSocket socket, long maxQueuedBytes) : IRe
     public void Abort()
     {
         _dead = true;
-        socket.Abort();
+        _socket.Abort();
         _signal.Release();
     }
 
     /// <summary>Receives until the page leaves or the connection fails, then tells <paramref name="platform"/>.</summary>
     public async Task RunAsync(RemotePlatform platform, CancellationToken stopping)
     {
-        Task sending = _sending = SendLoopAsync();
+        Task sending = _sending;
         byte[] buffer = ArrayPool<byte>.Shared.Rent(RemoteProtocol.MaxPageMessage);
         try
         {
@@ -82,7 +94,7 @@ internal sealed class SocketChannel(WebSocket socket, long maxQueuedBytes) : IRe
                 {
                     if (length == RemoteProtocol.MaxPageMessage)
                         throw new RemoteProtocolException("A message longer than the protocol allows.");
-                    result = await socket.ReceiveAsync(buffer.AsMemory(length, RemoteProtocol.MaxPageMessage - length), stopping).ConfigureAwait(false);
+                    result = await _socket.ReceiveAsync(buffer.AsMemory(length, RemoteProtocol.MaxPageMessage - length), stopping).ConfigureAwait(false);
                     length += result.Count;
                 }
                 while (!result.EndOfMessage && result.MessageType != WebSocketMessageType.Close);
@@ -125,7 +137,7 @@ internal sealed class SocketChannel(WebSocket socket, long maxQueuedBytes) : IRe
                     try
                     {
                         if (!_dead)
-                            await socket.SendAsync(message.Buffer.AsMemory(0, message.Length), WebSocketMessageType.Binary, true, CancellationToken.None).ConfigureAwait(false);
+                            await _socket.SendAsync(message.Buffer.AsMemory(0, message.Length), WebSocketMessageType.Binary, true, CancellationToken.None).ConfigureAwait(false);
                     }
                     finally
                     {
@@ -136,11 +148,11 @@ internal sealed class SocketChannel(WebSocket socket, long maxQueuedBytes) : IRe
 
                 if (_closing && _queue.IsEmpty)
                 {
-                    if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+                    if (_socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
                     {
                         // Ours: the close is a courtesy to the page; a page that does not take it is dropped.
                         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-                        await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, timeout.Token).ConfigureAwait(false);
+                        await _socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, timeout.Token).ConfigureAwait(false);
                     }
 
                     break;
@@ -156,7 +168,7 @@ internal sealed class SocketChannel(WebSocket socket, long maxQueuedBytes) : IRe
             _dead = true;
             while (_queue.TryDequeue(out (byte[] Buffer, int Length) left))
                 ArrayPool<byte>.Shared.Return(left.Buffer);
-            socket.Abort();
+            _socket.Abort();
         }
     }
 }
