@@ -8,11 +8,19 @@ namespace Showcase;
 
 public sealed partial class ControlsPage : Component
 {
-    [State] public partial int Count { get; set; }
-    [State] public partial bool SwitchOn { get; set; }
-    [State] public partial bool Agreed { get; set; }
-    [State] public partial int RadioIndex { get; set; }
-    [State] public partial double Level { get; set; } = 45;
+    // The page's values belong to the application, not to one window: a desktop application serving its interface to
+    // browsers opens this page once per window, and a click in any of them shows in all.
+    private static readonly Signal<int> s_count = new(0);
+    private static readonly Signal<bool> s_switchOn = new(false);
+    private static readonly Signal<bool> s_agreed = new(false);
+    private static readonly Signal<int> s_radioIndex = new(0);
+    private static readonly Signal<double> s_level = new(45);
+
+    public int Count { get => s_count.Value; set => s_count.Value = value; }
+    public bool SwitchOn { get => s_switchOn.Value; set => s_switchOn.Value = value; }
+    public bool Agreed { get => s_agreed.Value; set => s_agreed.Value = value; }
+    public int RadioIndex { get => s_radioIndex.Value; set => s_radioIndex.Value = value; }
+    public double Level { get => s_level.Value; set => s_level.Value = value; }
     [State] public partial int InnerTab { get; set; }
 
     protected override Node Build() =>
