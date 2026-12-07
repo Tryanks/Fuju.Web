@@ -255,7 +255,7 @@ public sealed class RemoteBrowserServer : IDisposable
         string template = Encoding.UTF8.GetString(ReadAsset(directory, "remote.html"));
 
         Validate(options);
-        string token = options.Token ?? Convert.ToBase64String(RandomNumberGenerator.GetBytes(18)).Replace('+', '-').Replace('/', '_');
+        string token = options.Token ?? Convert.ToBase64String(RandomBytes(18)).Replace('+', '-').Replace('/', '_');
         Uri? publicOrigin = PublicBase(options.PublicOrigin);
         var socket = new Socket(options.Address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
         try
@@ -289,6 +289,27 @@ public sealed class RemoteBrowserServer : IDisposable
         AppDomain.CurrentDomain.ProcessExit += server.OnProcessExit;
         _ = Task.Run(server.AcceptAsync);
         return server;
+    }
+
+    /// <summary>
+    /// Random bytes from the system's generator: the kernel's (<c>/dev/urandom</c>) on Linux and macOS, so that a server
+    /// needs no OpenSSL (through which .NET's <see cref="RandomNumberGenerator"/> goes on Linux, and which a minimal
+    /// image lacks); <see cref="RandomNumberGenerator"/> elsewhere.
+    /// </summary>
+    internal static byte[] RandomBytes(int count)
+    {
+        var bytes = new byte[count];
+        if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() || OperatingSystem.IsFreeBSD())
+        {
+            using var random = new FileStream("/dev/urandom", FileMode.Open, FileAccess.Read, FileShare.ReadWrite, bufferSize: 0);
+            random.ReadExactly(bytes);
+        }
+        else
+        {
+            RandomNumberGenerator.Fill(bytes);
+        }
+
+        return bytes;
     }
 
     private static void Validate(RemoteBrowserOptions options)

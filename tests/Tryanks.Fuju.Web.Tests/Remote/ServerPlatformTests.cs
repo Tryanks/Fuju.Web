@@ -290,6 +290,15 @@ public sealed class ServerPlatformTests
         }
     }
 
+    [TestMethod]
+    public void TheRandomTokenComesFromTheSystemsGeneratorWithoutOpenSsl()
+    {
+        byte[] a = RemoteBrowserServer.RandomBytes(18), b = RemoteBrowserServer.RandomBytes(18);
+        Assert.HasCount(18, a);
+        CollectionAssert.AreNotEqual(a, b);
+        Assert.IsFalse(a.All(x => x == 0));
+    }
+
     // ---- Helpers ----
 
     private static int Status(int port, string target, string host, params string[] headers) => Task.Run(async () =>
