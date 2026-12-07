@@ -70,6 +70,36 @@
   </Target>
 
   <!--
+    A desktop application (any build for another platform than the browser that makes an executable) can serve its
+    interface to browsers (RemoteBrowserServer): the page, its scripts and the fonts its text is laid out in (the bundled
+    interface font unless FujuWebDefaultFont is false, then the FujuWebFont items) are copied beside it, in fuju-web/.
+  -->
+  <PropertyGroup>
+    <_FujuDomWebRemoteApplies Condition="'$(_FujuDomWebApplies)' != 'true' and ('$(OutputType)' == 'Exe' or '$(OutputType)' == 'WinExe')">true</_FujuDomWebRemoteApplies>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(_FujuDomWebRemoteApplies)' == 'true'">
+    <None Include="$(_FujuDomWebRoot)js/fuju_domweb.core.js" Link="fuju-web/fuju_domweb.core.js" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
+    <None Include="$(_FujuDomWebRoot)js/fuju_remote.js" Link="fuju-web/fuju_remote.js" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
+    <None Include="$(_FujuDomWebRoot)host/remote.html" Link="fuju-web/remote.html" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+
+  <Target Name="_FujuDomWebRemoteFonts" Condition="'$(_FujuDomWebRemoteApplies)' == 'true'" BeforeTargets="AssignTargetPaths">
+    <PropertyGroup>
+      <_FujuDomWebRemoteFontManifest>$(_FujuDomWebIntermediateDir)remote/fuju-fonts.json</_FujuDomWebRemoteFontManifest>
+    </PropertyGroup>
+    <ItemGroup>
+      <_FujuDomWebRemoteFont Include="$(_FujuDomWebRoot)fonts/default.ttf" Condition="'$(FujuWebDefaultFont)' != 'false' and Exists('$(_FujuDomWebRoot)fonts/default.ttf')" />
+      <_FujuDomWebRemoteFont Include="@(FujuWebFont)" />
+    </ItemGroup>
+    <FujuDomWebPrepareAssets Fonts="@(_FujuDomWebRemoteFont)" OutputManifestPath="$(_FujuDomWebRemoteFontManifest)" />
+    <ItemGroup>
+      <None Include="@(_FujuDomWebRemoteFont)" Link="fuju-web/fuju-fonts/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
+      <None Include="$(_FujuDomWebRemoteFontManifest)" Link="fuju-web/fuju-fonts.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
+    </ItemGroup>
+  </Target>
+
+  <!--
     The application's id names its settings in the page's storage. It reaches the program as the runtime configuration
     option Tryanks.Fuju.Web.ApplicationId: FujuApplicationId, else FujuBundleIdentifier, else the assembly name.
   -->

@@ -1,0 +1,304 @@
+using System.Collections.Concurrent;
+using Fuju.Imaging;
+using Fuju.Platform;
+using Fuju.Typography;
+using Tryanks.Fuju.Web.Interop;
+using Tryanks.Fuju.Web.Presentation;
+using Tryanks.Fuju.Web.Typography;
+
+namespace Tryanks.Fuju.Web.Remote;
+
+/// <summary>
+/// The platform of one page a desktop application serves: its windows, which paint into <see cref="DomPaintSink"/>s whose
+/// frames go to the page, the page's input, and what the page is (Apple or not, its appearance). It never runs a loop:
+/// its work runs on the application's UI thread through <see cref="RemoteHost.Post"/>.
+/// </summary>
+/// <remarks>
+/// The connection's thread hands every message to <see cref="Receive"/>, which reads and checks it there and queues it
+/// for the UI thread; a message that is not one of the protocol's ends the connection there, so nothing the page sends
+/// can throw on the UI thread. When the page leaves (<see cref="Disconnected"/>) its windows are closed.
+/// </remarks>
+internal sealed class RemotePlatform : IPlatform, IPlatformUriLauncher, IPlatformNotifications, IPlatformStorageAccess
+{
+    private static readonly Task<bool> s_refused = Task.FromResult(false);
+    private static readonly Task<StorageItem?> s_noItem = Task.FromResult<StorageItem?>(null);
+    private static readonly object s_disconnect = new();
+
+    private readonly RemoteHost _host;
+    private readonly IRemoteChannel _channel;
+    private readonly ConcurrentQueue<object> _inbox = new();
+    private readonly Dictionary<int, RemoteWindow> _windows = [];
+    private readonly MessageWriter _writer = new();
+    private readonly Action _drain;
+    private int _drainPosted;
+    private int _nextWindowId;
+    private volatile bool _failed;
+    private PageHello _hello = new(0, RemoteProtocol.PageFlags.None, 0, 0, 0, 0, 1);
+    private bool _opened;
+    private bool _ended;
+
+    internal RemotePlatform(RemoteHost host, IRemoteChannel channel)
+    {
+        _host = host;
+        _channel = channel;
+        _drain = Drain;
+    }
+
+    /// <summary>Whether the page has said hello and its window was opened.</summary>
+    public bool IsOpen => _opened && !_ended;
+
+    /// <summary>Whether the connection has ended (the page left, or the application closed its window).</summary>
+    public bool HasEnded => _ended;
+
+    /// <summary>The windows open on this page.</summary>
+    public IReadOnlyCollection<RemoteWindow> Windows => _windows.Values;
+
+    /// <summary>The page's viewport, as its hello said.</summary>
+    internal PageHello Hello => _hello;
+
+    internal MessageWriter Writer => _writer;
+
+    /// <summary>What the page's sinks do with the core's <c>contentChanged</c> hint, as the page asked.</summary>
+    internal ContentHintMode ContentHint =>
+        (_hello.Flags & RemoteProtocol.PageFlags.VerifyContentHint) != 0 ? ContentHintMode.Verify
+        : (_hello.Flags & RemoteProtocol.PageFlags.IgnoreContentHint) != 0 ? ContentHintMode.Ignore
+        : ContentHintMode.Use;
+
+    /// <inheritdoc/>
+    public ITextSystem TextSystem => _host.TextSystem;
+
+    /// <inheritdoc/>
+    public IImageDecoder? ImageDecoder => _host.ImageDecoder;
+
+    /// <summary>The page's: Command on an Apple system, Control elsewhere, whatever system the application runs on.</summary>
+    public KeyModifiers PrimaryModifier => (_hello.Flags & RemoteProtocol.PageFlags.ApplePlatform) != 0 ? KeyModifiers.Meta : KeyModifiers.Control;
+
+    /// <inheritdoc/>
+    public ScrollProfile WheelScrollProfile => PrimaryModifier == KeyModifiers.Meta ? ScrollProfile.MacOS : ScrollProfile.Windows;
+
+    /// <summary>The page's appearance when it connected.</summary>
+    public SystemAppearance Appearance => new(
+        IsDark: (_hello.Flags & RemoteProtocol.PageFlags.Dark) != 0,
+        IsHighContrast: (_hello.Flags & RemoteProtocol.PageFlags.HighContrast) != 0,
+        ReducesMotion: (_hello.Flags & RemoteProtocol.PageFlags.ReducesMotion) != 0,
+        AccentColor: null,
+        HighContrastColors: null);
+
+    /// <summary>No link is opened for a page yet; the application's desktop is not the user's.</summary>
+    public bool CanOpenUris => false;
+
+    /// <inheritdoc/>
+    public Task<bool> OpenUriAsync(Uri uri, IPlatformWindow? owner) => s_refused;
+
+    /// <summary>No notification is shown for a page yet.</summary>
+    public bool CanShowNotifications => false;
+
+    /// <inheritdoc/>
+    public IPlatformNotification? ShowNotification(string title, string? body, INotificationEvents events) => null;
+
+    /// <summary>A page restores no stored item yet.</summary>
+    public Task<StorageItem?> RestoreAsync(string token, CancellationToken cancellationToken) => s_noItem;
+
+    /// <inheritdoc/>
+    public IPlatformWindow CreateWindow(in WindowOptions options, IWindowEvents events)
+    {
+        ArgumentNullException.ThrowIfNull(events);
+        int id = ++_nextWindowId;
+        var window = new RemoteWindow(this, id, options, events, isMain: id == 1);
+        _windows.Add(id, window);
+        return window;
+    }
+
+    /// <summary>Not called: the application's platform runs the loop.</summary>
+    public void Run(Action onReady) => throw new NotSupportedException("A page served by a desktop application runs on the application's loop.");
+
+    /// <summary>Does nothing: the application's platform ends the loop.</summary>
+    public void Quit()
+    {
+    }
+
+    /// <inheritdoc/>
+    public void Post(Action action) => _host.Post(action);
+
+    // ---- From the connection's thread ----
+
+    /// <summary>Reads and checks a message from the page, and queues it for the UI thread. Any thread.</summary>
+    public void Receive(ReadOnlySpan<byte> message)
+    {
+        if (_failed)
+            return;
+        object item;
+        try
+        {
+            item = PageMessageReader.Kind(message) switch
+            {
+                RemoteProtocol.Hello => PageMessageReader.ReadHello(message),
+                RemoteProtocol.Callback => (object?)PageMessageReader.ReadCallback(message) ?? s_disconnect,
+                RemoteProtocol.FrameRefused => new FrameRefusal(PageMessageReader.ReadFrameRefused(message)),
+                _ => throw new RemoteProtocolException("A message of an unknown kind."),
+            };
+        }
+        catch (RemoteProtocolException e)
+        {
+            Fail(e.Message);
+            return;
+        }
+
+        if (ReferenceEquals(item, s_disconnect))
+            return; // a callback this version does not act on (clipboard, files, accessibility)
+        Enqueue(item);
+    }
+
+    /// <summary>The page left, or the connection broke: its windows close. Any thread.</summary>
+    public void Disconnected() => Enqueue(s_disconnect);
+
+    /// <summary>The page broke the protocol: the connection ends. Any thread.</summary>
+    internal void Fail(string reason)
+    {
+        _failed = true;
+        // Only the connection's own state from here: the UI thread closes the windows.
+        Enqueue(new Failure(reason));
+    }
+
+    private void Enqueue(object item)
+    {
+        _inbox.Enqueue(item);
+        if (Interlocked.Exchange(ref _drainPosted, 1) == 0)
+            _host.Post(_drain);
+    }
+
+    // ---- On the UI thread ----
+
+    private void Drain()
+    {
+        Volatile.Write(ref _drainPosted, 0);
+        while (_inbox.TryDequeue(out object? item))
+        {
+            if (_ended)
+                continue;
+            switch (item)
+            {
+                case PageHello hello:
+                    OnHello(hello);
+                    break;
+                case PageCallback callback:
+                    if (_opened && _windows.TryGetValue(callback.Int(0), out RemoteWindow? window))
+                        window.Deliver(callback);
+                    break;
+                case FrameRefusal refusal:
+                    if (_windows.TryGetValue(refusal.Surface, out RemoteWindow? refused))
+                        refused.OnFrameRefused();
+                    break;
+                case Failure failure:
+                    End("The page sent a message this application does not understand: " + failure.Reason);
+                    break;
+                default:
+                    End(null);
+                    break;
+            }
+        }
+    }
+
+    private void OnHello(PageHello hello)
+    {
+        if (_opened)
+        {
+            End("The page said hello twice.");
+            return;
+        }
+
+        if (hello.Version != RemoteProtocol.Version)
+        {
+            End($"This page speaks version {hello.Version} of the protocol and the application version {RemoteProtocol.Version}: reload the page.");
+            return;
+        }
+
+        _hello = hello;
+        _opened = true;
+        _writer.Start(RemoteProtocol.Welcome).U16(RemoteProtocol.Version).U16(_host.Fonts.Count);
+        foreach (RemoteFont font in _host.Fonts)
+            WriteFont(font);
+        _channel.Send(_writer.Written);
+        _host.OnOpened(this);
+        try
+        {
+            _host.App.OpenMainWindow(this);
+        }
+        catch (InvalidOperationException)
+        {
+            // The application is ending.
+            End("The application is ending.");
+        }
+    }
+
+    internal void SendFont(RemoteFont font)
+    {
+        if (!_opened || _ended)
+            return;
+        _writer.Start(RemoteProtocol.Font);
+        WriteFont(font);
+        _channel.Send(_writer.Written);
+    }
+
+    private void WriteFont(RemoteFont font)
+    {
+        FontFaceRegistration reg = font.Registration;
+        _writer.String(reg.CssFamily).String(font.Url).U8(reg.IsVariable ? 1 : 0).F32(reg.MinWeight).F32(reg.MaxWeight)
+            .U16(reg.Weight).U8(reg.Italic ? 1 : 0);
+    }
+
+    internal void RebuildWindows()
+    {
+        foreach (RemoteWindow window in _windows.Values.ToArray())
+            window.RebuildPresentation();
+    }
+
+    internal void Send(ReadOnlySpan<byte> message)
+    {
+        if (!_ended)
+            _channel.Send(message);
+    }
+
+    /// <summary>Logs a line in the page's console (level 1 a warning, 3 an error).</summary>
+    internal void Log(int level, string text)
+    {
+        _writer.Start(RemoteProtocol.Log).U8(level).String(text);
+        Send(_writer.Written);
+    }
+
+    internal void OnWindowClosed(RemoteWindow window)
+    {
+        _windows.Remove(window.Id);
+        if (_windows.Count == 0 && !_ended)
+            End("The application closed this window.");
+    }
+
+    /// <summary>Ends the connection: says why to the page (when it has a reason), and closes the windows.</summary>
+    private void End(string? reason)
+    {
+        if (_ended)
+            return;
+        if (reason is not null)
+        {
+            _writer.Start(RemoteProtocol.Bye).String(reason);
+            _channel.Send(_writer.Written);
+        }
+
+        _ended = true;
+        _channel.Close();
+        _host.OnEnded(this);
+        foreach (RemoteWindow window in _windows.Values.ToArray())
+            window.Close();
+        _windows.Clear();
+    }
+
+    private sealed class FrameRefusal(int surface)
+    {
+        public int Surface { get; } = surface;
+    }
+
+    private sealed class Failure(string reason)
+    {
+        public string Reason { get; } = reason;
+    }
+}
