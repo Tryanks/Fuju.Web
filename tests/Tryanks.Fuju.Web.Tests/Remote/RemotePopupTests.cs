@@ -124,6 +124,34 @@ public sealed class RemotePopupTests
     }
 
     [TestMethod]
+    public void APopupsTextInputIsTheWindowsUntilItEnds()
+    {
+        using var fixture = new RemoteFixture();
+        (MemoryChannel channel, RemotePlatform connection) = fixture.Connect(400, 300);
+        RemoteWindow window = connection.Windows.Single();
+        Viewport(fixture, connection, window.Id, 0, 0, 400, 300, 400, 300);
+        var popup = (RemotePopup)window.CreatePopup(new PopupRequest(new Rect(10, 20, 50, 10), new Size(100, 40)), new Events())!;
+        (int Window, bool Active, float X, float Y) Last()
+        {
+            byte[] m = channel.OfKind(RemoteProtocol.TextInput).Last();
+            return (BinaryPrimitives.ReadInt32LittleEndian(m.AsSpan(1)), m[5] != 0,
+                BinaryPrimitives.ReadSingleLittleEndian(m.AsSpan(7)), BinaryPrimitives.ReadSingleLittleEndian(m.AsSpan(11)));
+        }
+
+        var own = new TextInputState(true, new Rect(1, 2, 1, 10), default);
+        window.SetTextInput(own);
+        popup.SetTextInput(new TextInputState(true, new Rect(5, 6, 1, 10), default));
+        Assert.AreEqual((window.Id, true, 15f, 36f), Last(), "the window's hidden input, its caret moved by the popup's place");
+
+        int sent = channel.Count(RemoteProtocol.TextInput);
+        window.SetTextInput(TextInputState.Inactive);
+        Assert.AreEqual(sent, channel.Count(RemoteProtocol.TextInput), "the window's own is kept while the popup's is applied");
+
+        popup.Close();
+        Assert.AreEqual((window.Id, false, 0f, 0f), Last(), "the window's own, kept, once the popup is gone");
+    }
+
+    [TestMethod]
     public void ThePopupsOfTwoPagesAreTheirOwn()
     {
         using var fixture = new RemoteFixture();
