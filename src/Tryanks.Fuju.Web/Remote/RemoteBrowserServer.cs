@@ -185,6 +185,7 @@ public sealed class RemoteBrowserServer : IDisposable
     {
         ArgumentNullException.ThrowIfNull(app);
         options ??= new RemoteBrowserOptions();
+        Validate(options);
         using var platform = new ServerPlatform(SettingsFile(options.SettingsPath),
             options.FontDirectories ?? FontDirectoryCatalog.SystemDirectories());
         AppSession session = App.Start(app, platform);
@@ -253,12 +254,9 @@ public sealed class RemoteBrowserServer : IDisposable
         byte[] remoteScript = ReadAsset(directory, "fuju_remote.js");
         string template = Encoding.UTF8.GetString(ReadAsset(directory, "remote.html"));
 
+        Validate(options);
         string token = options.Token ?? Convert.ToBase64String(RandomNumberGenerator.GetBytes(18)).Replace('+', '-').Replace('/', '_');
-        if (token.Length < 16 || !token.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
-            throw new ArgumentException("The token must be at least 16 characters of letters, digits, '-' and '_'.", nameof(options));
         Uri? publicOrigin = PublicBase(options.PublicOrigin);
-        if (options.MaxConnections < 1)
-            throw new ArgumentException("MaxConnections must be at least 1.", nameof(options));
         var socket = new Socket(options.Address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
         try
         {
@@ -291,6 +289,15 @@ public sealed class RemoteBrowserServer : IDisposable
         AppDomain.CurrentDomain.ProcessExit += server.OnProcessExit;
         _ = Task.Run(server.AcceptAsync);
         return server;
+    }
+
+    private static void Validate(RemoteBrowserOptions options)
+    {
+        if (options.Token is { } token && (token.Length < 16 || !token.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_')))
+            throw new ArgumentException("The token must be at least 16 characters of letters, digits, '-' and '_'.", nameof(options));
+        if (options.MaxConnections < 1)
+            throw new ArgumentException("MaxConnections must be at least 1.", nameof(options));
+        _ = PublicBase(options.PublicOrigin);
     }
 
     // The public address as the base the page's own addresses are relative to: its path ends with a slash.

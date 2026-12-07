@@ -228,7 +228,7 @@ public sealed class RemoteServicesTests
         Assert.AreEqual("The application closed this window.", ByeReason(channel.OfKind(RemoteProtocol.Bye).Single()));
     }
 
-    private static string? ReadBye(NetworkStream stream)
+    internal static string? ReadBye(NetworkStream stream)
     {
         for (byte[]? message; (message = ReadServerMessage(stream)) is not null;)
         {
