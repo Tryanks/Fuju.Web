@@ -178,184 +178,26 @@ addToLibrary({
     FujuDomWeb.uploadBitmap(surfaceId, bitmapId, width, height, HEAPU8.subarray(pixelsPtr, pixelsPtr + Math.max(0, byteLen)))),
 
   fuju_domweb_textfield_create__deps: ['$FujuDomWeb', '$FujuDomWebHeap'],
-  fuju_domweb_textfield_create: (id, surfaceId, rootWindowId) => FujuDomWeb.guard(() => {
-    const f = {
-      id,
-      surfaceId,
-      rootWindowId,
-      isMultiline: false,
-      el: null,
-      value: '',
-      selStart: 0,
-      selEnd: 0,
-      composing: false,
-      suppressFocus: false,
-      suppressSelection: false,
-      pendingFocus: false,
-      focused: false,
-      disposed: false,
-      a11yAttrs: null,
-      a11yKey: null,
-      a11yFocused: false,
-    };
-    f.el = FujuDomWeb.createFieldElement(f, false);
-    FujuDomWeb.fields.set(id, f);
-  }),
+  fuju_domweb_textfield_create: (id, surfaceId, rootWindowId) => FujuDomWeb.guard(() => FujuDomWeb.createField(id, surfaceId, rootWindowId)),
 
   fuju_domweb_textfield_update__deps: ['$FujuDomWeb', '$FujuDomWebHeap'],
   fuju_domweb_textfield_update: (id, valuesPtr, fontSize, lineHeight, familyPtr, familyLen, langPtr, langLen) => FujuDomWeb.guard(() => {
-    const f = FujuDomWeb.fields.get(id);
-    if (!f || f.disposed) return;
     const vi = valuesPtr >> 2;
-    const purpose = HEAP32[vi];
-    const flags = HEAP32[vi + 1];
-    const lengthLimit = HEAP32[vi + 2];
-    const weight = HEAP32[vi + 3];
-    const fgRgba = HEAPU32[vi + 4];
-    const selRgba = HEAPU32[vi + 5];
-    const caretRgba = HEAPU32[vi + 6];
-    const alignment = HEAP32[vi + 7];
-    const isMultiline = (flags & 1) !== 0;
-    const wrapsLines = (flags & 2) !== 0;
-    const isReadOnly = (flags & 4) !== 0;
-    const isEnabled = (flags & 8) !== 0;
-    const isRtl = (flags & 16) !== 0;
-    const italic = (flags & 32) !== 0;
-    const synBold = (flags & 64) !== 0;
-    const synItalic = (flags & 128) !== 0;
-
-    if (isMultiline !== f.isMultiline) {
-      const oldEl = f.el;
-      const wasFocused = document.activeElement === oldEl;
-      const [a, c] = oldEl ? FujuDomWeb.getFieldSelection(oldEl) : [f.selStart, f.selEnd];
-      f.isMultiline = isMultiline;
-      const newEl = FujuDomWeb.createFieldElement(f, isMultiline);
-      FujuDomWeb.applyFieldA11yToElement(f, newEl);
-      f.el = newEl;
-      if (oldEl && oldEl.parentNode) oldEl.parentNode.replaceChild(newEl, oldEl);
-      if (wasFocused) {
-        f.suppressFocus = true;
-        f.suppressSelection = true;
-        newEl.focus({ preventScroll: true });
-        FujuDomWeb.setFieldSelectionDom(newEl, a, c);
-        f.suppressSelection = false;
-        f.suppressFocus = false;
-      }
-    }
-
-    const el = f.el;
-    FujuDomWeb.applyFieldPurpose(el, purpose);
-    if (isMultiline) {
-      el.wrap = wrapsLines ? 'soft' : 'off';
-      FujuDomWeb.setStyle(el, 'whiteSpace', wrapsLines ? 'pre-wrap' : 'pre');
-    }
-    el.readOnly = isReadOnly;
-    if (!isEnabled) FujuDomWeb.handFocusToWindow(f);
-    el.disabled = !isEnabled;
-    if (lengthLimit > 0) el.maxLength = lengthLimit;
-    else if (el.hasAttribute('maxlength')) el.removeAttribute('maxlength');
-    el.dir = isRtl ? 'rtl' : 'ltr';
-
-    const cssFamily = familyLen > 0 ? FujuDomWebHeap.text(familyPtr, familyLen) : 'sans-serif';
-    const lang = langLen > 0 ? FujuDomWebHeap.text(langPtr, langLen) : '';
-    if (lang) {
-      if (el.lang !== lang) el.lang = lang;
-    } else if (el.hasAttribute('lang')) {
-      el.removeAttribute('lang');
-    }
-
-    FujuDomWeb.setStyle(el, 'fontFamily', cssFamily);
-    FujuDomWeb.setStyle(el, 'fontSize', fontSize + 'px');
-    FujuDomWeb.setStyle(el, 'lineHeight', (lineHeight > 0 ? lineHeight : fontSize * 1.33) + 'px');
-    FujuDomWeb.setStyle(el, 'fontWeight', String(weight));
-    FujuDomWeb.setStyle(el, 'fontStyle', italic ? 'italic' : 'normal');
-    const syn = (synBold && synItalic) ? 'weight style' : synBold ? 'weight' : synItalic ? 'style' : 'none';
-    FujuDomWeb.setStyle(el, 'fontSynthesis', syn);
-    FujuDomWeb.setStyle(el, 'color', FujuDomWeb.rgbaUintCss(fgRgba));
-    FujuDomWeb.setStyle(el, 'caretColor', FujuDomWeb.rgbaUintCss(caretRgba));
-    FujuDomWeb.setStyle(el, 'textAlign', alignment === 1 ? 'center' : alignment === 2 ? 'right' : alignment === 3 ? 'justify' : 'start');
-    FujuDomWeb.updateFieldSelectionStyle(id, FujuDomWeb.rgbaUintCss(selRgba));
+    FujuDomWeb.updateField(id, HEAP32[vi], HEAP32[vi + 1], HEAP32[vi + 2], HEAP32[vi + 3], HEAPU32[vi + 4], HEAPU32[vi + 5],
+      HEAPU32[vi + 6], HEAP32[vi + 7], fontSize, lineHeight, FujuDomWebHeap.text(familyPtr, familyLen), FujuDomWebHeap.text(langPtr, langLen));
   }),
 
   fuju_domweb_textfield_set_text__deps: ['$FujuDomWeb', '$FujuDomWebHeap'],
-  fuju_domweb_textfield_set_text: (id, textPtr, length) => FujuDomWeb.guard(() => {
-    const f = FujuDomWeb.fields.get(id);
-    if (!f || f.disposed || !f.el) return;
-    const text = FujuDomWebHeap.text(textPtr, length);
-    // Text set by the core ends a composition, and the core needs no report of it: the browser's is ended by taking
-    // the focus away and giving it back, and what the browser commits as it ends is replaced by the text, not reported.
-    const refocus = f.composing && document.activeElement === f.el;
-    if (f.composing) FujuDomWeb.handFocusToWindow(f);
-    f.composing = false;
-    f.value = text;
-    if (f.el.value !== text) {
-      f.suppressSelection = true;
-      f.el.value = text;
-      f.suppressSelection = false;
-    }
-    if (refocus) {
-      f.suppressFocus = true;
-      f.suppressSelection = true;
-      try {
-        f.el.focus({ preventScroll: true });
-        FujuDomWeb.setFieldSelectionDom(f.el, f.selStart, f.selEnd);
-      } finally {
-        f.suppressSelection = false;
-        f.suppressFocus = false;
-      }
-    }
-  }),
+  fuju_domweb_textfield_set_text: (id, textPtr, length) => FujuDomWeb.guard(() => FujuDomWeb.setFieldText(id, FujuDomWebHeap.text(textPtr, length))),
 
   fuju_domweb_textfield_set_selection__deps: ['$FujuDomWeb', '$FujuDomWebHeap'],
-  fuju_domweb_textfield_set_selection: (id, anchor, caret) => FujuDomWeb.guard(() => {
-    const f = FujuDomWeb.fields.get(id);
-    if (!f || f.disposed || !f.el) return;
-    f.selStart = anchor;
-    f.selEnd = caret;
-    if (f.el.isConnected) {
-      f.suppressSelection = true;
-      FujuDomWeb.setFieldSelectionDom(f.el, anchor, caret);
-      f.suppressSelection = false;
-    }
-  }),
+  fuju_domweb_textfield_set_selection: (id, anchor, caret) => FujuDomWeb.guard(() => FujuDomWeb.setFieldSelection(id, anchor, caret)),
 
   fuju_domweb_textfield_set_focused__deps: ['$FujuDomWeb', '$FujuDomWebHeap'],
-  fuju_domweb_textfield_set_focused: (id, focused) => FujuDomWeb.guard(() => {
-    const f = FujuDomWeb.fields.get(id);
-    if (!f || f.disposed || !f.el) return;
-    f.focused = focused !== 0;
-    if (focused) {
-      if (!f.el.isConnected) {
-        f.pendingFocus = true;
-        return;
-      }
-      f.pendingFocus = false;
-      if (document.activeElement !== f.el) {
-        f.suppressFocus = true;
-        f.suppressSelection = true;
-        f.el.focus({ preventScroll: true });
-        FujuDomWeb.setFieldSelectionDom(f.el, f.selStart, f.selEnd);
-        f.suppressSelection = false;
-        f.suppressFocus = false;
-      }
-    } else {
-      f.pendingFocus = false;
-      FujuDomWeb.handFocusToWindow(f);
-    }
-  }),
+  fuju_domweb_textfield_set_focused: (id, focused) => FujuDomWeb.guard(() => FujuDomWeb.setFieldFocused(id, focused !== 0)),
 
   fuju_domweb_textfield_destroy__deps: ['$FujuDomWeb', '$FujuDomWebHeap'],
-  fuju_domweb_textfield_destroy: (id) => FujuDomWeb.guard(() => {
-    const f = FujuDomWeb.fields.get(id);
-    if (!f) return;
-    FujuDomWeb.handFocusToWindow(f);
-    f.disposed = true;
-    f.pendingFocus = false;
-    FujuDomWeb.fields.delete(id);
-    FujuDomWeb.updateFieldSelectionStyle(id, null);
-    if (f.el && f.el.parentNode) f.el.remove();
-    f.el = null;
-  }),
+  fuju_domweb_textfield_destroy: (id) => FujuDomWeb.guard(() => FujuDomWeb.destroyField(id)),
 
   fuju_domweb_storage_get__deps: ['$FujuDomWeb', '$FujuDomWebHeap'],
   fuju_domweb_storage_get: (keyPtr, keyLen) => {
