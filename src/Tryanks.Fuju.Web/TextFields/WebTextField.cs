@@ -12,7 +12,7 @@ namespace Tryanks.Fuju.Web.TextFields;
 /// A browser-native <c>&lt;input&gt;</c> or <c>&lt;textarea&gt;</c> element backing a <see cref="TextEditorNode"/>
 /// via <see cref="IPlatformNativeTextField"/>.
 /// </summary>
-internal sealed unsafe class WebTextField : IPlatformNativeTextField
+internal sealed unsafe class WebTextField : IDomTextField
 {
     private readonly WebPlatform _platform;
     private readonly INativeTextFieldClient _client;
@@ -34,71 +34,33 @@ internal sealed unsafe class WebTextField : IPlatformNativeTextField
 
     public int RootWindowId { get; }
 
-    /// <summary>The field's element: <c>textarea</c> for a multiline field, <c>input</c> otherwise.</summary>
-    internal string InputTag { get; private set; } = "input";
+    /// <inheritdoc/>
+    public string InputTag { get; private set; } = "input";
 
-    /// <summary>
-    /// The type the page gives an <c>input</c> for the field's purpose: only types that keep the selection API, so an
-    /// email or number field is a text field (the page's <c>applyFieldPurpose</c>).
-    /// </summary>
-    internal string InputType { get; private set; } = "text";
+    /// <inheritdoc/>
+    public string InputType { get; private set; } = "text";
 
     public void Update(in NativeTextFieldState state)
     {
         if (_disposed || _platform.IsDisconnected)
             return;
 
-        string cssFamily = "sans-serif";
-        int weight = 400;
-        bool italic = false;
-        bool synBold = false;
-        bool synItalic = false;
-        string? language = null;
-        if (_platform.TextSystem is IDomGlyphSource textSystem &&
-            textSystem.TryDescribeForDom(state.Font, out DomFontDescriptor desc))
-        {
-            cssFamily = desc.CssFamily;
-            weight = desc.Weight;
-            italic = desc.Italic;
-            synBold = desc.SyntheticBold;
-            synItalic = desc.SyntheticItalic;
-            language = desc.Language;
-        }
-
-        InputTag = state.IsMultiline ? "textarea" : "input";
-        InputType = state.Purpose switch
-        {
-            TextInputPurpose.Password => "password",
-            TextInputPurpose.Phone => "tel",
-            TextInputPurpose.Url => "url",
-            TextInputPurpose.Search => "search",
-            _ => "text",
-        };
-
-        int flags =
-            (state.IsMultiline ? 1 : 0) |
-            (state.WrapsLines ? 2 : 0) |
-            (state.IsReadOnly ? 4 : 0) |
-            (state.IsEnabled ? 8 : 0) |
-            (state.IsRightToLeft ? 16 : 0) |
-            (italic ? 32 : 0) |
-            (synBold ? 64 : 0) |
-            (synItalic ? 128 : 0);
-
-        uint fgRgba = PackRgba(state.Foreground);
-        uint selRgba = PackRgba(state.SelectionBackground);
-        uint caretRgba = PackRgba(state.CaretColor);
+        DomFieldStyle style = DomFieldStyle.From(_platform.TextSystem, state);
+        InputTag = style.InputTag;
+        InputType = style.InputType;
 
         int* values = stackalloc int[8];
         values[0] = (int)state.Purpose;
-        values[1] = flags;
+        values[1] = style.Flags;
         values[2] = state.LengthLimit;
-        values[3] = weight;
-        values[4] = unchecked((int)fgRgba);
-        values[5] = unchecked((int)selRgba);
-        values[6] = unchecked((int)caretRgba);
+        values[3] = style.Weight;
+        values[4] = unchecked((int)style.Foreground);
+        values[5] = unchecked((int)style.SelectionBackground);
+        values[6] = unchecked((int)style.CaretColor);
         values[7] = (int)state.Alignment;
 
+        string cssFamily = style.CssFamily;
+        string? language = style.Language;
         fixed (char* familyPtr = cssFamily)
         fixed (char* langPtr = language)
         {
@@ -172,14 +134,5 @@ internal sealed unsafe class WebTextField : IPlatformNativeTextField
         _platform.UnregisterTextField(Id);
         if (!_platform.IsDisconnected)
             Browser.fuju_domweb_textfield_destroy(Id);
-    }
-
-    private static uint PackRgba(Color c)
-    {
-        uint r = (uint)Math.Clamp((int)MathF.Round(c.R * 255f), 0, 255);
-        uint g = (uint)Math.Clamp((int)MathF.Round(c.G * 255f), 0, 255);
-        uint b = (uint)Math.Clamp((int)MathF.Round(c.B * 255f), 0, 255);
-        uint a = (uint)Math.Clamp((int)MathF.Round(c.A * 255f), 0, 255);
-        return (r << 24) | (g << 16) | (b << 8) | a;
     }
 }
