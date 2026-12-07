@@ -111,8 +111,8 @@ def check_text_spans(page, minimum=10, verbose=False, remote=False, estimated=Fa
     """``remote``: the page is served by a desktop application, which measures text the bundled fonts lack with its own
     text system and fonts; the browser draws it in its own at that advance, so such a span's natural width may differ
     from it by what two fonts differ by (bounded here at 15%), and the span is corrected to it all the same.
-    ``estimated``: the serving application has no text system for that text and estimates its advance, which the
-    browser's natural width is not compared with; the span is still drawn at it."""
+    ``estimated``: the serving application's platform measures that text with no real fonts (Fuju.Testing's test
+    double), so the browser's natural width is not compared with the advance; the span is still drawn at it."""
     res = page.evaluate(TEXT_SPANS_SCRIPT)
     if remote:
         kept = []

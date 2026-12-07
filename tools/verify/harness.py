@@ -33,8 +33,9 @@ def argument_parser():
     parser.add_argument("site_dir")
     parser.add_argument("--browser", default=os.environ.get("FUJU_BROWSER", "chromium"), choices=BROWSERS)
     parser.add_argument("--bare-server", action="store_true",
-                        help="the serving application has no FallbackTextSystem or ImageDecoder (tools/ShowcaseHeadless): "
-                             "the width of text the bundled fonts lack is an estimate, and the BMP sample is not decoded")
+                        help="the serving application runs on Fuju.Testing's TestPlatform (tools/ShowcaseHeadless), whose "
+                             "text system is a test double that measures text the bundled fonts lack at half an em a glyph, "
+                             "and which has no image decoder, so the BMP sample is not decoded")
     return parser
 
 

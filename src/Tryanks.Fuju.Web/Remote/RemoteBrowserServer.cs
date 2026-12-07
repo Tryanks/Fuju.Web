@@ -18,7 +18,9 @@ namespace Tryanks.Fuju.Web.Remote;
 /// (<see cref="App.OpenMainWindow(global::Fuju.Platform.IPlatform)"/>) on a platform of its own, whose windows paint into DOM elements of the
 /// page, frame by frame over a WebSocket, and receive the page's pointer, wheel, keyboard and focus. The page is a few
 /// hundred kilobytes of HTML, script and fonts the server serves itself; no WebAssembly is involved. A page that leaves
-/// closes its window; reloading it opens a new one.
+/// closes its window; reloading it opens a new one. Text the page's fonts lack (Chinese, Japanese, Korean, emoji) is
+/// measured with the application's platform's text system (<see cref="App.TextSystem"/>), which the browser then draws
+/// at that width, and images are decoded by its decoder (<see cref="App.ImageDecoder"/>; PNG only where it has none).
 /// </para>
 /// <para>
 /// It listens on the loopback address unless told otherwise, and every request must carry the server's token, a random
@@ -114,7 +116,7 @@ public sealed class RemoteBrowserServer : IDisposable
     /// windows close) or when the process ends.
     /// </summary>
     /// <param name="app">The running application.</param>
-    /// <param name="options">Where to listen and what to measure and decode with; the defaults listen on the loopback address on a free port.</param>
+    /// <param name="options">Where to listen; by default on the loopback address on a free port.</param>
     /// <returns>The server, listening.</returns>
     /// <exception cref="InvalidOperationException">No window of the application is open on this thread, or the page's files are not beside the application.</exception>
     /// <exception cref="SocketException">The address and port cannot be listened on (another program has the port).</exception>
@@ -147,8 +149,11 @@ public sealed class RemoteBrowserServer : IDisposable
             throw;
         }
 
-        var text = new WebTextSystem(new MeasuredFallbackGlyphs(options.FallbackTextSystem));
-        var host = new RemoteHost(app, main.Post, text, options.ImageDecoder ?? new PngDecoder(), index => $"fonts/{index}?t={token}");
+        // The application's platform's own text system and decoder, read once while it runs: the first measures the text the
+        // pages' fonts lack (it is not given their fonts: it has the application's already), the second decodes the
+        // pages' images as the application's windows decode theirs.
+        var text = new WebTextSystem(new MeasuredFallbackGlyphs(app.TextSystem));
+        var host = new RemoteHost(app, main.Post, text, app.ImageDecoder ?? new PngDecoder(), index => $"fonts/{index}?t={token}");
         foreach (string font in RemoteAssets.FontFiles(directory))
             host.AddFont(File.ReadAllBytes(font));
 

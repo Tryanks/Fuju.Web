@@ -104,15 +104,17 @@ internal sealed class RemoteFixture : IDisposable
 
     /// <param name="started">Runs in <see cref="App.OnStarted"/>, in the main window's scope, after the host is made.</param>
     /// <param name="content">What the main window shows in place of the count.</param>
-    public RemoteFixture(Action<CounterApp>? started = null, Func<Node>? content = null)
+    /// <param name="platform">The application's platform; a new <see cref="TestPlatform"/> by default.</param>
+    public RemoteFixture(Action<CounterApp>? started = null, Func<Node>? content = null, TestPlatform? platform = null)
     {
+        Platform = platform ?? new TestPlatform();
         App = new CounterApp(this) { Started = started, Content = content };
         _session = global::Fuju.App.Start(App, Platform);
         _session.OpenMainWindow();
         Platform.DrainPosted();
     }
 
-    public TestPlatform Platform { get; } = new();
+    public TestPlatform Platform { get; }
 
     public CounterApp App { get; }
 

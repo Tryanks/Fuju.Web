@@ -5,7 +5,8 @@ namespace Tryanks.Fuju.Web.Typography;
 
 /// <summary>
 /// Text no bundled font covers, for a page served by a desktop application: the browser draws it in its own fonts at
-/// the advance measured here, with the desktop's own text system (its system fonts) when one is given, otherwise by the
+/// the advance measured here, with the application's platform's text system (<see cref="App.TextSystem"/>, its system
+/// fonts) when one is given, otherwise by the
 /// width such text usually has (an em for an ideograph, a kana, a Hangul syllable or an emoji, about half an em for a
 /// letter). The page corrects each span to the advance, so a mismatch moves the glyphs within their cell but never
 /// the layout. It is asked during layout, so it never waits for the browser.
@@ -18,7 +19,10 @@ internal sealed class MeasuredFallbackGlyphs : IFallbackGlyphSource
     private readonly Dictionary<(FallbackFont Font, float Size), FontMetrics> _metrics = [];
     private bool _measurerFailed;
 
-    /// <param name="measurer">The desktop's text system, or null to estimate.</param>
+    /// <param name="measurer">
+    /// The application's platform's text system, or null to estimate. It is only asked to resolve, measure and shape:
+    /// the core gives it the application's fonts, and the pages' are not its.
+    /// </param>
     public MeasuredFallbackGlyphs(ITextSystem? measurer) => _measurer = measurer;
 
     /// <inheritdoc/>

@@ -28,11 +28,6 @@
 
     <!-- A build with -p:ServeBrowsers=false leaves the mode out, to measure what it costs. -->
     <DefineConstants Condition="'$(ServeBrowsers)' != 'false'">$(DefineConstants);SERVE_BROWSERS</DefineConstants>
-    <!-- On macOS the platform package is Fuju.Apple, whose text system and image decoder the server is given. -->
-    <DefineConstants Condition="$([MSBuild]::IsOSPlatform('OSX')) and ('$(RuntimeIdentifier)' == '' or $(RuntimeIdentifier.StartsWith('osx')))">$(DefineConstants);SHOWCASE_APPLE</DefineConstants>
-    <!-- On Windows Fuju.Windows, on Linux Fuju.Linux: their text systems and decoders likewise. -->
-    <DefineConstants Condition="$([MSBuild]::IsOSPlatform('Windows')) and ('$(RuntimeIdentifier)' == '' or $(RuntimeIdentifier.StartsWith('win')))">$(DefineConstants);SHOWCASE_WINDOWS</DefineConstants>
-    <DefineConstants Condition="$([MSBuild]::IsOSPlatform('Linux')) and ('$(RuntimeIdentifier)' == '' or $(RuntimeIdentifier.StartsWith('linux')))">$(DefineConstants);SHOWCASE_LINUX</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>

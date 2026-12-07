@@ -132,6 +132,41 @@ public sealed class RemoteBrowserServerTests
         }
     }
 
+    [TestMethod]
+    public void ThePagesMeasureWhatTheirFontsLackAndDecodeWithTheApplicationsPlatform()
+    {
+        var decoder = new global::Fuju.Imaging.PngDecoder();
+        var platform = new global::Fuju.Testing.TestPlatform { ImageDecoder = decoder };
+        RemoteBrowserServer? server = null;
+        string assets = Assets();
+        using var fixture = new RemoteFixture(app => server = RemoteBrowserServer.Start(app, null, assets), platform: platform);
+        using (server)
+        {
+            var system = (global::Fuju.Testing.TestTextSystem)platform.TextSystem;
+            Assert.AreSame(decoder, server!.Host.ImageDecoder);
+            RemotePlatform connection = server.Host.Connect(new MemoryChannel());
+            Assert.AreSame(decoder, connection.ImageDecoder);
+
+            // Two ideographs the bundled font lacks: as wide as the application's text system makes them (half an em each in
+            // the test double), not as estimated (an em each).
+            int calls = system.ShapeCalls;
+            Assert.AreEqual(20f, Width(server.Host.TextSystem, "漢字", 20), 0.01f);
+            Assert.IsGreaterThan(calls, system.ShapeCalls);
+
+            // The page's fonts are the server's text system's, never the application's, which has the application's own.
+            Assert.IsNotEmpty(server.Host.Fonts);
+            Assert.IsEmpty(system.AddedFaces);
+        }
+    }
+
+    private static float Width(global::Fuju.Typography.ITextSystem text, string value, float size)
+    {
+        var buffer = new global::Fuju.Typography.GlyphBuffer();
+        global::Fuju.Typography.FontId font = text.ResolveFont(new global::Fuju.Typography.FontDescriptor(null, 400, false));
+        text.ShapeRun(value, new global::Fuju.Typography.ShapingRun(0, value.Length, font, size, 0, null), buffer);
+        return buffer.RunWidths[buffer.RunCount - 1];
+    }
+
     // Runs what the server's threads post to the UI thread until the condition holds.
     internal static void Pump(RemoteFixture fixture, Func<bool> condition)
     {

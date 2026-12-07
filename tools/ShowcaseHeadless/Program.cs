@@ -109,6 +109,8 @@ internal sealed class ShowcaseHeadlessApp : App
 
     protected override void OnStarted()
     {
+        // The server measures and decodes with this application's platform's text system and decoder: here the test
+        // platform's, a text system that gives every glyph half an em and no decoder (the checks' --bare-server).
         var options = new RemoteBrowserOptions
         {
             Port = int.TryParse(Environment.GetEnvironmentVariable("SHOWCASE_PORT"), out int port) ? port : 0,
