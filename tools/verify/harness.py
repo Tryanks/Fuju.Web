@@ -15,7 +15,6 @@ import http.server
 import json
 import mimetypes
 import os
-import socketserver
 import threading
 from contextlib import contextmanager
 
@@ -145,6 +144,15 @@ def _is_address(site_dir):
     return site_dir.startswith("http://") or site_dir.startswith("https://")
 
 
+class _SiteServer(http.server.ThreadingHTTPServer):
+    """Answers each connection on a thread of its own, with room for the connections the .NET runtime opens at once
+    for its files: a server that answers one at a time, with the default backlog of 5, has the system reset one of
+    them now and then, and the runtime's fetch of that file fails the page ("Failed to fetch")."""
+
+    request_queue_size = 128
+    daemon_threads = True
+
+
 @contextmanager
 def _site(site_dir):
     """The address to open: a served page as given, else the published wwwroot served here."""
@@ -152,7 +160,7 @@ def _site(site_dir):
         yield site_dir
         return
     handler = functools.partial(_QuietHandler, directory=site_dir)
-    with socketserver.TCPServer(("127.0.0.1", 0), handler) as httpd:
+    with _SiteServer(("127.0.0.1", 0), handler) as httpd:
         thread = threading.Thread(target=httpd.serve_forever, daemon=True)
         thread.start()
         try:
