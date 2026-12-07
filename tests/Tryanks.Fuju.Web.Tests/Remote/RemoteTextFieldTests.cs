@@ -1,0 +1,108 @@
+using System.Buffers.Binary;
+using Fuju;
+using Fuju.Input;
+using Fuju.Platform;
+using Tryanks.Fuju.Web.Interop;
+using Tryanks.Fuju.Web.Remote;
+using static Fuju.UI;
+
+namespace Tryanks.Fuju.Web.Tests.Remote;
+
+[TestClass]
+public sealed class RemoteTextFieldTests
+{
+    [TestMethod]
+    public void AFieldsEditsReachItsBindingAndAnEditMadeOnTextTheApplicationReplacedSinceIsLeftOut()
+    {
+        var text = new Signal<string>("");
+        // A binding that rewrites each edit, so the application sets the field's text after every one.
+        using var fixture = new RemoteFixture(content: () => TextField(() => text.Value, v => text.Value = v.ToUpperInvariant()).Width(200));
+        (MemoryChannel channel, RemotePlatform connection) = fixture.Connect();
+        fixture.Frame(connection);
+
+        byte[] create = channel.OfKind(RemoteProtocol.FieldCreate).Single();
+        int field = BinaryPrimitives.ReadInt32LittleEndian(create.AsSpan(1));
+        Assert.AreEqual(1, BinaryPrimitives.ReadInt32LittleEndian(create.AsSpan(9)), "The field's keys go to its window.");
+        Assert.AreEqual((1, 0, ""), LastText(channel), "The field starts with the document's text.");
+
+        // The page's first edit, made on the application's first text.
+        Edit(fixture, connection, field, 0, 0, "a", number: 1, texts: 1);
+        Assert.AreEqual("A", text.Value);
+        Assert.AreEqual((2, 1, "A"), LastText(channel), "The rewritten text, stamped with the reports read.");
+
+        // An edit the page made before the rewritten text reached it is left out: the page applies the text and reports again.
+        int sent = channel.Count(RemoteProtocol.FieldText);
+        Edit(fixture, connection, field, 1, 0, "b", number: 2, texts: 1);
+        Assert.AreEqual("A", text.Value);
+        Assert.AreEqual(sent, channel.Count(RemoteProtocol.FieldText));
+
+        Edit(fixture, connection, field, 1, 0, "b", number: 3, texts: 2);
+        Assert.AreEqual("AB", text.Value);
+        Assert.AreEqual((3, 3, "AB"), LastText(channel));
+
+        // A report the protocol does not have ends the connection.
+        connection.Receive(PageMessages.Callback(Browser.Callbacks.TextField, [field, 0, 0, 0, 1, 4, 3]));
+        fixture.Platform.DrainPosted();
+        Assert.IsTrue(channel.Closed);
+        Assert.AreEqual("AB", text.Value);
+    }
+
+    [TestMethod]
+    public void AnInputMethodsCompositionInTheHiddenInputReachesADrawnEditorWithItsRange()
+    {
+        Composer? composer = null;
+        using var fixture = new RemoteFixture(content: () => composer = new Composer());
+        (_, RemotePlatform connection) = fixture.Connect();
+        fixture.Frame(connection);
+        composer!.Focus();
+        fixture.Platform.DrainPosted();
+
+        connection.Receive(PageMessages.Callback(Browser.Callbacks.Text, [1, 1, 0, 0, 0], ""));
+        connection.Receive(PageMessages.Callback(Browser.Callbacks.Text, [1, 2, 2, 1, 1], "にほ"));
+        connection.Receive(PageMessages.Callback(Browser.Callbacks.Text, [1, 0, 2, 0, 0], "日本"));
+        connection.Receive(PageMessages.Callback(Browser.Callbacks.Text, [1, 3, 0, 0, 0], ""));
+        fixture.Platform.DrainPosted();
+
+        CollectionAssert.AreEqual(new[] { "start", "update にほ 1+1", "text 日本", "end" }, composer.Log);
+    }
+
+    private static void Edit(RemoteFixture fixture, RemotePlatform connection, int field, int start, int removed, string inserted, int number, int texts)
+    {
+        connection.Receive(PageMessages.Callback(Browser.Callbacks.TextField, [field, 0, start, removed, inserted.Length, number, texts], inserted));
+        fixture.Platform.DrainPosted();
+    }
+
+    /// <summary>The last text the application set: its count of texts set, the reports it had read, and the text.</summary>
+    private static (int Texts, int Seen, string Text) LastText(MemoryChannel channel)
+    {
+        byte[] m = channel.OfKind(RemoteProtocol.FieldText).Last();
+        int length = BinaryPrimitives.ReadInt32LittleEndian(m.AsSpan(13));
+        var chars = new char[length];
+        for (int i = 0; i < length; i++)
+            chars[i] = (char)BinaryPrimitives.ReadUInt16LittleEndian(m.AsSpan(17 + i * 2));
+        return (BinaryPrimitives.ReadInt32LittleEndian(m.AsSpan(5)), BinaryPrimitives.ReadInt32LittleEndian(m.AsSpan(9)), new string(chars));
+    }
+
+    /// <summary>An editor Fuju draws itself, which takes text through the window's text input and records it.</summary>
+    private sealed class Composer : Component, ITextInputTarget
+    {
+        public List<string> Log { get; } = [];
+
+        public TextInputPurpose Purpose => TextInputPurpose.Text;
+
+        public Rect CaretBounds => new(4, 2, 1, 16);
+
+        public bool OnTextCommand(TextCommand command, bool extendSelection) => false;
+
+        public void OnTextInput(ReadOnlySpan<char> text) => Log.Add("text " + text.ToString());
+
+        public void OnCompositionStart() => Log.Add("start");
+
+        public void OnCompositionUpdate(ReadOnlySpan<char> text, int selectionStart, int selectionLength) =>
+            Log.Add("update " + text.ToString() + FormattableString.Invariant($" {selectionStart}+{selectionLength}"));
+
+        public void OnCompositionEnd() => Log.Add("end");
+
+        protected override Node Build() => Stack().Width(100).Height(20);
+    }
+}

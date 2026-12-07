@@ -103,9 +103,10 @@ internal sealed class RemoteFixture : IDisposable
     private readonly AppSession _session;
 
     /// <param name="started">Runs in <see cref="App.OnStarted"/>, in the main window's scope, after the host is made.</param>
-    public RemoteFixture(Action<CounterApp>? started = null)
+    /// <param name="content">What the main window shows in place of the count.</param>
+    public RemoteFixture(Action<CounterApp>? started = null, Func<Node>? content = null)
     {
-        App = new CounterApp(this) { Started = started };
+        App = new CounterApp(this) { Started = started, Content = content };
         _session = global::Fuju.App.Start(App, Platform);
         _session.OpenMainWindow();
         Platform.DrainPosted();
@@ -156,8 +157,11 @@ internal sealed class RemoteFixture : IDisposable
         /// <summary>What <see cref="OnStarted"/> does after making the host; the socket tests start a server there.</summary>
         public Action<CounterApp>? Started { get; init; }
 
+        /// <summary>What the main window shows in place of the count.</summary>
+        public Func<Node>? Content { get; init; }
+
         protected override Window MainWindow() => new("Counter", new Size(320, 200), () =>
-            UI.Text(() => $"count={Count.Value}").FontSize(40).Clickable(() => Count.Value++));
+            Content?.Invoke() ?? UI.Text(() => $"count={Count.Value}").FontSize(40).Clickable(() => Count.Value++));
 
         protected override void OnStarted()
         {
