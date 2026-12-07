@@ -74,8 +74,9 @@ jobs:
       - name: Install the .NET WebAssembly workload
         run: dotnet workload install wasm-tools
 
+      # Without the .br and .gz copies of the files, which the checks' server does not serve: the files are the same.
       - name: Publish the Showcase
-        run: dotnet publish samples/Showcase/Showcase.csproj -c Release
+        run: dotnet publish samples/Showcase/Showcase.csproj -c Release -p:CompressionEnabled=false
 
       - name: Pack the site
         run: tar -cf "$RUNNER_TEMP/showcase.tar" artifacts/publish/Showcase/release/wwwroot

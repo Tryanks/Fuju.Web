@@ -42,7 +42,7 @@ Windows and Linux.
 ## Browser checks
 
 ```sh
-dotnet publish samples/Showcase/Showcase.csproj -c Release
+dotnet publish samples/Showcase/Showcase.csproj -c Release -p:CompressionEnabled=false
 python3 tools/verify/verify_all.py artifacts/publish/Showcase/release/wwwroot --browser chromium
 python3 tools/verify/verify_text.py artifacts/publish/Showcase/release/wwwroot --browser firefox
 python3 tools/verify/verify_textfields.py artifacts/publish/Showcase/release/wwwroot --browser webkit
@@ -51,8 +51,9 @@ python3 tools/verify/verify_accessibility.py artifacts/publish/Showcase/release/
 python3 tools/verify/verify_all.py artifacts/publish/Showcase/release/wwwroot --browser chromium --content-hint verify
 ```
 
-Each script runs in any of `chromium`, `firefox` and `webkit`; CI runs each in all three. `tools/verify/README.md`
-describes what each one checks.
+`CompressionEnabled=false` leaves out the Brotli and gzip copies of the site's files, which the scripts' server does
+not serve; the files themselves are the same. Each script runs in any of `chromium`, `firefox` and `webkit`; CI runs
+each in all three. `tools/verify/README.md` describes what each one checks.
 
 The same scripts check the Showcase served by an application, each against an application started afresh by
 `served.py`; CI serves it from `tools/ShowcaseHeadless`, which runs on `Fuju.Testing`'s `TestPlatform` and needs no
