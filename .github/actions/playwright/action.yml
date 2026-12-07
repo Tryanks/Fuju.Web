@@ -1,6 +1,11 @@
 # Installs Playwright for Python at the version given into a virtual environment put on the PATH (so `python` runs
-# the checks), and one browser with the system packages it needs. The browser is cached under the Playwright version
-# and the browser's name; the system packages are installed every time.
+# the checks), and one browser with the system packages it needs.
+#
+# The browser and the system packages' .deb files are cached under the runner image's version, the Playwright version
+# and the browser's name. Without the cache, Playwright installs the packages the image lacks (apt-get update and
+# install), and the .deb files apt downloaded are kept for the cache. With it, apt installs those same files:
+# no package index is fetched and nothing is downloaded, the time that varied most between runs. The files were chosen
+# by apt on the same image, so apt installs them there as it did; another image misses the cache and chooses again.
 name: Playwright and one browser
 description: Installs Playwright for Python and one browser with its system packages
 
@@ -16,6 +21,7 @@ runs:
   using: composite
   steps:
     - name: Install Playwright
+      id: playwright
       shell: bash
       env:
         PLAYWRIGHT_VERSION: ${{ inputs.version }}
@@ -23,15 +29,50 @@ runs:
         python3 -m venv "$RUNNER_TEMP/venv"
         echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
         "$RUNNER_TEMP/venv/bin/pip" install "playwright==$PLAYWRIGHT_VERSION"
+        # The hosted runners name their image in ImageOS and ImageVersion; elsewhere the system's release stands in.
+        image="${ImageOS:-$(. /etc/os-release && echo "$ID$VERSION_ID")}-${ImageVersion:-unversioned}"
+        echo "image=$image" >> "$GITHUB_OUTPUT"
+        echo "debs=$HOME/.cache/fuju-playwright-debs" >> "$GITHUB_OUTPUT"
 
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: cache
       with:
-        path: ~/.cache/ms-playwright
-        key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ inputs.version }}-${{ inputs.browser }}
+        path: |
+          ~/.cache/ms-playwright
+          ${{ steps.playwright.outputs.debs }}
+        key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.image }}-${{ inputs.version }}-${{ inputs.browser }}
 
-    # A cached browser is not downloaded again; its system packages are.
     - name: Install ${{ inputs.browser }} and its system packages
+      if: steps.cache.outputs.cache-hit != 'true'
       shell: bash
       env:
         BROWSER: ${{ inputs.browser }}
-      run: '"$RUNNER_TEMP/venv/bin/python" -m playwright install --with-deps "$BROWSER"'
+        DEBS: ${{ steps.playwright.outputs.debs }}
+      run: |
+        # apt keeps what it downloads for this install in a directory of its own, which the cache saves.
+        mkdir -p "$DEBS/partial"
+        keep=/etc/apt/apt.conf.d/99fuju-keep-debs
+        printf 'Dir::Cache::Archives "%s";\nAPT::Keep-Downloaded-Packages "true";\n' "$DEBS" | sudo tee "$keep" > /dev/null
+        "$RUNNER_TEMP/venv/bin/python" -m playwright install --with-deps "$BROWSER"
+        sudo rm "$keep"
+        sudo rm -rf "$DEBS/partial" "$DEBS/lock"
+        sudo chown -R "$(id -u):$(id -g)" "$DEBS"
+        echo "Kept $(find "$DEBS" -name '*.deb' | wc -l) packages for the cache"
+
+    - name: Install ${{ inputs.browser }} and its system packages from the cache
+      if: steps.cache.outputs.cache-hit == 'true'
+      shell: bash
+      env:
+        BROWSER: ${{ inputs.browser }}
+        DEBS: ${{ steps.playwright.outputs.debs }}
+      run: |
+        shopt -s nullglob
+        debs=("$DEBS"/*.deb)
+        echo "Installing ${#debs[@]} cached packages"
+        # apt, not dpkg alone, orders them by their dependencies (systemd before what pre-depends on it). With every
+        # file given it downloads nothing; its --no-download fails on local files ("Pathname to install is not
+        # absolute").
+        if [ ${#debs[@]} -gt 0 ]; then
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends "${debs[@]}" > /dev/null
+        fi
+        "$RUNNER_TEMP/venv/bin/python" -m playwright install "$BROWSER"
