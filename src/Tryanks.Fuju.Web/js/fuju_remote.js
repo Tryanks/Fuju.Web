@@ -245,7 +245,16 @@
     } while (at < text.length);
   }
 
+  // The longest answers the application takes (RemoteServices.MaxClipboardChars, MaxAnswerChars); a longer one is refused
+  // here rather than ending the connection there.
+  const MAX_CLIPBOARD = 8 * 1024 * 1024, MAX_ANSWER = 4 * 1024 * 1024;
+
   function clipboardAnswer(request, status, text) {
+    if (text && text.length > MAX_CLIPBOARD) {
+      console.warn('The clipboard holds more text than the application takes; the paste is refused.');
+      status = 0;
+      text = '';
+    }
     sendParts(8, text || '', (dv, last) => {
       dv.setUint8(0, CLIPBOARD_ANSWER);
       dv.setUint8(1, status);
@@ -255,6 +264,10 @@
   }
 
   function fileAnswer(request, status, handle, number, text) {
+    if (text && text.length > MAX_ANSWER) {
+      status = -1;
+      text = 'More entries than the application takes at once.';
+    }
     sendParts(24, text || '', (dv, last) => {
       dv.setUint8(0, FILE_ANSWER);
       dv.setUint8(1, last ? 1 : 0);
@@ -308,15 +321,23 @@
     return portCall(slot, ...args);
   };
 
-  // Clipboard. A paste the user starts (Ctrl+V or Command+V) answers the read the application makes for it: the key goes
-  // to the application, and the browser's paste event, which follows the key at once, carries the clipboard's text,
-  // without a prompt and over plain HTTP as well. A native field pastes as the browser does.
-  let pasted = null;
-  const forgetPaste = () => { pasted = null; };
-  document.addEventListener('keydown', forgetPaste, true);
-  document.addEventListener('pointerdown', forgetPaste, true);
+  // Clipboard. A paste the user starts with the key (Ctrl+V, Command+V, Shift+Insert) answers the read the application
+  // makes for it: the key goes to the application, and the browser's paste event, which follows the key at once, carries
+  // the clipboard's text, without a prompt and over plain HTTP as well. A paste from the browser's menu reaches the
+  // application as typed text (the core's), and a native field pastes as the browser does.
+  let pasted = null, pasteKey = false;
+  document.addEventListener('keydown', (e) => {
+    pasted = null;
+    const key = (e.key || '').toLowerCase();
+    pasteKey = ((e.ctrlKey || e.metaKey) && (e.code === 'KeyV' || key === 'v')) || (e.shiftKey && key === 'insert');
+  }, true);
+  document.addEventListener('pointerdown', () => {
+    pasted = null;
+    pasteKey = false;
+  }, true);
   document.addEventListener('paste', (e) => {
-    if (core.isNativeFieldTarget(e.target)) return;
+    if (!pasteKey || core.isNativeFieldTarget(e.target)) return;
+    pasteKey = false;
     pasted = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
     e.preventDefault();
     e.stopPropagation();
