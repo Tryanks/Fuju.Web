@@ -143,17 +143,12 @@ public sealed class RemoteBrowserServer : IDisposable
     internal static RemoteBrowserServer Start(App app, RemoteBrowserOptions? options, string directory, TimeSpan keepAlive)
     {
         ArgumentNullException.ThrowIfNull(app);
-        AppWindow main;
-        try
-        {
-            main = AppWindow.Current;
-        }
-        catch (InvalidOperationException e)
+        if (!AppWindow.TryGetCurrent(out AppWindow? main))
         {
             throw new InvalidOperationException(
                 "RemoteBrowserServer.Start serves a desktop application from its window's code (its OnStarted, say), and this " +
                 "code is outside every window. An application with no window of its own is served by " +
-                "RemoteBrowserServer.Run(app, options), which listens itself once its OnStarted has run.", e);
+                "RemoteBrowserServer.Run(app, options), which listens itself once its OnStarted has run.");
         }
 
         return Start(app, options, directory, keepAlive, main.Post, main.Title);
