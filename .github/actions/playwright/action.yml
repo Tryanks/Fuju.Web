@@ -76,7 +76,12 @@ runs:
         # apt, not dpkg alone, orders them by their dependencies (systemd before what pre-depends on it). With every
         # file given it downloads nothing; its --no-download fails on local files ("Pathname to install is not
         # absolute").
-        if [ ${#debs[@]} -gt 0 ]; then
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends "${debs[@]}" > /dev/null
+        # The cached files can ask for a package they do not hold (the image's own packages moved on under the same
+        # image version), which apt then cannot fetch without an index: Playwright installs them as on a miss.
+        if [ ${#debs[@]} -gt 0 ] &&
+           ! sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends "${debs[@]}" > /dev/null; then
+          echo "::warning::The cached system packages of $BROWSER did not install; installing them from the system's servers"
+          "$RUNNER_TEMP/venv/bin/python" -m playwright install --with-deps "$BROWSER"
+        else
+          "$RUNNER_TEMP/venv/bin/python" -m playwright install "$BROWSER"
         fi
-        "$RUNNER_TEMP/venv/bin/python" -m playwright install "$BROWSER"
