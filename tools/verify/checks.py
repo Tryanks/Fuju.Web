@@ -39,6 +39,12 @@ def text_center_when_still(page, container, text):
             const c = document.querySelector(container);
             const span = c && Array.from(c.querySelectorAll('span.fuju-text')).find(s => s.textContent.trim() === text);
             if (!span) return null;
+            // A busy server can pause for several frames halfway through a menu's slide.
+            // The translation layer is removed at rest, even when the last frame arrives late.
+            if (c.classList.contains('fuju-popup') && span.closest('.fuju-transform')) {
+                window.__fujuStill = null;
+                return null;
+            }
             const r = span.getBoundingClientRect(), b = c.getBoundingClientRect();
             const key = container + '|' + text + '|' + r.left + ',' + r.top + ',' + r.width;
             const now = performance.now(), last = window.__fujuStill;

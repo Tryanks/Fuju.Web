@@ -263,7 +263,11 @@ def main():
         def picker_controls_its_popup():
             if tree.cdp:
                 pickers = tree.named("combobox", "Date")
-                assert len(pickers) == 1 and text(pickers[0], "value").strip() == "2025-03-15", f"date picker: {pickers}"
+                # The accessible value follows the page's numeric Gregorian date format.
+                expected = page.evaluate("""() => new Intl.DateTimeFormat(undefined, {
+                    calendar: 'gregory', year: 'numeric', month: 'numeric', day: 'numeric'
+                }).format(new Date(2025, 2, 15))""")
+                assert len(pickers) == 1 and text(pickers[0], "value").strip() == expected, f"date picker: expected {expected}, got {pickers}"
             press("a11y-date")
             controls = "() => { const d = " + mirror("a11y-date") + "; const id = d && d.getAttribute('aria-controls'); " \
                        "return d.getAttribute('aria-expanded') === 'true' && id && document.getElementById(id) && document.getElementById(id).closest('.fuju-a11y') ? id : null; }"
