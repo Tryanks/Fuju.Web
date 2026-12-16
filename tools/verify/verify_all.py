@@ -18,6 +18,31 @@ def save_shot(page, shots_dir, name):
     print(f"SHOT_SAVED: {path}")
 
 
+def check_locale(page):
+    """Changing a browser preference updates the written date and leaves the regional date alone."""
+    selector = '[data-fuju-testid="typo-locale"]'
+    sample = page.locator(selector)
+    original = sample.text_content()
+    assert "·" in original
+    numeric = original.split("·")[-1].strip()
+    try:
+        for language, month in (("fr-FR", "avril"), ("es-ES", "abril")):
+            page.evaluate("""language => {
+                Object.defineProperty(navigator, "languages", {value: [language, "en"], configurable: true});
+                window.dispatchEvent(new Event("languagechange"));
+            }""", language)
+            page.wait_for_function("([sel, month]) => document.querySelector(sel)?.textContent.includes(month)",
+                                   arg=[selector, month], timeout=5000)
+            assert sample.text_content().split("·")[-1].strip() == numeric
+    finally:
+        page.evaluate("""() => {
+            delete navigator.languages;
+            window.dispatchEvent(new Event("languagechange"));
+        }""")
+    page.wait_for_function("([sel, text]) => document.querySelector(sel)?.textContent === text",
+                           arg=[selector, original], timeout=5000)
+
+
 def main():
     parser = argument_parser()
     parser.add_argument("--screenshots-dir", default="")
@@ -60,6 +85,7 @@ def main():
 
         # 1. Typography tab
         check_text_spans(page, remote=app.remote, estimated=args.estimated_text)
+        check_locale(page)
         assert page.evaluate("""() => {
             const st = document.querySelector('[data-fuju-testid="typo-static"]');
             const rtl = document.querySelector('[data-fuju-testid="typo-rtl"]');

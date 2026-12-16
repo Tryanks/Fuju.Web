@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
+using Fuju;
 using Tryanks.Fuju.Web.Interop;
 
 namespace Tryanks.Fuju.Web.Remote;
@@ -11,10 +12,11 @@ namespace Tryanks.Fuju.Web.Remote;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The page opens with <see cref="Hello"/> (the protocol version, what the page is, its viewport); the application
+/// The page opens with <see cref="Hello"/> (the protocol version, what the page is, its viewport and locale). The application
 /// answers <see cref="Welcome"/> (the faces to register, each served at a URL) and opens its window. From then on the
 /// application sends windows, frames, bitmaps and window state, and the page sends what the WebAssembly module receives
-/// as callbacks (<see cref="Browser.Callbacks"/>): the callback's slot, its numbers, and the strings it reads.
+/// as callbacks (<see cref="Browser.Callbacks"/>). A change in browser preferences sends <see cref="Locale"/>
+/// with the same UTF-16 payload that follows the viewport in <see cref="Hello"/>.
 /// </para>
 /// <para>
 /// Pacing: the page's animation frame is the clock. The application asks for a frame
@@ -27,11 +29,11 @@ namespace Tryanks.Fuju.Web.Remote;
 internal static class RemoteProtocol
 {
     /// <summary>The version of these messages; the page sends the one it speaks, and a page that speaks another is refused.</summary>
-    public const ushort Version = 2;
+    public const ushort Version = 3;
 
     // ---- From the page ----
 
-    /// <summary>u16 version, u32 <see cref="PageFlags"/>, f64 CSS width, CSS height, device-pixel width, height, ratio.</summary>
+    /// <summary>u16 version, u32 <see cref="PageFlags"/>, f64 CSS width, CSS height, device-pixel width, height, ratio, then the <see cref="Locale"/> data.</summary>
     public const byte Hello = 1;
 
     /// <summary>u8 slot, u8 count, count f64 numbers, u8 string count, each string a u32 count and UTF-16 units.</summary>
@@ -39,6 +41,9 @@ internal static class RemoteProtocol
 
     /// <summary>i32 surface: the page could not apply that surface's last frame and waits for a full one.</summary>
     public const byte FrameRefused = 3;
+
+    /// <summary>UTF-16 to the end of the message. Comma-separated format locale, clock (12 or 24) and preferred languages.</summary>
+    public const byte Locale = 4;
 
     // ---- From the application ----
 
@@ -278,8 +283,10 @@ internal static class RemoteProtocol
 
 /// <summary>The page's hello, read by <see cref="PageMessageReader"/>.</summary>
 internal sealed class PageHello(ushort version, RemoteProtocol.PageFlags flags, double cssWidth, double cssHeight, double pixelWidth,
-    double pixelHeight, double ratio)
+    double pixelHeight, double ratio, UiLocale locale)
 {
+    public UiLocale Locale { get; } = locale;
+
     public ushort Version { get; } = version;
 
     public RemoteProtocol.PageFlags Flags { get; } = flags;
@@ -323,15 +330,25 @@ internal static class PageMessageReader
 
     public static PageHello ReadHello(ReadOnlySpan<byte> message)
     {
-        if (message.Length != 1 + 2 + 4 + 5 * 8)
+        if (message.Length < 1 + 2 + 4 + 5 * 8)
             throw new RemoteProtocolException("Malformed hello.");
+        ushort version = BinaryPrimitives.ReadUInt16LittleEndian(message[1..]);
+        // Version 2 ended after the viewport. Let OnHello send the reload message to a cached page.
+        UiLocale locale = version == RemoteProtocol.Version ? ReadLocale(message[47..]) : UiLocale.System;
         var hello = new PageHello(
-            BinaryPrimitives.ReadUInt16LittleEndian(message[1..]),
+            version,
             (RemoteProtocol.PageFlags)BinaryPrimitives.ReadUInt32LittleEndian(message[3..]),
-            Finite(message, 7), Finite(message, 15), Finite(message, 23), Finite(message, 31), Finite(message, 39));
+            Finite(message, 7), Finite(message, 15), Finite(message, 23), Finite(message, 31), Finite(message, 39), locale);
         if (hello.CssWidth < 0 || hello.CssHeight < 0 || hello.CssWidth > 100_000 || hello.CssHeight > 100_000 || hello.Ratio <= 0 || hello.Ratio > 16)
             throw new RemoteProtocolException("A viewport out of range.");
         return hello;
+    }
+
+    public static UiLocale ReadLocale(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length is 0 or > 4096 || bytes.Length % 2 != 0)
+            throw new RemoteProtocolException("Invalid locale length.");
+        return BrowserLocale.Read(ReadUtf16(bytes)) ?? throw new RemoteProtocolException("Malformed locale.");
     }
 
     public static int ReadSync(ReadOnlySpan<byte> message) =>

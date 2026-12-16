@@ -45,7 +45,10 @@ public sealed class RemoteProtocolTests
             PageMessages.Callback(Browser.Callbacks.Pointer, [1, 2, 3]),
             PageMessages.Callback(Browser.Callbacks.Resize, [1, 2e9, 0, 0, 0, 1]),
             PageMessages.Hello(800, 600)[..^1],
+            PageMessages.Hello(800, 600, locale: ""),
             PageMessages.Hello(-1, 600),
+            PageMessages.Hello(800, 600, locale: "en-US,16,en"),
+            PageMessages.Hello(800, 600, locale: new string('x', 2049)),
             new byte[RemoteProtocol.MaxPageMessage + 1],
         ];
         foreach (byte[] message in malformed)
@@ -84,12 +87,16 @@ public sealed class RemoteProtocolTests
     }
 
     [TestMethod]
-    public void AHelloOfAnotherVersionIsAnsweredWithByeAndOpensNoWindow()
+    [DataRow(true)]
+    [DataRow(false)]
+    public void AHelloOfAnotherVersionIsAnsweredWithByeAndOpensNoWindow(bool cachedPage)
     {
         using var fixture = new RemoteFixture();
         var channel = new MemoryChannel();
         RemotePlatform connection = fixture.Host.Connect(channel);
-        connection.Receive(PageMessages.Hello(400, 300, version: RemoteProtocol.Version + 1));
+        connection.Receive(cachedPage
+            ? PageMessages.Hello(400, 300, version: 2, locale: "")
+            : PageMessages.Hello(400, 300, version: RemoteProtocol.Version + 1));
         fixture.Platform.DrainPosted();
 
         Assert.IsEmpty(connection.Windows);
@@ -112,7 +119,7 @@ public sealed class RemoteProtocolTests
             ("BYE", RemoteProtocol.Bye), ("LOG", RemoteProtocol.Log),
             ("FRAME_HEADER", RemoteProtocol.FrameHeader), ("BITMAP_HEADER", RemoteProtocol.BitmapHeader),
             ("HELLO", RemoteProtocol.Hello), ("CALLBACK", RemoteProtocol.Callback), ("FRAME_REFUSED", RemoteProtocol.FrameRefused),
-            ("MAX_STRING", RemoteProtocol.MaxPageString),
+            ("LOCALE", RemoteProtocol.Locale), ("MAX_STRING", RemoteProtocol.MaxPageString),
             ("FIELD_CREATE", RemoteProtocol.FieldCreate), ("FIELD_UPDATE", RemoteProtocol.FieldUpdate), ("FIELD_TEXT", RemoteProtocol.FieldText),
             ("FIELD_SELECTION", RemoteProtocol.FieldSelection), ("FIELD_FOCUS", RemoteProtocol.FieldFocus), ("FIELD_DESTROY", RemoteProtocol.FieldDestroy),
             ("SYNC", RemoteProtocol.Sync), ("SYNCED", RemoteProtocol.Synced),

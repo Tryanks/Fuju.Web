@@ -10,7 +10,7 @@
 (() => {
   'use strict';
 
-  const VERSION = 2;
+  const VERSION = 3;
 
   // From the application.
   const WELCOME = 1, WINDOW_CREATE = 2, WINDOW_DESTROY = 3, REQUEST_FRAME = 4, FRAME = 5, BITMAP = 6, TITLE = 7, CURSOR = 8,
@@ -18,7 +18,7 @@
   const FRAME_HEADER = 16, BITMAP_HEADER = 20;
 
   // From the page.
-  const HELLO = 1, CALLBACK = 2, FRAME_REFUSED = 3;
+  const HELLO = 1, CALLBACK = 2, FRAME_REFUSED = 3, LOCALE = 4;
 
   // The longest string a callback carries (RemoteProtocol.MaxPageString).
   const MAX_STRING = 16384;
@@ -997,6 +997,7 @@
   function end(reason) {
     if (ended) return;
     ended = true;
+    window.removeEventListener('languagechange', languageChanged);
     for (const id of Array.from(core.popups.keys())) core.guard(() => core.destroyPopup(id));
     for (const id of Array.from(core.windows.keys())) core.guard(() => core.destroyWindow(id));
     host.removeAttribute('data-fuju-loading');
@@ -1007,6 +1008,18 @@
     if (socket && socket.readyState === WebSocket.OPEN) socket.close(1000);
   }
 
+  function withLocale(kind, header) {
+    const text = core.locale();
+    const dv = new DataView(new ArrayBuffer(header + 2 * text.length));
+    dv.setUint8(0, kind);
+    for (let i = 0; i < text.length; ++i) dv.setUint16(header + 2 * i, text.charCodeAt(i), true);
+    return dv;
+  }
+
+  function languageChanged() {
+    send(withLocale(LOCALE, 1).buffer);
+  }
+
   function hello(flags) {
     const q = (query) => globalThis.matchMedia && matchMedia(query).matches;
     if (q('(prefers-color-scheme: dark)')) flags |= 16;
@@ -1014,8 +1027,7 @@
     if (q('(prefers-reduced-motion: reduce)')) flags |= 64;
     const rect = host.getBoundingClientRect();
     const dpr = window.devicePixelRatio || 1;
-    const dv = new DataView(new ArrayBuffer(1 + 2 + 4 + 5 * 8));
-    dv.setUint8(0, HELLO);
+    const dv = withLocale(HELLO, 1 + 2 + 4 + 5 * 8);
     dv.setUint16(1, VERSION, true);
     dv.setUint32(3, flags, true);
     dv.setFloat64(7, rect.width, true);
@@ -1035,6 +1047,7 @@
   socket.onopen = () => {
     opened = true;
     send(hello(flags));
+    window.addEventListener('languagechange', languageChanged);
     sendFeatures();
   };
   socket.onmessage = (e) => {

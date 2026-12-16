@@ -10,7 +10,7 @@ through `IPaintSink`, and hosts text inputs as real `<input>` and `<textarea>` e
 The package links native code into the WebAssembly runtime, which needs the .NET WebAssembly workload:
 `dotnet workload install wasm-tools`. Start from Fuju's browser template, whose project file already has the shape
 below and whose `global.json` gives the version of `Fuju.Sdk` (`msbuild-sdks`); this version of the package depends on
-Fuju `0.1.0-preview.19`:
+Fuju `0.1.0-preview.20`:
 
 ```sh
 dotnet new install Fuju.Templates
@@ -34,7 +34,7 @@ browser by `FujuPlatformPackagePlatform`, so that the application's other target
 
   <PropertyGroup>
     <FujuPlatformPackage>Tryanks.Fuju.Web</FujuPlatformPackage>
-    <FujuPlatformPackageVersion>0.1.0-preview.8</FujuPlatformPackageVersion>
+    <FujuPlatformPackageVersion>0.1.0-preview.20</FujuPlatformPackageVersion>
     <FujuPlatformPackagePlatform>browser</FujuPlatformPackagePlatform>
   </PropertyGroup>
 
@@ -52,6 +52,12 @@ site, whether it comes from a package, a referenced project or the application i
 The application's settings are stored in the page's `localStorage` under its id: `FujuApplicationId`, else
 `FujuBundleIdentifier`, else the assembly name.
 
+In WebAssembly and on a served page, Fuju follows the browser's ordered language preferences
+(`navigator.languages`) and the regional format and hour cycle reported by `Intl.DateTimeFormat`.
+A served page sends these preferences when it connects. A browser language change updates that page's
+windows without changing the desktop or other connections. Application and subtree overrides work
+the same way as on the desktop.
+
 ## Serving a desktop application to browsers
 
 A desktop application (macOS, Windows or Linux, Native AOT included) can also serve its interface to browsers: every
@@ -64,7 +70,7 @@ Reference the package as a plain `PackageReference` (not through `FujuPlatformPa
 application's platform) and start the server from `OnStarted`, in one call:
 
 ```xml
-<PackageReference Include="Tryanks.Fuju.Web" Version="0.1.0-preview.8" />
+<PackageReference Include="Tryanks.Fuju.Web" Version="0.1.0-preview.20" />
 ```
 
 ```csharp
@@ -250,8 +256,8 @@ the pages' text), with no Fuju platform package, `Fuju.Sdk` or desktop library:
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Tryanks.Fuju.Web" Version="0.1.0-preview.8" />
-    <PackageReference Include="Fuju.Native.$(FujuNativeRid)" Version="0.1.0-preview.19" />
+    <PackageReference Include="Tryanks.Fuju.Web" Version="0.1.0-preview.20" />
+    <PackageReference Include="Fuju.Native.$(FujuNativeRid)" Version="0.1.0-preview.20" />
   </ItemGroup>
 </Project>
 ```

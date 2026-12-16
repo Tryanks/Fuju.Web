@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using Fuju;
 using Fuju.Imaging;
 using Fuju.Platform;
 using Fuju.Typography;
@@ -20,7 +21,7 @@ namespace Tryanks.Fuju.Web.Remote;
 /// (<see cref="MaxQueuedPageBytes"/>): past it the connection ends, as it does when the page does not take what the
 /// application sends. When the page leaves (<see cref="Disconnected"/>) its windows are closed.
 /// </remarks>
-internal sealed partial class RemotePlatform : IPlatform, IPlatformUriLauncher, IPlatformNotifications
+internal sealed partial class RemotePlatform : IPlatform, IPlatformLocale, IPlatformUriLauncher, IPlatformNotifications
 {
     private static readonly Task<bool> s_refused = Task.FromResult(false);
     private static readonly object s_disconnect = new();
@@ -43,7 +44,7 @@ internal sealed partial class RemotePlatform : IPlatform, IPlatformUriLauncher, 
     private long _queuedBytes;
     private int _nextWindowId;
     private volatile bool _failed;
-    private PageHello _hello = new(0, RemoteProtocol.PageFlags.None, 0, 0, 0, 0, 1);
+    private PageHello _hello = new(0, RemoteProtocol.PageFlags.None, 0, 0, 0, 0, 1, UiLocale.System);
     private bool _opened;
     private bool _ended;
     private RemoteTextFields? _fields;
@@ -91,6 +92,9 @@ internal sealed partial class RemotePlatform : IPlatform, IPlatformUriLauncher, 
 
     /// <inheritdoc/>
     public ScrollProfile WheelScrollProfile => PrimaryModifier == KeyModifiers.Meta ? ScrollProfile.MacOS : ScrollProfile.Windows;
+
+    /// <summary>The language preferences and regional settings of this connection alone.</summary>
+    public UiLocale Locale { get; private set; } = UiLocale.System;
 
     /// <summary>The page's appearance when it connected.</summary>
     public SystemAppearance Appearance => new(
@@ -173,6 +177,7 @@ internal sealed partial class RemotePlatform : IPlatform, IPlatformUriLauncher, 
             item = PageMessageReader.Kind(message) switch
             {
                 RemoteProtocol.Hello => PageMessageReader.ReadHello(message),
+                RemoteProtocol.Locale => PageMessageReader.ReadLocale(message[1..]),
                 RemoteProtocol.Callback => (object?)PageMessageReader.ReadCallback(message) ?? s_disconnect,
                 RemoteProtocol.FrameRefused => new FrameRefusal(PageMessageReader.ReadFrameRefused(message)),
                 RemoteProtocol.WindowViewport => ReadWindowViewport(message),
@@ -232,6 +237,11 @@ internal sealed partial class RemotePlatform : IPlatform, IPlatformUriLauncher, 
                 case PageHello hello:
                     OnHello(hello);
                     break;
+                case UiLocale locale when _opened:
+                    Locale = locale;
+                    foreach (RemoteWindow openWindow in _windows.Values.ToArray())
+                        openWindow.OnLocaleChanged();
+                    break;
                 case PageCallback { Slot: Browser.Callbacks.TextField } field:
                     if (_opened)
                         Fields.Deliver(field);
@@ -287,6 +297,7 @@ internal sealed partial class RemotePlatform : IPlatform, IPlatformUriLauncher, 
         }
 
         _hello = hello;
+        Locale = hello.Locale;
         _opened = true;
         _writer.Start(RemoteProtocol.Welcome).U16(RemoteProtocol.Version).U16(_host.Fonts.Count);
         foreach (RemoteFont font in _host.Fonts)

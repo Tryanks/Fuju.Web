@@ -295,6 +295,12 @@ addToLibrary({
     host.dispatchEvent(new CustomEvent(kind === 0 ? 'fuju:exit' : 'fuju:error', { bubbles: true, detail }));
   },
 
+  fuju_domweb_locale__deps: ['$FujuDomWeb', '$FujuDomWebHeap'],
+  fuju_domweb_locale: () => {
+    const text = FujuDomWeb.locale();
+    return FujuDomWebHeap.writeStrings([text]) ? text.length : 0;
+  },
+
   fuju_domweb_appearance__deps: ['$FujuDomWeb', '$FujuDomWebHeap'],
   fuju_domweb_appearance: (values) => {
     const q = (query) => globalThis.matchMedia && matchMedia(query).matches;
@@ -338,6 +344,8 @@ addToLibrary({
         '(prefers-reduced-motion: reduce)'].map((query) => matchMedia(query));
       FujuDomWeb.onAppearance = () => FujuDomWeb.deliver(() => FujuDomWeb.call(FujuDomWeb.APPEARANCE));
     }
+    window.removeEventListener('languagechange', FujuDomWeb.onAppearance);
+    if (observe) window.addEventListener('languagechange', FujuDomWeb.onAppearance);
     for (const query of FujuDomWeb.appearanceQueries) {
       query.removeEventListener('change', FujuDomWeb.onAppearance);
       if (observe) query.addEventListener('change', FujuDomWeb.onAppearance);

@@ -59,6 +59,8 @@ internal sealed partial class RemoteWindow : IPlatformWindow, IPlatformNativeTex
     /// <summary>The page's number for this window, unique on its page.</summary>
     public int Id { get; }
 
+    internal void OnLocaleChanged() => _events.OnLocaleChanged();
+
     void IPlatformDropTarget.EnableDrop(IDropEvents events) => _dropTarget = new RemoteDropTarget(_platform.Services, Id, events);
 
     /// <summary>Whether the window was closed.</summary>

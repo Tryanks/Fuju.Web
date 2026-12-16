@@ -49,9 +49,11 @@ internal sealed class MemoryChannel : IRemoteChannel
 /// <summary>Messages a page sends, as fuju_remote.js writes them.</summary>
 internal static class PageMessages
 {
-    public static byte[] Hello(double width, double height, double ratio = 1, ushort version = RemoteProtocol.Version)
+    public static byte[] Hello(double width, double height, double ratio = 1, ushort version = RemoteProtocol.Version,
+        string locale = "en-US,12,en-US")
     {
-        var m = new byte[47];
+        var m = new byte[47 + locale.Length * 2];
+        Encoding.Unicode.GetBytes(locale, m.AsSpan(47));
         m[0] = RemoteProtocol.Hello;
         BinaryPrimitives.WriteUInt16LittleEndian(m.AsSpan(1), version);
         BinaryPrimitives.WriteUInt32LittleEndian(m.AsSpan(3), (uint)RemoteProtocol.PageFlags.SecureContext);
@@ -120,11 +122,12 @@ internal sealed class RemoteFixture : IDisposable
 
     public RemoteHost Host { get; set; } = null!;
 
-    public (MemoryChannel Channel, RemotePlatform Connection) Connect(double width = 400, double height = 300)
+    public (MemoryChannel Channel, RemotePlatform Connection) Connect(double width = 400, double height = 300,
+        string locale = "en-US,12,en-US")
     {
         var channel = new MemoryChannel();
         RemotePlatform connection = Host.Connect(channel);
-        connection.Receive(PageMessages.Hello(width, height));
+        connection.Receive(PageMessages.Hello(width, height, locale: locale));
         Platform.DrainPosted();
         return (channel, connection);
     }

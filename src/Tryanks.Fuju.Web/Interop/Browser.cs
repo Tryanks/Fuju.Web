@@ -155,6 +155,9 @@ internal static unsafe class Browser
     [DllImport(Libraries.Browser)]
     public static extern void fuju_domweb_appearance(double* values);
 
+    [DllImport(Libraries.Browser)]
+    public static extern int fuju_domweb_locale();
+
     public const int AppearanceValues = 1 + 9 * 4;
 
     [DllImport(Libraries.Browser)]

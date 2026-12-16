@@ -19,7 +19,7 @@ Import `Fuju.Sdk` around `<RuntimeIdentifier>browser-wasm</RuntimeIdentifier>` a
 
   <PropertyGroup Condition="'$(RuntimeIdentifier)' == 'browser-wasm'">
     <FujuPlatformPackage>Tryanks.Fuju.Web</FujuPlatformPackage>
-    <FujuPlatformPackageVersion>0.1.0-preview.8</FujuPlatformPackageVersion>
+    <FujuPlatformPackageVersion>0.1.0-preview.20</FujuPlatformPackageVersion>
   </PropertyGroup>
 
   <Import Project="Sdk.targets" Sdk="Fuju.Sdk" />
@@ -27,6 +27,9 @@ Import `Fuju.Sdk` around `<RuntimeIdentifier>browser-wasm</RuntimeIdentifier>` a
 ```
 
 ## What it does
+
+- Reads the browser's language preferences, formatting region and hour cycle. Changing the language updates the
+  current page. Each served page has its own settings, independent of the desktop and other browser connections.
 
 - Sets `FujuSceneRendering=false` for browser builds (`buildTransitive/Tryanks.Fuju.Web.props`), so a Release publish
   trims Fuju's GPU scene rendering away and carries no WebGPU code or WGSL.

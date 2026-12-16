@@ -19,7 +19,7 @@ namespace Tryanks.Fuju.Web;
 /// <summary>
 /// The <see cref="IPlatform"/> of the browser rendered with DOM, CSS, and SVG elements.
 /// </summary>
-public sealed class WebPlatform : IPlatform, IPlatformUriLauncher, IPlatformSettingsStore, IPlatformStorageAccess, IDisposable
+public sealed class WebPlatform : IPlatform, IPlatformLocale, IPlatformUriLauncher, IPlatformSettingsStore, IPlatformStorageAccess, IDisposable
 {
     private const int InitialScratchChars = 256;
 
@@ -167,6 +167,16 @@ public sealed class WebPlatform : IPlatform, IPlatformUriLauncher, IPlatformSett
 
     /// <inheritdoc />
     public ScrollProfile WheelScrollProfile => PrimaryModifier == KeyModifiers.Meta ? ScrollProfile.MacOS : ScrollProfile.Windows;
+
+    /// <inheritdoc />
+    public UiLocale Locale
+    {
+        get
+        {
+            int length = IsDisconnected ? 0 : Browser.fuju_domweb_locale();
+            return length <= 0 ? UiLocale.System : BrowserLocale.Read(new string(Scratch(0, length))) ?? UiLocale.System;
+        }
+    }
 
     /// <inheritdoc />
     public unsafe SystemAppearance Appearance

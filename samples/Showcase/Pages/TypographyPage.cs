@@ -8,11 +8,19 @@ public sealed partial class TypographyPage : Component
 {
     [State] public partial int LinkClicks { get; set; }
 
+    private static string LocalDate()
+    {
+        UiDateFormats dates = UiLocale.Current.Dates;
+        var date = new DateOnly(2026, 4, 3);
+        return $"{dates.LongDate(date)} · {dates.ShortDate(date)}";
+    }
+
     protected override Node Build() =>
         Row(
             ShowcaseShell.Card(
                 "Type Ramp & Weights",
                 Column(
+                    Text(LocalDate).TextStyle(FluentTextStyles.Body).TestId("typo-locale"),
                     Text("Title Large 28").TextStyle(FluentTextStyles.TitleLarge),
                     Text("Title 20 Bold").TextStyle(FluentTextStyles.Title),
                     Text("Subtitle 16 SemiBold").TextStyle(FluentTextStyles.Subtitle),

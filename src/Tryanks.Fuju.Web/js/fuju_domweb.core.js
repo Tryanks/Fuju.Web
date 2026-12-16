@@ -33,6 +33,13 @@ addToLibrary({
     nextClipId: 0,
     frameLog: null,
 
+    // Bound the language list the page can send with the handshake (BrowserLocale.Read).
+    locale() {
+      const settings = new Intl.DateTimeFormat(undefined, { hour: 'numeric' }).resolvedOptions();
+      const languages = navigator.languages?.length ? navigator.languages : [navigator.language];
+      return [settings.locale, settings.hour12 ? 12 : 24, ...languages.slice(0, 32)].join(',');
+    },
+
     // Must match Browser.Callbacks in Interop/Browser.cs.
     FRAME: 0,
     RESIZE: 1,

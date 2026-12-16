@@ -1,4 +1,7 @@
 using System.Buffers.Binary;
+using System.Text;
+using Fuju;
+using Fuju.Testing;
 using Tryanks.Fuju.Web.Interop;
 using Tryanks.Fuju.Web.Remote;
 
@@ -8,6 +11,39 @@ namespace Tryanks.Fuju.Web.Tests.Remote;
 [TestClass]
 public sealed class RemoteConnectionTests
 {
+    [TestMethod]
+    public void EachPageKeepsItsOwnLanguageOrderRegionAndClockAcrossChanges()
+    {
+        var roots = new List<Node>();
+        var desktop = new TestPlatform { Locale = new UiLocale("ja") };
+        using var fixture = new RemoteFixture(content: () =>
+        {
+            Node root = UI.Text(() => ControlStrings.Current.Paste);
+            roots.Add(root);
+            return root;
+        }, platform: desktop);
+        (MemoryChannel first, RemotePlatform connection) = fixture.Connect(locale: "en-GB,12,fr-FR,en-US");
+        (MemoryChannel second, RemotePlatform other) = fixture.Connect(locale: "en-US,24,en-US");
+        fixture.Frame(connection);
+        fixture.Frame(other);
+        Assert.Contains("Coller", first.FrameText());
+        Assert.Contains("Paste", second.FrameText());
+        Assert.IsFalse(UiLocale.At(roots[1]).Use24HourClock);
+        Assert.AreEqual("en-GB", UiLocale.At(roots[1]).Region);
+        int sent = first.Sent.Count;
+        int requests = second.Count(RemoteProtocol.RequestFrame);
+
+        connection.Receive([RemoteProtocol.Locale, .. Encoding.Unicode.GetBytes("de-DE,24,es-ES,fr")]);
+        fixture.Platform.DrainPosted();
+        fixture.Frame(connection);
+        Assert.Contains("Pegar", first.FrameText(sent));
+        Assert.IsTrue(UiLocale.At(roots[1]).Use24HourClock);
+        Assert.AreEqual("de-DE", UiLocale.At(roots[1]).Region);
+        Assert.AreEqual("en-US", UiLocale.At(roots[2]).Language);
+        Assert.AreEqual("ja", UiLocale.At(roots[0]).Language);
+        Assert.AreEqual(requests, second.Count(RemoteProtocol.RequestFrame));
+    }
+
     [TestMethod]
     public void AWindowPaintsOnlyWhenThePageAsksAndAsksOnceAtATime()
     {
