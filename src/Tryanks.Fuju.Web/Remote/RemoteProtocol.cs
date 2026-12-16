@@ -27,7 +27,7 @@ namespace Tryanks.Fuju.Web.Remote;
 internal static class RemoteProtocol
 {
     /// <summary>The version of these messages; the page sends the one it speaks, and a page that speaks another is refused.</summary>
-    public const ushort Version = 1;
+    public const ushort Version = 2;
 
     // ---- From the page ----
 
@@ -155,7 +155,7 @@ internal static class RemoteProtocol
     /// <summary>App: u32 request, u8 with HTML, text (long string), the HTML (long string) when with HTML. Page: <see cref="ClipboardAnswer"/>.</summary>
     public const byte ClipboardWrite = 40;
 
-    /// <summary>App: u32 request. Page: <see cref="ClipboardAnswer"/>, in parts.</summary>
+    /// <summary>App: u32 request and the format or query (u8). Page: <see cref="ClipboardAnswer"/>, in parts.</summary>
     public const byte ClipboardRead = 41;
 
     /// <summary>App: u32 request, the URI (long string). Page: <see cref="UriAnswer"/>.</summary>
@@ -254,6 +254,7 @@ internal static class RemoteProtocol
         Browser.Callbacks.Resize => 6,
         Browser.Callbacks.Pointer => 9,
         Browser.Callbacks.Wheel => 8,
+        Browser.Callbacks.Pinch => 6,
         Browser.Callbacks.Key => 6,
         Browser.Callbacks.Text => 5,
         Browser.Callbacks.Focus => 2,

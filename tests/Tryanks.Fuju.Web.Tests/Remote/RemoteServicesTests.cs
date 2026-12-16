@@ -16,6 +16,38 @@ namespace Tryanks.Fuju.Web.Tests.Remote;
 public sealed class RemoteServicesTests
 {
     [TestMethod]
+    public void ClipboardFormatsAndAvailabilityAreReadFromTheRightPageRequest()
+    {
+        using var fixture = new RemoteFixture();
+        (LockedChannel channel, RemotePlatform connection) = Connect(fixture);
+        IClipboard clipboard = connection.Clipboard!;
+        Task<string?> html = clipboard.GetFormatAsync("Text/HTML; charset=utf-8").AsTask();
+        Task<string?> plain = clipboard.GetTextAsync().AsTask();
+        Task<bool> offered = clipboard.HasFormatAsync("text/html").AsTask();
+        List<byte[]> reads = channel.Of(RemoteProtocol.ClipboardRead);
+        Assert.HasCount(3, reads);
+        Assert.AreEqual((1, 0, 3), ((int)reads[0][5], (int)reads[1][5], (int)reads[2][5]));
+        void Answer(int index, string value)
+        {
+            var message = new byte[RemoteProtocol.ClipboardAnswerHeader + value.Length * 2];
+            message[0] = RemoteProtocol.ClipboardAnswer;
+            message[1] = message[2] = 1;
+            BinaryPrimitives.WriteInt32LittleEndian(message.AsSpan(4), Request(reads[index]));
+            Encoding.Unicode.GetBytes(value).CopyTo(message, RemoteProtocol.ClipboardAnswerHeader);
+            connection.Receive(message);
+        }
+
+        Answer(2, "1");
+        Answer(0, "<b>é</b>");
+        Answer(1, "é");
+        Assert.IsTrue(Await(fixture, offered));
+        Assert.AreEqual("<b>é</b>", Await(fixture, html));
+        Assert.AreEqual("é", Await(fixture, plain));
+        Assert.IsNull(Await(fixture, clipboard.GetFormatAsync("application/json").AsTask()));
+        Assert.HasCount(3, channel.Of(RemoteProtocol.ClipboardRead));
+    }
+
+    [TestMethod]
     public void FileBytesGoInChunksTheReceiverAsksForOrAcknowledgesAndACancelledChunkIsDropped()
     {
         using var fixture = new RemoteFixture();

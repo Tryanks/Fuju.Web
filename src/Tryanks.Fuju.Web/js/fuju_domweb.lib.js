@@ -219,6 +219,7 @@ addToLibrary({
 
   fuju_domweb_clipboard_write__deps: ['$FujuDomWeb', '$FujuDomWebHeap'],
   fuju_domweb_clipboard_write: (request, text, length) => {
+    FujuDomWeb.pasted = null;
     const value = FujuDomWebHeap.text(text, length);
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(value).then(() => FujuDomWeb.clipboardResult(request, 2, ''), () => FujuDomWeb.clipboardResult(request, 0, ''));
@@ -229,6 +230,7 @@ addToLibrary({
 
   fuju_domweb_clipboard_write_html__deps: ['$FujuDomWeb', '$FujuDomWebHeap'],
   fuju_domweb_clipboard_write_html: (request, text, length, html, htmlLength) => {
+    FujuDomWeb.pasted = null;
     const value = FujuDomWebHeap.text(text, length);
     const markup = FujuDomWebHeap.text(html, htmlLength);
     if (navigator.clipboard && navigator.clipboard.write && globalThis.ClipboardItem) {
@@ -247,14 +249,15 @@ addToLibrary({
   },
 
   fuju_domweb_clipboard_read__deps: ['$FujuDomWeb', '$FujuDomWebHeap'],
-  fuju_domweb_clipboard_read: (request) => {
-    if (navigator.clipboard && navigator.clipboard.readText) {
-      navigator.clipboard.readText().then((text) => FujuDomWeb.clipboardResult(request, 1, text), () => FujuDomWeb.clipboardResult(request, 0, ''));
+  fuju_domweb_clipboard_read: (request, kind) => {
+    if (FujuDomWeb.keyDispatching && FujuDomWeb.pasteKey && !FujuDomWeb.isNativeFieldTarget(document.activeElement)) {
+      (FujuDomWeb.pendingReads ||= []).push([request, kind]);
+      FujuDomWeb.keyKeepsDefault = true;
       return 0;
     }
-    if (!FujuDomWeb.keyDispatching || FujuDomWeb.pendingRead >= 0) return -1;
-    FujuDomWeb.pendingRead = request;
-    FujuDomWeb.keyKeepsDefault = true;
+    FujuDomWeb.readClipboard(kind).then(
+      (text) => FujuDomWeb.clipboardResult(request, text === null ? 0 : 1, text || ''),
+      () => FujuDomWeb.clipboardResult(request, 0, ''));
     return 0;
   },
 

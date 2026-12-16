@@ -105,13 +105,13 @@ internal sealed class RemoteServices
     }
 
     /// <summary>The page's clipboard: reads; see <see cref="RemoteClipboard"/>.</summary>
-    public Task<string?> ReadClipboard(CancellationToken cancellationToken)
+    public Task<string?> ReadClipboard(ClipboardRead kind, CancellationToken cancellationToken)
     {
         var pending = new TextPending(MaxClipboardChars);
         int request = Begin(pending);
         if (cancellationToken.CanBeCanceled)
             pending.Registration = cancellationToken.Register(() => { Forget(request, tellPage: false); pending.Cancel(cancellationToken); });
-        Send(w => w.Start(RemoteProtocol.ClipboardRead).I32(request));
+        Send(w => w.Start(RemoteProtocol.ClipboardRead).I32(request).U8((byte)kind));
         return pending.Task;
     }
 

@@ -6,6 +6,7 @@ using Fuju.Platform;
 using Fuju.Theming;
 using Fuju.Typography;
 using Tryanks.Fuju.Web.Imaging;
+using Tryanks.Fuju.Web.Input;
 using Tryanks.Fuju.Web.Interop;
 using Tryanks.Fuju.Web.Presentation;
 using Tryanks.Fuju.Web.TextFields;
@@ -651,6 +652,7 @@ public sealed class WebPlatform : IPlatform, IPlatformUriLauncher, IPlatformSett
         callbacks[Browser.Callbacks.State] = (delegate* unmanaged<int, int, void>)&OnState;
         callbacks[Browser.Callbacks.File] = (delegate* unmanaged<int, int, int, double, int, void>)&OnFile;
         callbacks[Browser.Callbacks.Font] = (delegate* unmanaged<int, int, void>)&OnFont;
+        callbacks[Browser.Callbacks.Pinch] = (delegate* unmanaged<int, int, double, double, double, double, void>)&OnPinch;
         callbacks[Browser.Callbacks.TextField] = (delegate* unmanaged<int, int, int, int, int, void>)&OnTextField;
         _page = Browser.fuju_domweb_init(callbacks, Browser.Callbacks.Count, _scratch, _scratchChars);
         _clipboard = new WebClipboard(this);
@@ -727,6 +729,19 @@ public sealed class WebPlatform : IPlatform, IPlatformUriLauncher, IPlatformSett
         try
         {
             Surface(id)?.DeliverPointer(kind, (uint)pointerId, pointerType, button, clickCount, x, y, modifiers);
+        }
+        catch (Exception e)
+        {
+            ReportCallbackError(e);
+        }
+    }
+
+    [UnmanagedCallersOnly]
+    private static void OnPinch(int id, int phase, double x, double y, double scale, double degrees)
+    {
+        try
+        {
+            Surface(id)?.DeliverPinch(PinchMapping.Map(phase, x, y, scale, degrees));
         }
         catch (Exception e)
         {

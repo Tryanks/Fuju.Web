@@ -219,6 +219,17 @@ internal sealed partial class RemoteWindow : IPlatformWindow, IPlatformNativeTex
                         Math.Clamp(callback.Int(5), 0, 100), callback.Numbers[6], callback.Numbers[7], callback.Int(8)));
                 }
                 break;
+            case Browser.Callbacks.Pinch:
+            {
+                if (Kind(callback, 1, 2) is int phase)
+                {
+                    PinchEvent pinch = PinchMapping.Map(phase, callback.Numbers[2], callback.Numbers[3],
+                        callback.Numbers[4], callback.Numbers[5]);
+                    _pointer.MovedTo(pinch.Position);
+                    _events.OnPinch(pinch);
+                }
+                break;
+            }
             case Browser.Callbacks.Wheel:
             {
                 var position = new Point((float)callback.Numbers[1], (float)callback.Numbers[2]);

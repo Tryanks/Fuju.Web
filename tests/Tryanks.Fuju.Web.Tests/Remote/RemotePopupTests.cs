@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using Fuju;
+using Fuju.Input;
 using Fuju.Platform;
 using Tryanks.Fuju.Web.Interop;
 using Tryanks.Fuju.Web.Remote;
@@ -10,6 +11,22 @@ namespace Tryanks.Fuju.Web.Tests.Remote;
 [TestClass]
 public sealed class RemotePopupTests
 {
+    [TestMethod]
+    public void TrackpadPinchesReachTheRightSurfaceInRadians()
+    {
+        using var fixture = new RemoteFixture();
+        (_, RemotePlatform connection) = fixture.Connect(400, 300);
+        var events = new Events();
+        var popup = (RemotePopup)connection.Windows.Single().CreatePopup(
+            new PopupRequest(new Rect(10, 20, 50, 10), new Size(100, 40)), events)!;
+        connection.Receive(PageMessages.Callback(Browser.Callbacks.Pinch, [popup.Id, 1, 30, 20, 1.25, -90]));
+        fixture.Platform.DrainPosted();
+        Assert.AreEqual(PinchPhase.Changed, events.Pinch.Phase);
+        Assert.AreEqual(new Point(30, 20), events.Pinch.Position);
+        Assert.AreEqual(1.25f, events.Pinch.Scale);
+        Assert.AreEqual(-MathF.PI / 2, events.Pinch.Rotation, 0.0001f);
+    }
+
     [TestMethod]
     public void APopupAndItsSubmenuArePlacedWhereThePageSaysTheirOwnersAre()
     {
@@ -260,6 +277,10 @@ public sealed class RemotePopupTests
 
     private sealed class Events : IWindowEvents
     {
+        public PinchEvent Pinch { get; private set; }
+
+        public void OnPinch(in PinchEvent pinchEvent) => Pinch = pinchEvent;
+
         public int Frames { get; private set; }
 
         public int Resets { get; private set; }

@@ -18,7 +18,9 @@ addToLibrary({
     fieldStyleEl: null,
     fieldStyleRules: new Map(),
     applyingFrame: false,
-    pendingRead: -1,
+    pendingReads: null,
+    pasted: null,
+    pasteKey: false,
     pendingCopy: null,
     pendingCopyHtml: null,
     keyDispatching: false,
@@ -52,6 +54,7 @@ addToLibrary({
     FILE: 17,
     FONT: 18,
     TEXT_FIELD: 19,
+    PINCH: 20,
 
     // Must match FrameOp in Presentation/FrameOp.cs.
     OP_RESET: 1,
@@ -450,6 +453,7 @@ addToLibrary({
 
     attachSurface(w) {
       const surface = w.surface;
+      const touches = new Set();
       const on = (type, fn, options) => surface.addEventListener(type, fn, options);
 
       on('mousedown', (e) => {
@@ -469,6 +473,7 @@ addToLibrary({
         }
       });
       on('pointerdown', (e) => {
+        if (e.pointerType === 'touch') touches.add(e.pointerId);
         const nativeField = FujuDomWeb.isNativeFieldTarget(e.target);
         if (!nativeField) {
           try { surface.setPointerCapture(e.pointerId); } catch (_) { }
@@ -481,6 +486,7 @@ addToLibrary({
         if (!w.isPopup && !nativeField && !FujuDomWeb.isNativeFieldTarget(document.activeElement)) FujuDomWeb.focusInput(w);
       });
       on('pointerup', (e) => {
+        touches.delete(e.pointerId);
         if (e.pointerType === 'mouse') return;
         FujuDomWeb.touchAt = performance.now();
         const b = FujuDomWeb.button(e.button);
@@ -498,7 +504,25 @@ addToLibrary({
         }
         FujuDomWeb.pointer(w, e, FujuDomWeb.MOVE, 0, 0);
       });
-      on('pointercancel', (e) => FujuDomWeb.pointer(w, e, FujuDomWeb.CANCEL, 0, 0));
+      on('pointercancel', (e) => {
+        touches.delete(e.pointerId);
+        FujuDomWeb.pointer(w, e, FujuDomWeb.CANCEL, 0, 0);
+      });
+      // Safari also emits gesture events for fingers, which the core already follows through pointer events.
+      let gesturing = false;
+      const gesture = (e, phase) => {
+        e.preventDefault();
+        if (phase === 0) gesturing = !touches.size;
+        if (!gesturing) return;
+        if (phase === 2) gesturing = false;
+        const [x, y] = FujuDomWeb.position(w, e);
+        const scale = Number.isFinite(e.scale) && e.scale > 0 ? e.scale : 1;
+        const degrees = Number.isFinite(e.rotation) ? e.rotation : 0;
+        FujuDomWeb.deliver(() => FujuDomWeb.call(FujuDomWeb.PINCH, w.id, phase, x, y, scale, degrees));
+      };
+      on('gesturestart', (e) => gesture(e, 0), { passive: false });
+      on('gesturechange', (e) => gesture(e, 1), { passive: false });
+      on('gestureend', (e) => gesture(e, 2), { passive: false });
       on('pointerleave', (e) => FujuDomWeb.pointer(w, e, FujuDomWeb.LEAVE, 0, 0));
       on('contextmenu', (e) => {
         if (!FujuDomWeb.isNativeFieldTarget(e.target)) e.preventDefault();
@@ -696,17 +720,7 @@ addToLibrary({
         }
         if (!FujuDomWeb.windowOwnsFocus(w)) FujuDomWeb.setFocus(w, false);
       }));
-      on('paste', (e) => {
-        const text = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
-        e.preventDefault();
-        if (FujuDomWeb.pendingRead >= 0) {
-          const request = FujuDomWeb.pendingRead;
-          FujuDomWeb.pendingRead = -1;
-          FujuDomWeb.clipboardResult(request, 1, text);
-        } else if (w.textInput.active && text) {
-          FujuDomWeb.sendText(w, 0, text, 0, 0);
-        }
-      });
+      on('paste', (e) => FujuDomWeb.onPaste(w, e));
     },
 
     setFocus(w, focused) {
@@ -733,16 +747,62 @@ addToLibrary({
         FujuDomWeb.keyDispatching = false;
       }
       if (handled && !FujuDomWeb.keyKeepsDefault && typeof e.preventDefault === 'function') e.preventDefault();
-      if (FujuDomWeb.pendingRead >= 0 && FujuDomWeb.keyKeepsDefault) {
-        const request = FujuDomWeb.pendingRead;
+      const pending = FujuDomWeb.pendingReads;
+      if (pending) {
         setTimeout(() => {
-          if (FujuDomWeb.pendingRead === request) {
-            FujuDomWeb.pendingRead = -1;
-            FujuDomWeb.clipboardResult(request, 0, '');
-          }
+          if (FujuDomWeb.pendingReads !== pending) return;
+          FujuDomWeb.pendingReads = null;
+          for (const [request] of pending) FujuDomWeb.clipboardResult(request, 0, '');
         }, 0);
       }
       return !!handled;
+    },
+
+    // ClipboardRead in BrowserClipboard.cs: plain, HTML, has plain, has HTML. getData is available only
+    // during the event. A rich editor may ask for HTML first and fall back to plain text in a continuation.
+    rememberPaste(e) {
+      const data = e.clipboardData;
+      const read = (type) => data && data.types.includes(type) ? data.getData(type) : null;
+      const paste = { plain: read('text/plain'), html: read('text/html') };
+      FujuDomWeb.pasted = paste;
+      clearTimeout(FujuDomWeb.pasteTimeout);
+      FujuDomWeb.pasteTimeout = setTimeout(() => { FujuDomWeb.pasted = null; }, 5000);
+    },
+
+    onPaste(w, e) {
+      e.preventDefault();
+      const pending = FujuDomWeb.pendingReads;
+      if (pending) {
+        FujuDomWeb.pendingReads = null;
+        FujuDomWeb.rememberPaste(e);
+        const paste = FujuDomWeb.pasted;
+        for (const [request, kind] of pending)
+          FujuDomWeb.readClipboard(kind, paste).then((text) => FujuDomWeb.clipboardResult(request, text === null ? 0 : 1, text || ''));
+      } else if (w && w.textInput.active && e.clipboardData) {
+        const text = e.clipboardData.getData('text/plain');
+        if (text) FujuDomWeb.sendText(w, 0, text, 0, 0);
+      }
+    },
+
+    async readClipboard(kind, pasted = FujuDomWeb.pasted) {
+      const html = (kind & 1) !== 0, check = kind >= 2;
+      if (pasted) {
+        const data = html ? pasted.html : pasted.plain;
+        if (check) return data === null ? null : '1';
+        if (!html || data) FujuDomWeb.pasted = null;
+        return data;
+      }
+      const clipboard = navigator.clipboard;
+      if (!clipboard) return null;
+      if (!html && !check && clipboard.readText) return clipboard.readText();
+      if (!clipboard.read) return null;
+      const type = html ? 'text/html' : 'text/plain';
+      for (const item of await clipboard.read()) {
+        if (!item.types.includes(type)) continue;
+        if (check) return '1';
+        return (await item.getType(type)).text();
+      }
+      return null;
     },
 
     clipboardResult(request, status, text) {
@@ -873,15 +933,7 @@ addToLibrary({
       on('focusout', () => queueMicrotask(() => {
         if (!w.closed && !FujuDomWeb.windowOwnsFocus(w)) FujuDomWeb.setFocus(w, false);
       }));
-      on('paste', (e) => {
-        const text = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
-        e.preventDefault();
-        if (FujuDomWeb.pendingRead >= 0) {
-          const request = FujuDomWeb.pendingRead;
-          FujuDomWeb.pendingRead = -1;
-          FujuDomWeb.clipboardResult(request, 1, text);
-        }
-      });
+      on('paste', (e) => FujuDomWeb.onPaste(null, e));
       w.element.appendChild(root);
       return root;
     },
@@ -2955,7 +3007,16 @@ addToLibrary({
         window.visualViewport.addEventListener('resize', () => FujuDomWeb.pushAllInsets());
         window.visualViewport.addEventListener('scroll', () => FujuDomWeb.pushAllInsets());
       }
-      window.addEventListener('pointerdown', (e) => FujuDomWeb.handleGlobalPointerDown(e), true);
+      window.addEventListener('keydown', (e) => {
+        FujuDomWeb.pasted = null;
+        const key = (e.key || '').toLowerCase();
+        FujuDomWeb.pasteKey = ((e.ctrlKey || e.metaKey) && (e.code === 'KeyV' || key === 'v')) || (e.shiftKey && key === 'insert');
+      }, true);
+      window.addEventListener('pointerdown', (e) => {
+        FujuDomWeb.pasted = null;
+        FujuDomWeb.pasteKey = false;
+        FujuDomWeb.handleGlobalPointerDown(e);
+      }, true);
       for (const name of ['fullscreenchange', 'webkitfullscreenchange', 'fullscreenerror', 'webkitfullscreenerror']) {
         document.addEventListener(name, () => FujuDomWeb.onFullScreenChange());
       }

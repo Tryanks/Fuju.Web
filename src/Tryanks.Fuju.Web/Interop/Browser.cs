@@ -144,7 +144,7 @@ internal static unsafe class Browser
     public static extern int fuju_domweb_clipboard_write_html(int request, char* text, int length, char* html, int htmlLength);
 
     [DllImport(Libraries.Browser)]
-    public static extern int fuju_domweb_clipboard_read(int request);
+    public static extern int fuju_domweb_clipboard_read(int request, int kind);
 
     [DllImport(Libraries.Browser)]
     public static extern int fuju_domweb_open_uri(char* uri, int length);
@@ -251,6 +251,7 @@ internal static unsafe class Browser
         public const int File = 17;
         public const int Font = 18;
         public const int TextField = 19;
-        public const int Count = 20;
+        public const int Pinch = 20;
+        public const int Count = 21;
     }
 }

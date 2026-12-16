@@ -16,7 +16,7 @@ namespace Tryanks.Fuju.Web;
 /// Pages served over plain HTTP have no asynchronous Clipboard API. There, writing goes through
 /// <c>document.execCommand('copy')</c>, whose <c>copy</c> event this platform answers with the text, and reading
 /// works only from the handler of a key press: the key keeps its default action, the browser's own paste follows
-/// in the same task, and its <c>paste</c> event carries the clipboard's text. <see cref="GetTextAsync"/> called
+/// in the same task, and its <c>paste</c> event carries the clipboard's text. <see cref="BrowserClipboard.GetTextAsync"/> called
 /// at any other time returns <see langword="null"/> there.
 /// </para>
 /// <para>
@@ -25,7 +25,7 @@ namespace Tryanks.Fuju.Web;
 /// so content's other formats are not written.
 /// </para>
 /// </remarks>
-internal sealed unsafe class WebClipboard : IClipboard
+internal sealed unsafe class WebClipboard : BrowserClipboard
 {
     private readonly Dictionary<int, TaskCompletionSource<string?>> _reads = [];
     private readonly Dictionary<int, TaskCompletionSource<bool>> _writes = [];
@@ -37,12 +37,10 @@ internal sealed unsafe class WebClipboard : IClipboard
     }
 
     /// <inheritdoc />
-    public ValueTask<string?> GetTextAsync(CancellationToken cancellationToken = default)
+    protected override ValueTask<string?> Read(ClipboardRead kind, CancellationToken cancellationToken)
     {
-        if (cancellationToken.IsCancellationRequested)
-            return ValueTask.FromCanceled<string?>(cancellationToken);
         int request = ++_nextRequest;
-        if (Browser.fuju_domweb_clipboard_read(request) < 0)
+        if (Browser.fuju_domweb_clipboard_read(request, (int)kind) < 0)
             return ValueTask.FromResult<string?>(null);
         var completion = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
         _reads.Add(request, completion);
@@ -59,7 +57,7 @@ internal sealed unsafe class WebClipboard : IClipboard
     }
 
     /// <inheritdoc />
-    public ValueTask<bool> SetTextAsync(string text)
+    public override ValueTask<bool> SetTextAsync(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
         int request = ++_nextRequest;
@@ -74,7 +72,7 @@ internal sealed unsafe class WebClipboard : IClipboard
     }
 
     /// <inheritdoc />
-    public ValueTask<bool> SetContentAsync(ClipboardContent content)
+    public override ValueTask<bool> SetContentAsync(ClipboardContent content)
     {
         ArgumentNullException.ThrowIfNull(content);
         string? html = content.Get("text/html");

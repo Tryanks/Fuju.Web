@@ -273,6 +273,14 @@ internal sealed unsafe class WebPopup : IPlatformPopup, IPlatformNativeTextField
         _events.OnPointer(pointerEvent);
     }
 
+    public void DeliverPinch(in PinchEvent pinch)
+    {
+        if (_closed)
+            return;
+        _pointer = pinch.Position;
+        _events.OnPinch(pinch);
+    }
+
     public void DeliverWheel(double x, double y, double deltaX, double deltaY, int deltaMode, bool notched, int modifiers)
     {
         if (_closed)

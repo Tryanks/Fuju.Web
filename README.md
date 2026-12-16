@@ -151,8 +151,11 @@ menu's item alike, succeeds, and asking later is refused, as the request's resul
 
 - *Clipboard.* A window's clipboard (`AppWindow.Clipboard`) is the browser's, text and HTML, as in WebAssembly; a
   write the browser refuses returns `false`. A paste the user starts (Ctrl+V, Command+V, Shift+Insert) is answered from
-  the browser's own paste event, without a prompt; a read at another time asks `navigator.clipboard.readText`, which
-  the browser may refuse or prompt for.
+  the browser's own paste event, without a prompt. `GetFormatAsync("text/html")` reads formatted text. A rich editor
+  can fall back to `GetTextAsync()` in the same paste. Reads and format checks at other times use the browser's
+  Clipboard API in a secure context and may prompt for permission.
+- *Gestures.* Windows and popups receive a Safari trackpad's pinch and rotation. The scale and angle are relative
+  to the start of the gesture. Touchscreen pinches come from the touch pointers on every browser.
 - *Files.* `FilePicker` opens the browser's pickers, as Fuju's WebAssembly platform does (Fuju's
   `docs/guide/desktop-integration.md`): the File System Access API's in Chromium (open, save, folders), elsewhere an
   `<input type="file">` to open, and saving offers the content as a download. The files' bytes go over the connection
@@ -179,7 +182,7 @@ over plain HTTP from another computer is not a secure context, which the browser
 |---|---|---|
 | Copy | the Clipboard API, or `execCommand('copy')` where refused | `execCommand('copy')` |
 | Paste the user starts | the paste event | the paste event |
-| Read at another time | `navigator.clipboard.readText` (may prompt) | none (`null`) |
+| Read at another time | `navigator.clipboard.readText` or `read` (may prompt) | none (`null`) |
 | File pickers | Chromium's File System Access pickers; `<input>` and download elsewhere | `<input>` and download in every browser |
 | Links | a new tab | a new tab |
 

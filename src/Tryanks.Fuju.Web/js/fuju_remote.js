@@ -10,7 +10,7 @@
 (() => {
   'use strict';
 
-  const VERSION = 1;
+  const VERSION = 2;
 
   // From the application.
   const WELCOME = 1, WINDOW_CREATE = 2, WINDOW_DESTROY = 3, REQUEST_FRAME = 4, FRAME = 5, BITMAP = 6, TITLE = 7, CURSOR = 8,
@@ -688,41 +688,22 @@
   // makes for it: the key goes to the application, and the browser's paste event, which follows the key at once, carries
   // the clipboard's text, without a prompt and over plain HTTP as well. A paste from the browser's menu reaches the
   // application as typed text (the core's), and a native field pastes as the browser does.
-  let pasted = null, pasteKey = false;
-  document.addEventListener('keydown', (e) => {
-    pasted = null;
-    const key = (e.key || '').toLowerCase();
-    pasteKey = ((e.ctrlKey || e.metaKey) && (e.code === 'KeyV' || key === 'v')) || (e.shiftKey && key === 'insert');
-  }, true);
-  document.addEventListener('pointerdown', () => {
-    pasted = null;
-    pasteKey = false;
-  }, true);
   document.addEventListener('paste', (e) => {
-    if (!pasteKey || core.isNativeFieldTarget(e.target)) return;
-    pasteKey = false;
-    pasted = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
+    if (!core.pasteKey || core.isNativeFieldTarget(e.target)) return;
+    core.pasteKey = false;
+    core.rememberPaste(e);
     e.preventDefault();
     e.stopPropagation();
   }, true);
 
-  function clipboardRead(request) {
-    if (pasted !== null) {
-      const text = pasted;
-      pasted = null;
-      clipboardAnswer(request, 1, text);
-      return;
-    }
-    const clipboard = navigator.clipboard;
-    if (clipboard && clipboard.readText) {
-      clipboard.readText().then((text) => clipboardAnswer(request, 1, text), () => clipboardAnswer(request, 0, ''));
-      return;
-    }
-    clipboardAnswer(request, 0, '');
+  function clipboardRead(request, kind) {
+    core.readClipboard(kind).then(
+      (text) => clipboardAnswer(request, text === null ? 0 : 1, text || ''),
+      () => clipboardAnswer(request, 0, ''));
   }
 
-  // A write arrives a round trip after the user's key or click, within the time the browser allows a write after it.
   function clipboardWrite(request, text, html) {
+    core.pasted = null;
     const done = (ok) => clipboardAnswer(request, ok ? 2 : 0, '');
     const command = () => done(core.copyCommand(text, html) > 0);
     const clipboard = navigator.clipboard;
@@ -913,7 +894,7 @@
       return null;
     }
     case CLIPBOARD_READ:
-      clipboardRead(request);
+      clipboardRead(request, dv.getUint8(5));
       return null;
     case OPEN_URI:
       uriAnswer(request, core.guard(() => openUri(readLong(buffer, 5)[0])) === true);

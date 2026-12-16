@@ -21,6 +21,8 @@ internal interface IWebSurface
 
     void DeliverPointer(int kind, uint pointerId, int type, int button, int clickCount, double x, double y, int modifiers);
 
+    void DeliverPinch(in PinchEvent pinch);
+
     void DeliverWheel(double x, double y, double deltaX, double deltaY, int deltaMode, bool notched, int modifiers);
 
     void DeliverCloseRequested();

@@ -27,25 +27,23 @@ namespace Tryanks.Fuju.Web.Remote;
 /// <see cref="RemoteServices.MaxClipboardChars"/> arrives whole.
 /// </para>
 /// </remarks>
-internal sealed class RemoteClipboard(RemoteServices services) : IClipboard
+internal sealed class RemoteClipboard(RemoteServices services) : BrowserClipboard
 {
     /// <inheritdoc/>
-    public ValueTask<string?> GetTextAsync(CancellationToken cancellationToken = default)
+    protected override ValueTask<string?> Read(ClipboardRead kind, CancellationToken cancellationToken)
     {
-        if (cancellationToken.IsCancellationRequested)
-            return ValueTask.FromCanceled<string?>(cancellationToken);
-        return services.HasEnded ? ValueTask.FromResult<string?>(null) : new ValueTask<string?>(services.ReadClipboard(cancellationToken));
+        return services.HasEnded ? ValueTask.FromResult<string?>(null) : new ValueTask<string?>(services.ReadClipboard(kind, cancellationToken));
     }
 
     /// <inheritdoc/>
-    public ValueTask<bool> SetTextAsync(string text)
+    public override ValueTask<bool> SetTextAsync(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
         return services.HasEnded ? ValueTask.FromResult(false) : new ValueTask<bool>(services.WriteClipboard(text, null));
     }
 
     /// <inheritdoc/>
-    public ValueTask<bool> SetContentAsync(ClipboardContent content)
+    public override ValueTask<bool> SetContentAsync(ClipboardContent content)
     {
         ArgumentNullException.ThrowIfNull(content);
         // Browsers write no other type but text/plain and text/html.

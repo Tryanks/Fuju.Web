@@ -1,3 +1,4 @@
+using Fuju.Input;
 using Fuju.Platform;
 
 namespace Tryanks.Fuju.Web.Input;
@@ -38,5 +39,18 @@ internal static class WheelMapping
             Phase = ScrollPhase.None,
             Modifiers = modifiers,
         };
+    }
+}
+
+/// <summary>Safari reports absolute scale and clockwise degrees since the start of the trackpad gesture.</summary>
+internal static class PinchMapping
+{
+    public static PinchEvent Map(int phase, double x, double y, double scale, double degrees)
+    {
+        var at = new Point((float)x, (float)y);
+        if (phase == 0)
+            return new PinchEvent(PinchPhase.Started, at, 1);
+        return new PinchEvent(phase == 1 ? PinchPhase.Changed : PinchPhase.Ended, at,
+            (float)(scale > 0 ? scale : 1), (float)(degrees * (Math.PI / 180)));
     }
 }

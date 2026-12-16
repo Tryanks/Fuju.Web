@@ -352,6 +352,14 @@ internal sealed unsafe partial class WebWindow : IPlatformWindow, IPlatformNativ
             _events.OnPointer(_pointer.Map(kind, pointerId, type, button, clickCount, x, y, modifiers));
     }
 
+    public void DeliverPinch(in PinchEvent pinch)
+    {
+        if (_closed)
+            return;
+        _pointer.MovedTo(pinch.Position);
+        _events.OnPinch(pinch);
+    }
+
     public void DeliverWheel(double x, double y, double deltaX, double deltaY, int deltaMode, bool notched, int modifiers)
     {
         if (_closed)
