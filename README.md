@@ -428,7 +428,9 @@ instruction sets".)
   break a ligature apart is drawn a cluster per span at HarfRust's positions, each widened by padding after its glyphs;
   letters that join stay in one span, scaled horizontally (between 0.5 and 2) to HarfRust's width. Text in the
   browser's own fonts is measured by the browser with the kerning and the unhinted widths its spans are drawn with.
-  Runs drawn without text (glyph runs from a canvas) are rasterized once into a 2D `<canvas>`.
+  Runs drawn without text (glyph runs from a canvas) are rasterized once into a 2D `<canvas>`. A linear, radial,
+  focal or sweep gradient fills the run's alpha mask in the node's coordinates. Its stops and placement can change
+  without another glyph upload.
   OpenType features and variable font axes are CSS `font-feature-settings` and `font-variation-settings`, on drawn
   text and native fields alike. A text's stroke is spans of its own with a `-webkit-text-stroke`, under or over those
   of its fill; a blurred stroke (a glow) is those spans with a `filter: blur()`.
@@ -519,7 +521,6 @@ and in Firefox, which emboldens with wider advances itself, by -1.2% to 2.5% on 
   drawn as a plain layer, as is `BlendMode.HardMix`, which CSS does not have.
 - **Blending inside a transform, a path clip or a layer** mixes with what is drawn inside it only: the browser isolates
   such an element from what is behind it.
-- **Gradient text** is drawn in the gradient's first colour.
 - **Image brushes over a GPU texture** paint nothing; those over a bitmap are drawn.
 - **Strokes that do not scale** keep their width under the path's own scale, not under a transform around the path.
 - **Text strokes** have the stroke's join in WebKit only: Chromium always draws mitred corners, Firefox round ones.

@@ -60,6 +60,8 @@ function fakeContext() {
       if (!box.every(Number.isFinite)) throw new Error('drawImage ' + box);
       c.drawn.push(source);
     },
+    createLinearGradient(...line) { return { ...c.createConicGradient(), kind: 'linear', line }; },
+    createRadialGradient(...circles) { return { ...c.createConicGradient(), kind: 'radial', circles }; },
     createConicGradient() {
       const stops = [];
       return {
@@ -307,6 +309,9 @@ must(surface.querySelectorAll('span.fuju-text').some((e) => e.style.color === 't
   e.style.fontFeatureSettings === '"liga" 0'), 'stroked text');
 // A bitmap's pixels draw every element that shows it, an image brush's canvas among them.
 for (const id of [...w.bitmaps.keys()]) FujuDomWeb.uploadBitmap(w.id, id, 2, 2, new Uint8Array(16).fill(255));
+const fade = surface.querySelectorAll('canvas.fuju-glyph-image').map((e) => e.getContext('2d').drawn.at(-1))
+  .find((g) => g && g.kind === 'linear');
+must(fade && fade.line[0] > 30 && fade.line[2] === 48 && fade.stops.length === 2, 'moving gradient on a glyph mask');
 const painted = surface.querySelectorAll('canvas.fuju-path-canvas').map((e) => e.getContext('2d').drawn[1]);
 const conic = painted.find((e) => e && e.kind === 'conic');
 // From 90 to 270 degrees, red to blue, and the stops' colours outside.

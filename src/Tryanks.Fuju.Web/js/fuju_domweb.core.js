@@ -82,6 +82,7 @@ addToLibrary({
     OP_RELEASE_GLYPH_IMAGE: 23,
     OP_KEEP_NODE: 24,
     OP_PUSH_CLIP_PATH: 25,
+    OP_DRAW_GRADIENT_GLYPH_IMAGE: 26,
 
     call(slot, ...args) {
       return FujuDomWeb.port.call(slot, ...args);
@@ -2464,6 +2465,7 @@ addToLibrary({
           p += byteLen;
           break;
         }
+        case FujuDomWeb.OP_DRAW_GRADIENT_GLYPH_IMAGE:
         case FujuDomWeb.OP_DRAW_GLYPH_IMAGE: {
           const id = dv.getInt32(p, true); p += 4;
           const x = dv.getFloat32(p, true); p += 4;
@@ -2482,12 +2484,37 @@ addToLibrary({
           FujuDomWeb.setStyle(el, 'top', (y - top.oy) + 'px');
           FujuDomWeb.setStyle(el, 'width', width + 'px');
           FujuDomWeb.setStyle(el, 'height', height + 'px');
-          if (el.__fujuImage !== image) {
+          const gradient = op === FujuDomWeb.OP_DRAW_GRADIENT_GLYPH_IMAGE;
+          if (gradient || el.__fujuGradient || el.__fujuImage !== image) {
+            el.__fujuGradient = gradient;
             el.__fujuImage = image;
             if (el.width !== image.width) el.width = image.width;
             if (el.height !== image.height) el.height = image.height;
             const ctx = el.getContext('2d');
             if (ctx) ctx.putImageData(image, 0, 0);
+            if (gradient) {
+              const kind = bytes[p++];
+              if (kind < 1 || kind > 4) throw new Error('Unknown glyph gradient ' + kind);
+              const m = { cw: image.width, ch: image.height, opacity: 1, kind };
+              if (kind === 1) {
+                m.line = [dv.getFloat32(p, true), dv.getFloat32(p + 4, true), dv.getFloat32(p + 8, true), dv.getFloat32(p + 12, true)];
+                p += 16;
+              } else {
+                m.matrix = readMatrix();
+                if (kind === 3) {
+                  m.focus = [dv.getFloat32(p, true), dv.getFloat32(p + 4, true), dv.getFloat32(p + 8, true)];
+                  p += 12;
+                } else if (kind === 4) {
+                  m.startAngle = dv.getFloat32(p, true); m.endAngle = dv.getFloat32(p + 4, true); p += 8;
+                }
+              }
+              m.stops = readStops();
+              if (ctx) {
+                const sx = image.width / width, sy = image.height / height;
+                ctx.setTransform(sx, 0, 0, sy, -x * sx, -y * sy);
+                FujuDomWeb.paintMask(ctx, m, null);
+              }
+            }
           }
           break;
         }
@@ -2857,9 +2884,14 @@ addToLibrary({
         ctx.fill(path, m.fillRule);
       }
 
+      FujuDomWeb.paintMask(ctx, m, source);
+    },
+
+    // Paint over the alpha of a path or glyphs. The current transform maps the brush's coordinates into the mask.
+    paintMask(ctx, m, source) {
       ctx.globalCompositeOperation = 'source-in';
       ctx.globalAlpha = m.opacity;
-      ctx.transform(...m.matrix);
+      if (m.matrix) ctx.transform(...m.matrix);
       // The canvas's box in the paint's own space.
       const t = ctx.getTransform();
       const det = t.a * t.d - t.b * t.c;
@@ -2871,7 +2903,14 @@ addToLibrary({
       }
       const flat = !Number.isFinite(u0 + u1 + v0 + v1);
       if (!flat && m.stops) {
-        ctx.fillStyle = FujuDomWeb.sweepPaint(ctx, m);
+        if (m.kind >= 1 && m.kind <= 3) {
+          const paint = m.line ? ctx.createLinearGradient(...m.line) :
+            ctx.createRadialGradient(...(m.focus || [0, 0, 0]), 0, 0, 1);
+          for (const s of m.stops) paint.addColorStop(Math.max(0, Math.min(1, s[0])), FujuDomWeb.rgbaCss(s[1], s[2], s[3], s[4]));
+          ctx.fillStyle = paint;
+        } else {
+          ctx.fillStyle = FujuDomWeb.sweepPaint(ctx, m);
+        }
         ctx.fillRect(u0, v0, u1 - u0, v1 - v0);
       } else if (!flat && source && source.__fujuUploads) {
         FujuDomWeb.paintPicture(ctx, m, source, u0, v0, u1, v1);

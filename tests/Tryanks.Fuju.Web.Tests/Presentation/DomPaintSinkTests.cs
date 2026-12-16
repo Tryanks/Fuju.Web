@@ -558,7 +558,7 @@ public sealed class DomPaintSinkTests
         painter.InvalidatePaint();
         ui.AdvanceTime(TimeSpan.FromMilliseconds(16));
         Assert.AreEqual(0, ui.Decoder.LastCounts.DefineGlyphImage, "a glyph image is sent once");
-        Assert.AreEqual(1, ui.Decoder.LastCounts.DrawGlyphImage);
+        Assert.AreEqual(2, ui.Decoder.LastCounts.DrawGlyphImage);
         Assert.AreEqual(2, ui.Decoder.LastCounts.DrawPath);
         Assert.AreEqual(1, ui.Decoder.LastCounts.PushClipPath);
     }
@@ -718,6 +718,7 @@ public sealed class DomPaintSinkTests
             new ShapedGlyph { Font = font, Glyph = 37, X = 9 },
         ];
 
+        private static readonly GradientStop[] s_fade = [new(0, Color.Transparent), new(1, Blue)];
         private readonly PathBuilder _builder = new();
         private readonly PathBuilder _clip = new();
         private readonly VectorPath _path = new PathBuilder().MoveTo(0, 0).LineTo(8, 0).LineTo(4, 8).Close().ToPath();
@@ -730,6 +731,9 @@ public sealed class DomPaintSinkTests
         {
             _phase = _phase >= 10 ? 0 : _phase + 1;
             context.DrawGlyphs(_glyphs, new Point(4, 20), 14, Blue);
+            // A transparent first stop still draws a mask. Moving the gradient reuses that mask.
+            context.DrawGlyphs(_glyphs, new Point(30, 20), 14,
+                PaintBrush.LinearGradient(new Point(30 + _phase, 0), new Point(48, 0), s_fade));
             _builder.Clear().MoveTo(_phase, 0).LineTo(_phase + 10, 0).LineTo(_phase + 5, 10.5f).Close();
             context.FillPath(_builder, new Point(30, 0), 1, Red);
             context.FillPath(_path, new Point(50, 0), 1, Green);
@@ -1327,13 +1331,31 @@ public sealed class DomPaintSinkTests
                         break;
                     }
 
+                    case FrameOp.DrawGradientGlyphImage:
                     case FrameOp.DrawGlyphImage:
                     {
                         counts.DrawGlyphImage++;
                         int id = ReadInt32(ops, ref pos);
                         string r = ReadRect(ops, ref pos);
                         Assert.Contains(id, _glyphImages, $"glyph image {id} drawn before it was defined");
-                        current.Commands.Add($"DrawGlyphImage {r}");
+                        string paint = "";
+                        if (op == FrameOp.DrawGradientGlyphImage)
+                        {
+                            var kind = (PaintBrushKind)ops[pos++];
+                            int geometry = kind switch
+                            {
+                                PaintBrushKind.LinearGradient => 4,
+                                PaintBrushKind.RadialGradient => 6,
+                                PaintBrushKind.FocalRadialGradient => 9,
+                                PaintBrushKind.SweepGradient => 8,
+                                _ => throw new InvalidOperationException($"Unknown glyph brush {kind}"),
+                            };
+                            paint = $" {kind}";
+                            for (int i = 0; i < geometry; i++)
+                                paint += " " + ReadSingle(ops, ref pos).ToString(CultureInfo.InvariantCulture);
+                            paint += " " + ReadStops(ops, ref pos);
+                        }
+                        current.Commands.Add($"DrawGlyphImage {r}{paint}");
                         break;
                     }
 

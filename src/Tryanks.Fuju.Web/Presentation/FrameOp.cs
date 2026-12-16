@@ -40,6 +40,9 @@ internal enum FrameOp : byte
     /// fill rule and placement, and its bounds in the node's coordinates.
     /// </summary>
     PushClipPath = 25,
+
+    /// <summary>A glyph image as an alpha mask, then the gradient kind, geometry and stops in node coordinates.</summary>
+    DrawGradientGlyphImage = 26,
 }
 
 /// <summary>What <see cref="DomPaintSink"/> does with the core's <c>contentChanged</c> hint.</summary>

@@ -498,15 +498,15 @@ internal sealed unsafe class DomPaintSink : IPaintSink
 
         ReadOnlySpan<ShapedGlyph> glyphs = run.Glyphs;
         TextStroke stroke = run.Stroke;
-        bool fills = run.Color.A > 0f;
+        bool fills = run.HasBrush ? run.Brush.Opacity > 0 && !run.Brush.Stops.IsEmpty : run.Color.A > 0f;
         bool strokes = stroke.IsVisible && stroke.Color.A > 0f;
         if (glyphs.IsEmpty || (!fills && !strokes) || run.Opacity <= 0f)
             return;
 
         if (run.Text.IsEmpty)
         {
-            // The core sends a stroke only with the text it follows, and a gradient only without text: the glyphs are
-            // then in the colour of its first stop.
+            // DrawGlyphs with a gradient supplies glyph IDs. The page tints their combined alpha, including
+            // colour glyphs, so changing the gradient does not require rasterizing the glyphs again.
             if (fills)
                 DrawRasterizedGlyphRun(in run);
             return;
@@ -647,7 +647,8 @@ internal sealed unsafe class DomPaintSink : IPaintSink
 
         float scale = _frameScale;
         ReadOnlySpan<ShapedGlyph> glyphs = run.Glyphs;
-        Color fgColor = new(run.Color.R, run.Color.G, run.Color.B, run.Color.A * run.Opacity);
+        Color fgColor = run.HasBrush ? Color.White
+            : new Color(run.Color.R, run.Color.G, run.Color.B, run.Color.A * run.Opacity);
         int count = glyphs.Length;
         if (_glyphOrigins.Length < count * 2)
             _glyphOrigins = new int[Math.Max(count * 2, _glyphOrigins.Length * 2)];
@@ -681,12 +682,17 @@ internal sealed unsafe class DomPaintSink : IPaintSink
 
         if (!kept)
             UseSlot(slot);
-        _writer.WriteOp(FrameOp.DrawGlyphImage);
+        _writer.WriteOp(run.HasBrush ? FrameOp.DrawGradientGlyphImage : FrameOp.DrawGlyphImage);
         _writer.WriteInt32(slot.Id);
         _writer.WriteSingle((origins[0] + slot.Left) / scale);
         _writer.WriteSingle((origins[1] + slot.Top) / scale);
         _writer.WriteSingle(slot.Width / scale);
         _writer.WriteSingle(slot.Height / scale);
+        if (run.HasBrush)
+        {
+            _writer.WriteByte((byte)run.Brush.Kind);
+            WriteGradient(run.Brush, run.Brush.Opacity * run.Opacity);
+        }
     }
 
     private ResourceSlot? RasterizeGlyphImage(in PaintGlyphRun run, ReadOnlySpan<int> origins, Color fgColor, ulong key)
@@ -942,33 +948,11 @@ internal sealed unsafe class DomPaintSink : IPaintSink
                 break;
 
             case PaintBrushKind.LinearGradient:
-                _writer.WriteSingle(brush.GradientStart.X);
-                _writer.WriteSingle(brush.GradientStart.Y);
-                _writer.WriteSingle(brush.GradientEnd.X);
-                _writer.WriteSingle(brush.GradientEnd.Y);
-                WriteGradientStops(brush.Stops, brush.Opacity);
-                break;
-
             case PaintBrushKind.RadialGradient:
-                WriteMatrix(brush.RadialTransform);
-                WriteGradientStops(brush.Stops, brush.Opacity);
-                break;
-
             case PaintBrushKind.FocalRadialGradient:
-                WriteMatrix(brush.RadialTransform);
-                _writer.WriteSingle(brush.FocalPoint.X);
-                _writer.WriteSingle(brush.FocalPoint.Y);
-                _writer.WriteSingle(brush.FocalRadius);
-                WriteGradientStops(brush.Stops, brush.Opacity);
-                break;
-
-            // SVG has no paint like these two: the page paints them on a canvas as large as the path.
             case PaintBrushKind.SweepGradient:
-                WriteMatrix(brush.RadialTransform);
-                _writer.WriteRect(PathBounds(path.Coordinates, path.Origin, path.Scale, path.MirrorAxis));
-                _writer.WriteSingle(brush.StartAngle);
-                _writer.WriteSingle(brush.EndAngle);
-                WriteGradientStops(brush.Stops, brush.Opacity);
+                WriteGradient(brush, brush.Opacity, brush.Kind == PaintBrushKind.SweepGradient
+                    ? PathBounds(path.Coordinates, path.Origin, path.Scale, path.MirrorAxis) : null);
                 break;
 
             case PaintBrushKind.Image:
@@ -1018,8 +1002,35 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         _writer.WriteSingle(path.MirrorAxis);
     }
 
-    private void WriteGradientStops(ReadOnlySpan<GradientStop> stops, float opacity)
+    // A sweep on a path also sends the bounds for the canvas. A glyph mask already carries its bounds.
+    private void WriteGradient(in PaintBrush brush, float opacity, Rect? sweepBounds = null)
     {
+        if (brush.Kind == PaintBrushKind.LinearGradient)
+        {
+            _writer.WriteSingle(brush.GradientStart.X);
+            _writer.WriteSingle(brush.GradientStart.Y);
+            _writer.WriteSingle(brush.GradientEnd.X);
+            _writer.WriteSingle(brush.GradientEnd.Y);
+        }
+        else
+        {
+            WriteMatrix(brush.RadialTransform);
+            if (brush.Kind == PaintBrushKind.FocalRadialGradient)
+            {
+                _writer.WriteSingle(brush.FocalPoint.X);
+                _writer.WriteSingle(brush.FocalPoint.Y);
+                _writer.WriteSingle(brush.FocalRadius);
+            }
+            else if (brush.Kind == PaintBrushKind.SweepGradient)
+            {
+                if (sweepBounds is { } bounds)
+                    _writer.WriteRect(bounds);
+                _writer.WriteSingle(brush.StartAngle);
+                _writer.WriteSingle(brush.EndAngle);
+            }
+        }
+
+        ReadOnlySpan<GradientStop> stops = brush.Stops;
         _writer.WriteInt32(stops.Length);
         for (int i = 0; i < stops.Length; i++)
         {
