@@ -45,6 +45,16 @@ internal sealed unsafe class DomPaintSink : IPaintSink
     private const byte SpanLetterSpacingSafe = 16;
     private const byte SpanBrowserFont = 32;
     private const byte SpanCluster = 64;
+    private const byte SpanStroke = 128;
+
+    private const byte PathStroke = 1;
+    private const byte PathDash = 2;
+    private const byte PathBlur = 4;
+
+    private const byte LayerBounds = 1;
+    private const byte LayerBackdropBlur = 2;
+    private const byte LayerContentBlur = 4;
+    private const byte LayerBlend = 8;
 
     private static readonly DomFontDescriptor s_defaultFont = new("sans-serif", 400, false, false, false, false, null);
 
@@ -487,19 +497,39 @@ internal sealed unsafe class DomPaintSink : IPaintSink
             return;
 
         ReadOnlySpan<ShapedGlyph> glyphs = run.Glyphs;
-        if (glyphs.IsEmpty || run.Color.A <= 0f || run.Opacity <= 0f)
+        TextStroke stroke = run.Stroke;
+        bool fills = run.Color.A > 0f;
+        bool strokes = stroke.IsVisible && stroke.Color.A > 0f;
+        if (glyphs.IsEmpty || (!fills && !strokes) || run.Opacity <= 0f)
             return;
 
         if (run.Text.IsEmpty)
         {
-            DrawRasterizedGlyphRun(in run);
+            // The core sends a stroke only with the text it follows, and a gradient only without text: the glyphs are
+            // then in the colour of its first stop.
+            if (fills)
+                DrawRasterizedGlyphRun(in run);
             return;
         }
 
+        // A stroke is drawn by spans of its own, under or over those of the whole run's fill, so that no letter's stroke
+        // covers its neighbour's fill, and a blurred one is the blurred silhouette of the stroke alone.
+        if (strokes && !stroke.OverFill)
+            DrawGlyphSpans(in run, strokes: true);
+        if (fills)
+            DrawGlyphSpans(in run, strokes: false);
+        if (strokes && stroke.OverFill)
+            DrawGlyphSpans(in run, strokes: true);
+    }
+
+    // The run's text in spans filled with its colour, or in spans that draw only its stroke, which colour glyphs lack.
+    private void DrawGlyphSpans(in PaintGlyphRun run, bool strokes)
+    {
+        ReadOnlySpan<ShapedGlyph> glyphs = run.Glyphs;
         ReadOnlySpan<char> text = run.Text;
         int index = 0;
         while (GlyphSegmenter.TryNext(
-            glyphs, text, run.TextStart, run.IsRightToLeft, run.Advance, run.FontSize, run.DrawsColorGlyphs, _glyphSource,
+            glyphs, text, run.TextStart, run.IsRightToLeft, run.Advance, run.FontSize, run.DrawsColorGlyphs && !strokes, _glyphSource,
             ref index, out GlyphSegment segment))
         {
             if (segment.TextEnd <= segment.TextStart)
@@ -509,7 +539,7 @@ internal sealed unsafe class DomPaintSink : IPaintSink
                 ? resolved
                 : s_defaultFont;
 
-            byte flags = 0;
+            byte flags = strokes ? SpanStroke : (byte)0;
             if (run.IsRightToLeft)
                 flags |= SpanRightToLeft;
             if (desc.Italic)
@@ -545,12 +575,23 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         _writer.WriteSingle(run.BaselineOrigin.Y + y);
         _writer.WriteSingle(run.FontSize);
         _writer.WriteSingle(advance);
-        _writer.WriteColor(run.Color, run.Opacity);
+        bool strokes = (flags & SpanStroke) != 0;
+        _writer.WriteColor(strokes ? run.Stroke.Color : run.Color, run.Opacity);
         _writer.WriteByte(flags);
         _writer.WriteInt32(desc.Weight);
         _writer.WriteStringRef(desc.CssFamily);
         _writer.WriteStringRef(desc.Language);
         _writer.WriteStringRef(text);
+        // The browser's own fonts are measured with their default features, so they are drawn with them.
+        _writer.WriteStringRef(desc.IsFallback ? "" : CssFontSettings.Features(run.Features));
+        _writer.WriteStringRef(desc.Variations);
+        _writer.WriteByte(desc.HasOpticalSize ? (byte)1 : (byte)0);
+        if (strokes)
+        {
+            _writer.WriteSingle(run.Stroke.Width);
+            _writer.WriteByte((byte)run.Stroke.Join);
+            _writer.WriteSingle(run.Stroke.Blur);
+        }
     }
 
     // One span per cluster of a segment, at the cluster's position, as wide as the distance to the next cluster (the
@@ -806,13 +847,27 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         if (bitmap.IsDisposed || bitmap.Width <= 0 || bitmap.Height <= 0 || bounds.Width <= 0f || bounds.Height <= 0f || tint.A <= 0f)
             return;
 
+        if (BitmapSlot(bitmap) is not { } slot)
+            return;
+        _writer.WriteOp(FrameOp.DrawImage);
+        _writer.WriteInt32(slot.Id);
+        _writer.WriteRect(source);
+        _writer.WriteRect(bounds);
+        _writer.WriteCornerRadii(cornerRadii);
+        _writer.WriteColor(tint);
+        _writer.WriteByte(nearest ? (byte)1 : (byte)0);
+    }
+
+    // The slot of a bitmap the innermost node draws; null in a kept node (checked under Verify) that did not hold it.
+    private ResourceSlot? BitmapSlot(Bitmap bitmap)
+    {
         bool kept = _stack[_stackDepth - 1].Kept;
         if (!_bitmaps.TryGetValue(bitmap, out ResourceSlot? slot))
         {
             if (kept)
             {
                 ReportMismatch(_stack[_stackDepth - 1]);
-                return;
+                return null;
             }
 
             // Its pixels are sent at the end of the frame, before the frame itself.
@@ -822,13 +877,7 @@ internal sealed unsafe class DomPaintSink : IPaintSink
 
         if (!kept)
             UseSlot(slot);
-        _writer.WriteOp(FrameOp.DrawImage);
-        _writer.WriteInt32(slot.Id);
-        _writer.WriteRect(source);
-        _writer.WriteRect(bounds);
-        _writer.WriteCornerRadii(cornerRadii);
-        _writer.WriteColor(tint);
-        _writer.WriteByte(nearest ? (byte)1 : (byte)0);
+        return slot;
     }
 
     // The path data goes with every draw: a path from an immutable VectorPath also carries its key, by which the page
@@ -843,42 +892,106 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         if (!brush.IsStroke && brush.Kind == PaintBrushKind.Solid && brush.Color.A <= 0f)
             return;
 
+        ResourceSlot? image = null;
+        if (brush.Kind == PaintBrushKind.Image)
+        {
+            // A picture in a renderer's texture has no pixels to send: it paints nothing, as a texture that is gone does.
+            if (brush.Bitmap is not { IsDisposed: false, Width: > 0, Height: > 0 } bitmap)
+                return;
+            image = BitmapSlot(bitmap);
+            if (image is null)
+                return;
+        }
+
         _writer.WriteOp(FrameOp.DrawPath);
         WritePath(in path);
 
+        DashPattern? dash = brush.IsStroke && brush.Dash is { IsSolid: false } pattern ? pattern : null;
+        byte flags = brush.IsStroke ? PathStroke : (byte)0;
+        if (dash is not null)
+            flags |= PathDash;
+        if (brush.Blur > 0f)
+            flags |= PathBlur;
         _writer.WriteByte((byte)brush.Kind);
-        _writer.WriteByte(brush.IsStroke ? (byte)1 : (byte)0);
+        _writer.WriteByte(flags);
         if (brush.IsStroke)
         {
-            _writer.WriteSingle(brush.StrokeWidth);
+            // The page strokes in path units: a stroke in logical pixels is divided by the path's scale.
+            float unit = brush.IsNonScaling ? 1f / path.Scale : 1f;
+            _writer.WriteSingle(brush.StrokeWidth * unit);
             _writer.WriteByte((byte)brush.StrokeJoin);
             _writer.WriteByte((byte)brush.StrokeCap);
             _writer.WriteSingle(brush.MiterLimit);
+            if (dash is not null)
+            {
+                ReadOnlySpan<float> intervals = dash.Intervals;
+                _writer.WriteSingle(dash.Offset * unit);
+                _writer.WriteInt32(intervals.Length);
+                for (int i = 0; i < intervals.Length; i++)
+                    _writer.WriteSingle(intervals[i] * unit);
+            }
         }
 
-        if (brush.Kind == PaintBrushKind.Solid)
+        if (brush.Blur > 0f)
+            _writer.WriteSingle(brush.Blur * path.Scale);
+
+        switch (brush.Kind)
         {
-            _writer.WriteColor(brush.Color, brush.Opacity);
+            case PaintBrushKind.Solid:
+                _writer.WriteColor(brush.Color, brush.Opacity);
+                break;
+
+            case PaintBrushKind.LinearGradient:
+                _writer.WriteSingle(brush.GradientStart.X);
+                _writer.WriteSingle(brush.GradientStart.Y);
+                _writer.WriteSingle(brush.GradientEnd.X);
+                _writer.WriteSingle(brush.GradientEnd.Y);
+                WriteGradientStops(brush.Stops, brush.Opacity);
+                break;
+
+            case PaintBrushKind.RadialGradient:
+                WriteMatrix(brush.RadialTransform);
+                WriteGradientStops(brush.Stops, brush.Opacity);
+                break;
+
+            case PaintBrushKind.FocalRadialGradient:
+                WriteMatrix(brush.RadialTransform);
+                _writer.WriteSingle(brush.FocalPoint.X);
+                _writer.WriteSingle(brush.FocalPoint.Y);
+                _writer.WriteSingle(brush.FocalRadius);
+                WriteGradientStops(brush.Stops, brush.Opacity);
+                break;
+
+            // SVG has no paint like these two: the page paints them on a canvas as large as the path.
+            case PaintBrushKind.SweepGradient:
+                WriteMatrix(brush.RadialTransform);
+                _writer.WriteRect(PathBounds(path.Coordinates, path.Origin, path.Scale, path.MirrorAxis));
+                _writer.WriteSingle(brush.StartAngle);
+                _writer.WriteSingle(brush.EndAngle);
+                WriteGradientStops(brush.Stops, brush.Opacity);
+                break;
+
+            case PaintBrushKind.Image:
+                WriteMatrix(brush.ImageTransform);
+                _writer.WriteRect(PathBounds(path.Coordinates, path.Origin, path.Scale, path.MirrorAxis));
+                _writer.WriteInt32(image!.Id);
+                _writer.WriteRect(brush.ImageSource);
+                _writer.WriteByte((byte)brush.WrapX);
+                _writer.WriteByte((byte)brush.WrapY);
+                _writer.WriteByte(brush.Nearest ? (byte)1 : (byte)0);
+                _writer.WriteSingle(brush.Opacity);
+                break;
         }
-        else if (brush.Kind == PaintBrushKind.LinearGradient)
-        {
-            _writer.WriteSingle(brush.GradientStart.X);
-            _writer.WriteSingle(brush.GradientStart.Y);
-            _writer.WriteSingle(brush.GradientEnd.X);
-            _writer.WriteSingle(brush.GradientEnd.Y);
-            WriteGradientStops(brush.Stops, brush.Opacity);
-        }
-        else
-        {
-            AffineTransform map = brush.RadialTransform;
-            _writer.WriteSingle(map.M11);
-            _writer.WriteSingle(map.M12);
-            _writer.WriteSingle(map.M21);
-            _writer.WriteSingle(map.M22);
-            _writer.WriteSingle(map.OffsetX);
-            _writer.WriteSingle(map.OffsetY);
-            WriteGradientStops(brush.Stops, brush.Opacity);
-        }
+    }
+
+    private void WriteMatrix(AffineTransform map)
+    {
+        _writer.WriteSingle(map.M11);
+        _writer.WriteSingle(map.M12);
+        _writer.WriteSingle(map.M21);
+        _writer.WriteSingle(map.M22);
+        _writer.WriteSingle(map.OffsetX);
+        _writer.WriteSingle(map.OffsetY);
     }
 
     // The path's data (with the key of an immutable path), fill rule and placement, as DrawPath and PushClipPath write them.
@@ -1002,13 +1115,21 @@ internal sealed unsafe class DomPaintSink : IPaintSink
             }
         }
 
+        // A layer's sum with what is behind it is the one operator CSS has a blend mode for. A layer with another
+        // operator, or with the one blend mode CSS lacks, is a plain layer, as the core draws it where it cannot run them.
+        BlendMode blend = layer.Operator == LayerOperator.Plus ? BlendMode.PlusLighter : layer.BlendMode;
+        if (blend == BlendMode.HardMix)
+            blend = BlendMode.Normal;
+
         byte flags = 0;
         if (layer.HasBounds)
-            flags |= 1;
+            flags |= LayerBounds;
         if (backdropBlur > 0f)
-            flags |= 2;
+            flags |= LayerBackdropBlur;
         if (contentBlur > 0f)
-            flags |= 4;
+            flags |= LayerContentBlur;
+        if (blend != BlendMode.Normal)
+            flags |= LayerBlend;
 
         _writer.WriteOp(FrameOp.PushLayer);
         _writer.WriteByte(flags);
@@ -1022,6 +1143,8 @@ internal sealed unsafe class DomPaintSink : IPaintSink
             _writer.WriteSingle(backdropBlur);
         if (contentBlur > 0f)
             _writer.WriteSingle(contentBlur);
+        if (blend != BlendMode.Normal)
+            _writer.WriteByte((byte)blend);
     }
 
     public void PopLayer()
@@ -1038,11 +1161,7 @@ internal sealed unsafe class DomPaintSink : IPaintSink
             return;
 
         _writer.WriteOp(FrameOp.PushTransform);
-        _writer.WriteSingle(transform.Translation.X);
-        _writer.WriteSingle(transform.Translation.Y);
-        _writer.WriteSingle(transform.Scale);
-        _writer.WriteSingle(transform.Pivot.X);
-        _writer.WriteSingle(transform.Pivot.Y);
+        WriteMatrix(transform.Matrix);
     }
 
     public void PopTransform()

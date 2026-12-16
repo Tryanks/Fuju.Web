@@ -547,18 +547,12 @@ public sealed class DomPaintSinkTests
         Assert.IsGreaterThan(0, ui.Decoder.LastCounts.DrawGlyphSpan, "the label is drawn as text");
 
         ui.Decoder.Enabled = false;
-        long bytes = 0;
-        for (int pass = 0; pass < 2; pass++)
+        Allocations.AssertNone(50, _ =>
         {
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < 50; i++)
-            {
-                painter.InvalidatePaint();
-                label.InvalidatePaint();
-                ui.AdvanceTime(TimeSpan.FromMilliseconds(16));
-            }
-            bytes = GC.GetAllocatedBytesForCurrentThread() - before;
-        }
+            painter.InvalidatePaint();
+            label.InvalidatePaint();
+            ui.AdvanceTime(TimeSpan.FromMilliseconds(16));
+        }, "steady frames");
 
         ui.Decoder.Enabled = true;
         painter.InvalidatePaint();
@@ -567,7 +561,61 @@ public sealed class DomPaintSinkTests
         Assert.AreEqual(1, ui.Decoder.LastCounts.DrawGlyphImage);
         Assert.AreEqual(2, ui.Decoder.LastCounts.DrawPath);
         Assert.AreEqual(1, ui.Decoder.LastCounts.PushClipPath);
-        Assert.AreEqual(0, bytes);
+    }
+
+    [TestMethod]
+    public void EachBrushStrokeLayerAndMapIsSentAsThePageReadsIt()
+    {
+        using var ui = DomSinkHarness.Open(() => new PaintPainter().TestId("paint"));
+        List<string> sent = ui.Decoder.CommandsOf("paint");
+        string[] expected =
+        [
+            "PushTransform (0.87,0.50,-0.50,0.87,10.00,5.00)",
+            "stroke(1.00,0,0,4.00) dash(from 1.00: 2.00 0.50)", // 2 wide in logical pixels, at scale 2
+            "fill blur=6.00 solid(", // a sigma of 3 at scale 2
+            "focal((10.00,0.00,0.00,10.00,10.00,10.00) focus=0.50,0.00,0.10 [0.000:#FF0000FF,1.000:#0000FFFF])",
+            "sweep((1.00,0.00,0.00,1.00,10.00,10.00) [30.00,0.00,20.00,20.00] 90.0..270.0 [",
+            "image((5.00,0.00,0.00,5.00,0.00,0.00) [60.00,0.00,20.00,20.00] #1 [0.00,0.00,2.00,2.00] wrap=Repeat,Mirror nearest=1 op=0.50)",
+            "PushLayer op=0.500 bounds=[0.00,0.00,20.00,20.00] r=(0.0,0.0,0.0,0.0) blend=Multiply",
+            "blend=PlusLighter",
+        ];
+        int at = 0;
+        foreach (string part in expected)
+        {
+            at = sent.FindIndex(at, c => c.Contains(part, StringComparison.Ordinal));
+            Assert.IsGreaterThanOrEqualTo(0, at, $"'{part}' in this order in:\n{string.Join('\n', sent)}");
+        }
+
+        Assert.HasCount(2, sent.FindAll(c => c.Contains("blend=", StringComparison.Ordinal)), "HardMix and SourceIn are plain layers");
+        Assert.HasCount(4, sent.FindAll(c => c.StartsWith("PushLayer", StringComparison.Ordinal)));
+        Assert.HasCount(5, sent.FindAll(c => c.StartsWith("DrawPath", StringComparison.Ordinal)), "a picture in a texture paints nothing");
+    }
+
+    [TestMethod]
+    public void ATextsStrokeIsSpansOfItsOwnUnderOrOverItsFill()
+    {
+        FontFeatures features = FontFeatures.Of(new FontFeature("liga", 0), new FontFeature("ss01", 1));
+        using var ui = DomSinkHarness.Open(() => UI.Column(
+            UI.Text("under").TextStroke(new TextStroke(Red, 3).Blurred(2)).Color(Blue).FontFeatures(features).TestId("under"),
+            UI.Text("over").TextStroke(Red, 1, overFill: true).Color(Blue).TestId("over"),
+            UI.Text("outline").TextStroke(Red, 1).Color(Color.Transparent).TestId("outline")));
+
+        List<string> under = ui.Decoder.CommandsOf("under");
+        Assert.HasCount(2, under);
+        Assert.Contains("c=#FF0000FF", under[0]);
+        Assert.Contains("stroke(3.00,1,2.00)", under[0]);
+        Assert.Contains("c=#0000FFFF", under[1]);
+        Assert.DoesNotContain("stroke(", under[1]);
+        foreach (string span in under)
+            Assert.Contains("feat='\"liga\" 0, \"ss01\" 1'", span);
+
+        List<string> over = ui.Decoder.CommandsOf("over");
+        Assert.HasCount(2, over);
+        Assert.Contains("stroke(1.00,1,0.00)", over[1]);
+
+        List<string> outline = ui.Decoder.CommandsOf("outline");
+        Assert.HasCount(1, outline, "text without a colour is its stroke alone");
+        Assert.Contains("stroke(", outline[0]);
     }
 
     [TestMethod]
@@ -586,6 +634,8 @@ public sealed class DomPaintSinkTests
                 UI.Stack(box).Clip().Width(60).Height(30).Opacity(0.5f),
                 UI.Stack(UI.Stack().Width(30).Height(30).Background(Blue))
                     .Clip(VectorPath.Parse("M15 0 L30 15 L15 30 L0 15 Z M15 8 L22 15 L15 22 L8 15 Z", FillRule.EvenOdd)),
+                UI.Text("Stroked").TextStroke(Red, 2).FontFeatures(FontFeatures.Of("liga", 0)),
+                new PaintPainter(),
                 new SteadyPainter()).Gap(4);
         });
         ui.Decoder.Recording = true;
@@ -614,7 +664,48 @@ public sealed class DomPaintSinkTests
         Assert.IsGreaterThan(0, last.PushClip);
         Assert.IsGreaterThanOrEqualTo(2, last.PushClipPath, "an immutable path and one built while painting");
         File.WriteAllText(Path.Combine(directory, "expect.json"), string.Create(CultureInfo.InvariantCulture,
-            $$"""{"frames":{{frames.Count}},"text":{{last.DrawGlyphSpan}},"glyphImage":{{last.DrawGlyphImage}},"svg":{{last.DrawPath}},"image":{{last.DrawImage}},"quad":{{last.FillQuad}},"shadow":{{last.DrawShadow}},"clip":{{last.PushClip}},"clipPath":{{last.PushClipPath}},"layer":{{last.PushLayer}},"node":{{last.BeginNode}}}"""));
+            $$"""{"frames":{{frames.Count}},"text":{{last.DrawGlyphSpan}},"glyphImage":{{last.DrawGlyphImage}},"svg":{{last.DrawPath - last.DrawPathCanvas}},"pathCanvas":{{last.DrawPathCanvas}},"transform":{{last.PushTransform}},"image":{{last.DrawImage}},"quad":{{last.FillQuad}},"shadow":{{last.DrawShadow}},"clip":{{last.PushClip}},"clipPath":{{last.PushClipPath}},"layer":{{last.PushLayer}},"node":{{last.BeginNode}}}"""));
+    }
+
+    // Paints with each kind of brush, stroke, layer and map that a plain path, quad or glyph run does not have.
+    private sealed class PaintPainter : global::Fuju.Layout
+    {
+        private static readonly GradientStop[] s_stops = [new(0, Red), new(1, Blue)];
+        private readonly PathBuilder _square = new PathBuilder().MoveTo(0, 0).LineTo(20, 0).LineTo(20, 20).LineTo(0, 20).Close();
+        private readonly PathBuilder _small = new PathBuilder().MoveTo(0, 0).LineTo(10, 0).LineTo(10, 10).Close();
+        private readonly Bitmap _bitmap = new(2, 2, [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]);
+        private readonly DashPattern _dash = new([4, 1], offset: 2);
+
+        protected override Size Arrange(LayoutChildren children, Constraints constraints) => new(100, 40);
+
+        protected override void PaintContent(PaintContext context)
+        {
+            var map = context.PushTransform(new AffineTransform(0.866f, 0.5f, -0.5f, 0.866f, 10, 5));
+            context.FillRect(new Rect(0, 0, 4, 4), Red);
+            context.PopTransform(map);
+
+            context.DrawPath(_small, default, 2, PaintBrush.Solid(Red).Stroked(2).Dashed(_dash).NonScaling());
+            context.DrawPath(_small, default, 2, PaintBrush.Solid(Green).Blurred(3));
+            context.DrawPath(_square, default, 1, PaintBrush.FocalRadialGradient(new Point(10, 10), 10, new Point(15, 10), 1, s_stops));
+            context.DrawPath(_square, new Point(30, 0), 1, PaintBrush.SweepGradient(new Point(10, 10), 90, 270, s_stops));
+            context.DrawPath(_square, new Point(60, 0), 1, PaintBrush.Image(_bitmap, new Rect(0, 0, 2, 2), new AffineTransform(5, 0, 0, 5, 0, 0),
+                BrushWrap.Repeat, BrushWrap.Mirror, nearest: true, opacity: 0.5f));
+            context.DrawPath(_square, default, 1, PaintBrush.Image(default, new Size(2, 2), new AffineTransform(5, 0, 0, 5, 0, 0)));
+
+            var bounds = new Rect(0, 0, 20, 20);
+            context.PushLayer(bounds, BlendMode.Multiply, 0.5f);
+            context.FillRect(bounds, Red);
+            context.PopLayer();
+            context.PushLayer(bounds, LayerOperator.Plus);
+            context.FillRect(bounds, Blue);
+            context.PopLayer();
+            context.PushLayer(bounds, BlendMode.HardMix);
+            context.FillRect(bounds, Green);
+            context.PopLayer();
+            context.PushLayer(bounds, LayerOperator.SourceIn);
+            context.FillRect(bounds, White);
+            context.PopLayer();
+        }
     }
 
     // Paints the sink's costlier primitives: a glyph run without text, a path built while painting, an immutable path
@@ -921,6 +1012,7 @@ public sealed class DomPaintSinkTests
         public int DefineGlyphImage;
         public int ReleaseGlyphImage;
         public int DrawPath;
+        public int DrawPathCanvas;
         public int DrawImage;
         public int ReleaseBitmap;
         public int PlaceTextField;
@@ -1177,7 +1269,8 @@ public sealed class DomPaintSinkTests
                         string bounds = (flags & 1) != 0 ? $" bounds={ReadRect(ops, ref pos)} r={ReadCornerRadii(ops, ref pos)}" : "";
                         string bBlur = (flags & 2) != 0 ? string.Create(CultureInfo.InvariantCulture, $" bBlur={ReadSingle(ops, ref pos):F2}") : "";
                         string cBlur = (flags & 4) != 0 ? string.Create(CultureInfo.InvariantCulture, $" cBlur={ReadSingle(ops, ref pos):F2}") : "";
-                        current.Commands.Add(string.Create(CultureInfo.InvariantCulture, $"PushLayer op={opacity:F3}{bounds}{bBlur}{cBlur}"));
+                        string blend = (flags & 8) != 0 ? $" blend={(BlendMode)ops[pos++]}" : "";
+                        current.Commands.Add(string.Create(CultureInfo.InvariantCulture, $"PushLayer op={opacity:F3}{bounds}{bBlur}{cBlur}{blend}"));
                         break;
                     }
 
@@ -1189,12 +1282,7 @@ public sealed class DomPaintSinkTests
                     case FrameOp.PushTransform:
                     {
                         counts.PushTransform++;
-                        float tx = ReadSingle(ops, ref pos);
-                        float ty = ReadSingle(ops, ref pos);
-                        float scale = ReadSingle(ops, ref pos);
-                        float px = ReadSingle(ops, ref pos);
-                        float py = ReadSingle(ops, ref pos);
-                        current.Commands.Add(string.Create(CultureInfo.InvariantCulture, $"PushTransform ({tx:F2},{ty:F2}) scale={scale:F3} pivot=({px:F2},{py:F2})"));
+                        current.Commands.Add($"PushTransform {ReadMatrix(ops, ref pos)}");
                         break;
                     }
 
@@ -1216,7 +1304,13 @@ public sealed class DomPaintSinkTests
                         string fam = ReadStringRef(ops, strings, ref pos);
                         string lang = ReadStringRef(ops, strings, ref pos);
                         string text = ReadStringRef(ops, strings, ref pos);
-                        current.Commands.Add(string.Create(CultureInfo.InvariantCulture, $"DrawGlyphSpan ({x:F2},{y:F2}) sz={size:F1} adv={adv:F2} c={c} f={flags} w={weight} fam='{fam}' lang='{lang}' '{text}'"));
+                        string features = ReadStringRef(ops, strings, ref pos);
+                        string variations = ReadStringRef(ops, strings, ref pos);
+                        byte opticalSize = ops[pos++];
+                        string stroke = (flags & 128) != 0
+                            ? string.Create(CultureInfo.InvariantCulture, $" stroke({ReadSingle(ops, ref pos):F2},{ops[pos++]},{ReadSingle(ops, ref pos):F2})")
+                            : "";
+                        current.Commands.Add(string.Create(CultureInfo.InvariantCulture, $"DrawGlyphSpan ({x:F2},{y:F2}) sz={size:F1} adv={adv:F2} c={c} f={flags} w={weight} fam='{fam}' lang='{lang}' '{text}' feat='{features}' var='{variations}' opsz={opticalSize}{stroke}"));
                         break;
                     }
 
@@ -1259,10 +1353,21 @@ public sealed class DomPaintSinkTests
                         float scale = ReadSingle(ops, ref pos);
                         float mirror = ReadSingle(ops, ref pos);
                         byte kind = ops[pos++];
-                        byte isStroke = ops[pos++];
-                        string stroke = isStroke != 0
+                        byte flags = ops[pos++];
+                        string stroke = (flags & 1) != 0
                             ? string.Create(CultureInfo.InvariantCulture, $" stroke({ReadSingle(ops, ref pos):F2},{ops[pos++]},{ops[pos++]},{ReadSingle(ops, ref pos):F2})")
                             : " fill";
+                        if ((flags & 2) != 0)
+                        {
+                            stroke += string.Create(CultureInfo.InvariantCulture, $" dash(from {ReadSingle(ops, ref pos):F2}:");
+                            int dashes = ReadInt32(ops, ref pos);
+                            for (int i = 0; i < dashes; i++)
+                                stroke += string.Create(CultureInfo.InvariantCulture, $" {ReadSingle(ops, ref pos):F2}");
+                            stroke += ")";
+                        }
+
+                        if ((flags & 4) != 0)
+                            stroke += string.Create(CultureInfo.InvariantCulture, $" blur={ReadSingle(ops, ref pos):F2}");
                         string paint;
                         if (kind == 0)
                         {
@@ -1277,16 +1382,37 @@ public sealed class DomPaintSinkTests
                             string stops = ReadStops(ops, ref pos);
                             paint = string.Create(CultureInfo.InvariantCulture, $"lin(({x1:F2},{y1:F2})->({x2:F2},{y2:F2}) [{stops}])");
                         }
+                        else if (kind == 2)
+                        {
+                            paint = $"rad({ReadMatrix(ops, ref pos)} [{ReadStops(ops, ref pos)}])";
+                        }
+                        else if (kind == 3)
+                        {
+                            string map = ReadMatrix(ops, ref pos);
+                            string focus = string.Create(CultureInfo.InvariantCulture, $"{ReadSingle(ops, ref pos):F2},{ReadSingle(ops, ref pos):F2},{ReadSingle(ops, ref pos):F2}");
+                            paint = $"focal({map} focus={focus} [{ReadStops(ops, ref pos)}])";
+                        }
+                        else if (kind == 4)
+                        {
+                            counts.DrawPathCanvas++;
+                            string map = ReadMatrix(ops, ref pos);
+                            string bounds = ReadRect(ops, ref pos);
+                            string angles = string.Create(CultureInfo.InvariantCulture, $"{ReadSingle(ops, ref pos):F1}..{ReadSingle(ops, ref pos):F1}");
+                            paint = $"sweep({map} {bounds} {angles} [{ReadStops(ops, ref pos)}])";
+                        }
+                        else if (kind == 5)
+                        {
+                            counts.DrawPathCanvas++;
+                            string map = ReadMatrix(ops, ref pos);
+                            string bounds = ReadRect(ops, ref pos);
+                            int bmpId = ReadInt32(ops, ref pos);
+                            counts.DrawnBitmaps.Add(bmpId);
+                            string source = ReadRect(ops, ref pos);
+                            paint = string.Create(CultureInfo.InvariantCulture, $"image({map} {bounds} #{bmpId} {source} wrap={(BrushWrap)ops[pos++]},{(BrushWrap)ops[pos++]} nearest={ops[pos++]} op={ReadSingle(ops, ref pos):F2})");
+                        }
                         else
                         {
-                            float a = ReadSingle(ops, ref pos);
-                            float b = ReadSingle(ops, ref pos);
-                            float c = ReadSingle(ops, ref pos);
-                            float dd = ReadSingle(ops, ref pos);
-                            float e = ReadSingle(ops, ref pos);
-                            float f = ReadSingle(ops, ref pos);
-                            string stops = ReadStops(ops, ref pos);
-                            paint = string.Create(CultureInfo.InvariantCulture, $"rad({a:F2},{b:F2},{c:F2},{dd:F2},{e:F2},{f:F2} [{stops}])");
+                            throw new InvalidOperationException($"Unknown brush {kind}");
                         }
                         current.Commands.Add(string.Create(CultureInfo.InvariantCulture, $"DrawPath '{d}' rule={fillRule} ({ox:F2},{oy:F2}) s={scale:F2} m={mirror:F2}{stroke} {paint}"));
                         break;
@@ -1331,6 +1457,9 @@ public sealed class DomPaintSinkTests
             return true;
         }
 
+        /// <summary>The commands of the node with a test id, in order.</summary>
+        public List<string> CommandsOf(string testId) => _nodes.Values.Single(n => n.TestId == testId).Commands;
+
         public string DescribeTree()
         {
             var sb = new StringBuilder();
@@ -1372,6 +1501,9 @@ public sealed class DomPaintSinkTests
             }
             return sb.ToString();
         }
+
+        private static string ReadMatrix(ReadOnlySpan<byte> ops, ref int pos) =>
+            string.Create(CultureInfo.InvariantCulture, $"({ReadSingle(ops, ref pos):F2},{ReadSingle(ops, ref pos):F2},{ReadSingle(ops, ref pos):F2},{ReadSingle(ops, ref pos):F2},{ReadSingle(ops, ref pos):F2},{ReadSingle(ops, ref pos):F2})");
 
         private static int ReadInt32(ReadOnlySpan<byte> ops, ref int pos)
         {

@@ -63,6 +63,8 @@ internal sealed unsafe class WebTextField : IDomTextField
         string? language = style.Language;
         fixed (char* familyPtr = cssFamily)
         fixed (char* langPtr = language)
+        fixed (char* featuresPtr = style.Features)
+        fixed (char* variationsPtr = style.Variations)
         {
             Browser.fuju_domweb_textfield_update(
                 Id,
@@ -72,7 +74,12 @@ internal sealed unsafe class WebTextField : IDomTextField
                 familyPtr,
                 cssFamily.Length,
                 langPtr,
-                language?.Length ?? 0);
+                language?.Length ?? 0,
+                state.LetterSpacing,
+                featuresPtr,
+                style.Features.Length,
+                variationsPtr,
+                style.Variations.Length);
         }
     }
 

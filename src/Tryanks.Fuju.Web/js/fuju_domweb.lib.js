@@ -119,10 +119,12 @@ addToLibrary({
   fuju_domweb_textfield_create: (id, surfaceId, rootWindowId) => FujuDomWeb.guard(() => FujuDomWeb.createField(id, surfaceId, rootWindowId)),
 
   fuju_domweb_textfield_update__deps: ['$FujuDomWeb', '$FujuDomWebHeap'],
-  fuju_domweb_textfield_update: (id, valuesPtr, fontSize, lineHeight, familyPtr, familyLen, langPtr, langLen) => FujuDomWeb.guard(() => {
+  fuju_domweb_textfield_update: (id, valuesPtr, fontSize, lineHeight, familyPtr, familyLen, langPtr, langLen, letterSpacing, featuresPtr, featuresLen,
+    variationsPtr, variationsLen) => FujuDomWeb.guard(() => {
     const vi = valuesPtr >> 2;
     FujuDomWeb.updateField(id, HEAP32[vi], HEAP32[vi + 1], HEAP32[vi + 2], HEAP32[vi + 3], HEAPU32[vi + 4], HEAPU32[vi + 5],
-      HEAPU32[vi + 6], HEAP32[vi + 7], fontSize, lineHeight, FujuDomWebHeap.text(familyPtr, familyLen), FujuDomWebHeap.text(langPtr, langLen));
+      HEAPU32[vi + 6], HEAP32[vi + 7], fontSize, lineHeight, FujuDomWebHeap.text(familyPtr, familyLen), FujuDomWebHeap.text(langPtr, langLen),
+      letterSpacing, FujuDomWebHeap.text(featuresPtr, featuresLen), FujuDomWebHeap.text(variationsPtr, variationsLen));
   }),
 
   fuju_domweb_textfield_set_text__deps: ['$FujuDomWeb', '$FujuDomWebHeap'],

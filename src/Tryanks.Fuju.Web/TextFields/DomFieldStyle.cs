@@ -21,6 +21,12 @@ internal readonly struct DomFieldStyle
 
     public string? Language { get; init; }
 
+    /// <summary>The text's <c>font-feature-settings</c>; empty for the font's defaults.</summary>
+    public string Features { get; init; }
+
+    /// <summary>The font's <c>font-variation-settings</c>, the optical size among them; empty for none.</summary>
+    public string Variations { get; init; }
+
     /// <summary>The colours, each 0xRRGGBBAA.</summary>
     public uint Foreground { get; init; }
 
@@ -40,6 +46,7 @@ internal readonly struct DomFieldStyle
         int weight = 400;
         bool italic = false, synBold = false, synItalic = false;
         string? language = null;
+        string variations = "";
         if (textSystem is IDomGlyphSource glyphs && glyphs.TryDescribeForDom(state.Font, out DomFontDescriptor desc))
         {
             cssFamily = desc.CssFamily;
@@ -48,6 +55,7 @@ internal readonly struct DomFieldStyle
             synBold = desc.SyntheticBold;
             synItalic = desc.SyntheticItalic;
             language = desc.Language;
+            variations = desc.HasOpticalSize ? CssFontSettings.WithOpticalSize(desc.Variations, state.FontSize) : desc.Variations;
         }
 
         return new DomFieldStyle
@@ -64,6 +72,8 @@ internal readonly struct DomFieldStyle
             Weight = weight,
             CssFamily = cssFamily,
             Language = language,
+            Features = CssFontSettings.Features(state.Features),
+            Variations = variations,
             Foreground = PackRgba(state.Foreground),
             SelectionBackground = PackRgba(state.SelectionBackground),
             CaretColor = PackRgba(state.CaretColor),

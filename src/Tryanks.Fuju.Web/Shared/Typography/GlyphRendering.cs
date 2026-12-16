@@ -28,9 +28,9 @@ namespace Tryanks.Fuju.Web.HarfRust;
 /// </para>
 /// <para>
 /// <b>Synthetic styles</b>, used only when the system has no real face: an oblique slant of 12 degrees
-/// (<see cref="ObliqueSkew"/>, FreeType's <c>FT_GlyphSlot_Oblique</c> angle) and emboldening by drawing the outline a
-/// second time <see cref="EmboldenFraction"/> of an em to the right, which the non-zero rule unites exactly; the advance
-/// grows by the same amount (FreeType's <c>FT_GlyphSlot_Embolden</c> strength).
+/// (<see cref="ObliqueSkew"/>, FreeType's <c>FT_GlyphSlot_Oblique</c> angle) and emboldening the outline by
+/// <see cref="EmboldenFraction"/> of an em across and up (<see cref="GlyphOutline.Embolden"/>); the advance grows by
+/// the same amount (FreeType's <c>FT_GlyphSlot_Embolden</c>, its strength and its algorithm).
 /// </para>
 /// </remarks>
 internal static class GlyphRendering
@@ -44,7 +44,7 @@ internal static class GlyphRendering
     /// <summary>The horizontal shear of a synthetic oblique: tan 12°.</summary>
     public const float ObliqueSkew = 0.21256f;
 
-    /// <summary>How far a synthetic bold's second outline is drawn to the right, and its advance grows, in ems.</summary>
+    /// <summary>How much heavier a synthetic bold's outline is made, across and up, and how much its advance grows, in ems.</summary>
     public const float EmboldenFraction = 1f / 24;
 
     private static byte[]? s_correction;

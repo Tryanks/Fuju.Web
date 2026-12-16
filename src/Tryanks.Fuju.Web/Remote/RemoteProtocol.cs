@@ -85,7 +85,8 @@ internal static class RemoteProtocol
 
     /// <summary>
     /// i32 field, u8 purpose, u16 flags, i32 length limit, u16 weight, u32 foreground, selection and caret colours
-    /// (0xRRGGBBAA), u8 alignment, f32 font size, f32 line height, CSS family, language (<c>DomFieldStyle</c>).
+    /// (0xRRGGBBAA), u8 alignment, f32 font size, f32 line height, f32 letter spacing, CSS family, language, font features
+    /// and font variations (<c>DomFieldStyle</c>).
     /// </summary>
     public const byte FieldUpdate = 21;
 

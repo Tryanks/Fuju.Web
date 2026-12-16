@@ -126,7 +126,8 @@ internal sealed class RemoteTextField : IDomTextField
         InputType = style.InputType;
         Writer.Start(RemoteProtocol.FieldUpdate).I32(Id).U8((int)state.Purpose).U16(style.Flags).I32(state.LengthLimit).U16(style.Weight)
             .I32(unchecked((int)style.Foreground)).I32(unchecked((int)style.SelectionBackground)).I32(unchecked((int)style.CaretColor))
-            .U8((int)state.Alignment).F32(state.FontSize).F32(state.LineHeight).String(style.CssFamily).String(style.Language ?? "");
+            .U8((int)state.Alignment).F32(state.FontSize).F32(state.LineHeight).F32(state.LetterSpacing).String(style.CssFamily).String(style.Language ?? "")
+            .String(style.Features).String(style.Variations);
         Send();
     }
 

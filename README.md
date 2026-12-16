@@ -10,7 +10,7 @@ through `IPaintSink`, and hosts text inputs as real `<input>` and `<textarea>` e
 The package links native code into the WebAssembly runtime, which needs the .NET WebAssembly workload:
 `dotnet workload install wasm-tools`. Start from Fuju's browser template, whose project file already has the shape
 below and whose `global.json` gives the version of `Fuju.Sdk` (`msbuild-sdks`); this version of the package depends on
-Fuju `0.1.0-preview.16`:
+Fuju `0.1.0-preview.18`:
 
 ```sh
 dotnet new install Fuju.Templates
@@ -34,7 +34,7 @@ browser by `FujuPlatformPackagePlatform`, so that the application's other target
 
   <PropertyGroup>
     <FujuPlatformPackage>Tryanks.Fuju.Web</FujuPlatformPackage>
-    <FujuPlatformPackageVersion>0.1.0-preview.6</FujuPlatformPackageVersion>
+    <FujuPlatformPackageVersion>0.1.0-preview.7</FujuPlatformPackageVersion>
     <FujuPlatformPackagePlatform>browser</FujuPlatformPackagePlatform>
   </PropertyGroup>
 
@@ -45,6 +45,9 @@ browser by `FujuPlatformPackagePlatform`, so that the application's other target
 Keep `[Main]` on your `App` subclass as usual; `Fuju.Sdk` reads `PlatformEntryAttribute` from the platform package and
 generates the browser entry point. `dotnet publish -c Release` writes the site to `bin/Release/net11.0/publish/wwwroot`
 (`artifacts/publish/<project>/release/wwwroot` with `UseArtifactsOutput`).
+
+A component's JavaScript library (`FujuWebScriptLibrary`, see Fuju's guide to system resources) is linked into the
+site, whether it comes from a package, a referenced project or the application itself.
 
 The application's settings are stored in the page's `localStorage` under its id: `FujuApplicationId`, else
 `FujuBundleIdentifier`, else the assembly name.
@@ -61,7 +64,7 @@ Reference the package as a plain `PackageReference` (not through `FujuPlatformPa
 application's platform) and start the server from `OnStarted`, in one call:
 
 ```xml
-<PackageReference Include="Tryanks.Fuju.Web" Version="0.1.0-preview.6" />
+<PackageReference Include="Tryanks.Fuju.Web" Version="0.1.0-preview.7" />
 ```
 
 ```csharp
@@ -241,8 +244,8 @@ the pages' text), with no Fuju platform package, `Fuju.Sdk` or desktop library:
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Tryanks.Fuju.Web" Version="0.1.0-preview.6" />
-    <PackageReference Include="Fuju.Native.$(FujuNativeRid)" Version="0.1.0-preview.16" />
+    <PackageReference Include="Tryanks.Fuju.Web" Version="0.1.0-preview.7" />
+    <PackageReference Include="Fuju.Native.$(FujuNativeRid)" Version="0.1.0-preview.18" />
   </ItemGroup>
 </Project>
 ```
@@ -410,7 +413,7 @@ instruction sets".)
   again, so its frames are the same either way. When the page cannot apply a frame, it logs the error once, refuses
   further frames, and the window repaints everything in the next frame.
 - **Scene rendering is trimmed.** For a browser build the package sets `FujuSceneRendering=false`, so a Release publish
-  carries none of Fuju's GPU scene types (`GlyphAtlas`, `ImageAtlas`, `ColorGlyphAtlas`, `AtlasAllocator`,
+  carries none of Fuju's GPU scene code (`ImageAtlas`, `ColorGlyphAtlas`, `AtlasAllocator`,
   `DamageTracker`, `TrackingRenderer`, `PathTriangulator`, `PathStroker`, `BoundsTree`) and no WebGPU code or WGSL.
 - **Text.** Fuju shapes and lays text out with HarfRust; each shaped run becomes positioned `<span>` elements in the
   same font, registered with the page as a `FontFace`, at the baseline HarfRust gave it. The browser shapes the span's
@@ -423,13 +426,21 @@ instruction sets".)
   letters that join stay in one span, scaled horizontally (between 0.5 and 2) to HarfRust's width. Text in the
   browser's own fonts is measured by the browser with the kerning and the unhinted widths its spans are drawn with.
   Runs drawn without text (glyph runs from a canvas) are rasterized once into a 2D `<canvas>`.
-- **Vector graphics and images.** Paths and icons are inline `<svg>` elements; raster images and mutable bitmaps are 2D
-  `<canvas>` elements. A bitmap's pixels are uploaded again at the end of a frame in which its version changed, even
-  when no node painted it again (`Bitmap.Update` alone).
+  OpenType features and variable font axes are CSS `font-feature-settings` and `font-variation-settings`, on drawn
+  text and native fields alike. A text's stroke is spans of its own with a `-webkit-text-stroke`, under or over those
+  of its fill; a blurred stroke (a glow) is those spans with a `filter: blur()`.
+- **Vector graphics and images.** Paths and icons are inline `<svg>` elements, with their dashes, caps, joins and
+  linear, radial and focal gradients; a path filled or stroked with a sweep gradient or an image is a 2D `<canvas>`,
+  since SVG has neither paint. Raster images and mutable bitmaps are 2D `<canvas>` elements. A bitmap's pixels are
+  uploaded again at the end of a frame in which its version changed, even when no node painted it again (`Bitmap.Update`
+  alone).
 - **Clips.** A rounded-rectangle clip is an element with `overflow: clip` and a `border-radius`; a clip to a vector
   path (a node's `.Clip(shape)` with a path, `PaintContext.PushClip` with a path) is an element as large as the path's
   bounds whose `clip-path` refers to an SVG `<clipPath>` holding the path, with its fill rule as `clip-rule`. What a
   clip holds is placed inside its element, so clips, layers and transforms nest as they are pushed.
+- **Transforms and layers.** A transform is an element with a CSS `matrix()`, rotations and skews included. A layer is
+  an element with its opacity and blur, isolated from what is behind it; its blend mode is `mix-blend-mode`, and
+  `LayerOperator.Plus` is `plus-lighter`.
 - **Native text input.** `TextField`, `PasswordBox` and `TextArea` are browser `<input>` and `<textarea>` elements,
   with the browser's IME, selection, clipboard, password reveal and accessibility; a multiline field
   scrolls itself. Focus moves between them and the rest of the window without the window losing it, and the page's
@@ -501,6 +512,14 @@ and in Firefox, which emboldens with wider advances itself, by -1.2% to 2.5% on 
 
 - **Custom shaders.** `IPaintSink.SupportsEffect` returns `false`; custom shader effects use the core's fallback.
   Opacity, rounded clips, `filter: blur(...)` and `backdrop-filter: blur(...)` are drawn directly.
+- **Layer operators.** CSS composites an element only over what is behind it, so every `LayerOperator` but `Plus` is
+  drawn as a plain layer, as is `BlendMode.HardMix`, which CSS does not have.
+- **Blending inside a transform, a path clip or a layer** mixes with what is drawn inside it only: the browser isolates
+  such an element from what is behind it.
+- **Gradient text** is drawn in the gradient's first colour.
+- **Image brushes over a GPU texture** paint nothing; those over a bitmap are drawn.
+- **Strokes that do not scale** keep their width under the path's own scale, not under a transform around the path.
+- **Text strokes** have the stroke's join in WebKit only: Chromium always draws mitred corners, Firefox round ones.
 - **Backdrop blur inside a path clip** blurs only what is drawn inside the clip: an element with a `clip-path` is a
   backdrop root, so the blur does not reach what is behind the clip.
 - **Text in the browser's own fonts.** Characters the bundled fonts lack (CJK, for instance) are drawn in the browser's

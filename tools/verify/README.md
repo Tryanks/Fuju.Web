@@ -54,7 +54,8 @@ macOS) and the BMP decoded by its decoder.
   text fields, the virtualized list under the wheel, menus, tooltips, a native text field in a flyout (typed into,
   owned by its place in the mirror, and the focus back in the window when Escape closes it), dialogs, a secondary
   window, vector and bitmap graphics, path clips (an even-odd ring, placed and scaled, its corners cut by a rounded clip inside it: the fill
-  shows on the ring only; a triangle mirrored in right-to-left layout; read from a screenshot), and the switch to the
+  shows on the ring only; a triangle mirrored in right-to-left layout; read from a screenshot), the Graphics tab's
+  brushes, strokes, blending and transforms (read from a screenshot and the elements' styles), and the switch to the
   dark theme. With `--content-hint verify` the sinks also encode the content of every
   node they keep and log (as a console error, which fails the check) any that differs from what they sent before.
 - `verify_text.py <wwwroot>`: each DOM text span's width against the advance HarfRust gave it and its baseline against

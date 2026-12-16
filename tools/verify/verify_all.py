@@ -241,6 +241,34 @@ def main():
             assert gfx["rasImg"] and gfx["rasImg"][3] > 0, f"Empty raster-image canvas: {gfx}"
         assert gfx["mutImg"] and gfx["mutImg"][3] > 0, f"Empty gfx-bitmap-canvas: {gfx}"
 
+        # The paints SVG has none for, drawn on a canvas: a sweep gradient turns clockwise from the right (red there, cyan
+        # on the left, yellow-green below), and a picture is drawn out to the edges of its shape. The first pixels a map
+        # or an angle got wrong would move are these.
+        paints = page.evaluate("""() => {
+            const at = (id, x, y) => {
+                const c = document.querySelector(`[data-fuju-testid="${id}"] canvas.fuju-path-canvas`);
+                if (!c || !c.width) return null;
+                return [...c.getContext('2d').getImageData(Math.floor(c.width * x), Math.floor(c.height * y), 1, 1).data];
+            };
+            const turned = document.querySelector('[data-fuju-testid="turned-text"] .fuju-transform');
+            return {
+                right: at('sweep-gradient', 0.8, 0.52), left: at('sweep-gradient', 0.2, 0.5), below: at('sweep-gradient', 0.5, 0.8), corner: at('sweep-gradient', 0.04, 0.04),
+                pattern: at('pattern-brush', 0.5, 0.5), clamped: at('clamped-image-brush', 0.04, 0.5),
+                turned: turned ? getComputedStyle(turned).transform : null,
+                blended: [...document.querySelectorAll('[data-fuju-testid="blend-layer"] .fuju-layer')].map(e => getComputedStyle(e).mixBlendMode),
+                strokes: [...document.querySelectorAll('[data-fuju-testid="text-stroke"] .fuju-text')].map(e => getComputedStyle(e).webkitTextStrokeWidth),
+            };
+        }""")
+        print("GRAPHICS_PAINTS:", paints)
+        assert paints["right"][0] > 200 and paints["right"][2] < 60, f"The sweep gradient is not red on the right: {paints}"
+        assert paints["left"][0] < 60 and paints["left"][1] > 200 and paints["left"][2] > 200, f"The sweep gradient is not cyan on the left: {paints}"
+        assert paints["below"][1] > 200 and paints["below"][2] < 60, f"The sweep gradient does not turn clockwise: {paints}"
+        assert paints["corner"][3] == 0, f"The sweep gradient leaves its shape: {paints}"
+        assert paints["pattern"][3] == 255 and paints["clamped"][3] == 255, f"An image brush left its shape empty: {paints}"
+        assert paints["turned"] and paints["turned"].startswith("matrix(0.93"), f"The turned text is not turned: {paints}"
+        assert paints["blended"] == ["multiply"], f"The blended layer is not blended: {paints}"
+        assert sorted(paints["strokes"]) == ["0px", "4px"], f"The text's stroke is not a span of its own: {paints}"
+
         # A path clip (an even-odd square ring, placed and scaled) inside which a rounded-rectangle clip cuts the corners:
         # the purple fill shows on the ring only, not in its hole nor at a cut corner. A triangle mirrored in right-to-left
         # layout covers the top-right half of its node, not the top-left.

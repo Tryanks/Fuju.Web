@@ -239,10 +239,11 @@
     case FIELD_UPDATE: {
       const purpose = dv.getUint8(5), flags = dv.getUint16(6, true), lengthLimit = dv.getInt32(8, true), weight = dv.getUint16(12, true);
       const fg = dv.getUint32(14, true), selection = dv.getUint32(18, true), caretColor = dv.getUint32(22, true), alignment = dv.getUint8(26);
-      const fontSize = dv.getFloat32(27, true), lineHeight = dv.getFloat32(31, true);
-      const [family, at] = readString(dv, 35), [language] = readString(dv, at);
+      const fontSize = dv.getFloat32(27, true), lineHeight = dv.getFloat32(31, true), letterSpacing = dv.getFloat32(35, true);
+      const [family, languageAt] = readString(dv, 39), [language, featuresAt] = readString(dv, languageAt);
+      const [features, variationsAt] = readString(dv, featuresAt), [variations] = readString(dv, variationsAt);
       core.guard(() => core.updateField(id, purpose, flags, lengthLimit, weight, fg, selection, caretColor, alignment, fontSize, lineHeight,
-        family, language));
+        family, language, letterSpacing, features, variations));
       return null;
     }
     case FIELD_TEXT: {

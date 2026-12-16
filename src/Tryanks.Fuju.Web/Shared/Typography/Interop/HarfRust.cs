@@ -95,6 +95,16 @@ internal struct HrGlyphPosition
     public uint Var;
 }
 
+/// <summary><c>hr_feature_t</c>: a feature's value over a range of clusters.</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct HrFeature
+{
+    public uint Tag;
+    public uint Value;
+    public uint Start;
+    public uint End;
+}
+
 /// <summary><c>hr_variation_t</c>.</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct HrVariation

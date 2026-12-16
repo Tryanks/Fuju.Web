@@ -42,8 +42,9 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 PACKAGE = "Tryanks.Fuju.Web"
 
 # Types of Fuju's Scene rendering that a site whose windows paint into a sink must not carry, and markers of WebGPU
-# and WGSL code.
-SCENE_TYPES = ("GlyphAtlas", "ImageAtlas", "ColorGlyphAtlas", "AtlasAllocator", "DamageTracker", "TrackingRenderer",
+# and WGSL code. GlyphAtlas is not among them: its name stays, a type with no fields, because PaintContext's text stroke
+# names it on a path a sink never takes. Its code cannot stay without AtlasAllocator, which is checked.
+SCENE_TYPES = ("ImageAtlas", "ColorGlyphAtlas", "AtlasAllocator", "DamageTracker", "TrackingRenderer",
                "PathTriangulator", "PathStroker", "BoundsTree")
 GPU_MARKERS = (b"wgpu", b"WGSL", b"@vertex", b"@fragment", b"navigator.gpu")
 

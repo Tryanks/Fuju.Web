@@ -54,6 +54,12 @@ internal interface IFontCatalog : IDisposable
     /// <returns>Whether the face belongs to <paramref name="family"/> (always true for null).</returns>
     bool Match(string? family, int weight, bool italic, out FaceMatch match);
 
+    /// <summary>
+    /// Finds the best face for a description that names a face's style (<c>"Bold Italic"</c>): a catalog that knows
+    /// style names prefers the face of that name; others match the weight and slant, which the name's words gave.
+    /// </summary>
+    bool Match(string? family, int weight, bool italic, string? style, out FaceMatch match) => Match(family, weight, italic, out match);
+
     /// <summary>The ordered fallback list for a family, weight, slant and language.</summary>
     IFallbackList Sort(string family, int weight, bool italic, string? language, bool colour);
 

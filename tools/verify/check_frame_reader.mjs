@@ -31,6 +31,49 @@ class FakeStyle {
   constructor() { this.cssText = ''; }
 }
 
+// A 2D context that keeps the current map, what it last filled with and the names of what it was told to draw.
+function fakeContext() {
+  const multiply = (m, n) => ({
+    a: m.a * n.a + m.c * n.b, b: m.b * n.a + m.d * n.b, c: m.a * n.c + m.c * n.d, d: m.b * n.c + m.d * n.d,
+    e: m.a * n.e + m.c * n.f + m.e, f: m.b * n.e + m.d * n.f + m.f,
+  });
+  const of = (a, b, c, d, e, f) => ({ a, b, c, d, e, f });
+  const c = {
+    map: of(1, 0, 0, 1, 0, 0), drawn: [],
+    setTransform(...m) {
+      if (!m.every(Number.isFinite)) throw new Error('setTransform ' + m);
+      c.map = of(...m);
+    },
+    transform(...m) { c.map = multiply(c.map, of(...m)); },
+    scale(x, y) { c.map = multiply(c.map, of(x, 0, 0, y, 0, 0)); },
+    getTransform() { return c.map; },
+    clearRect() { c.drawn = []; },
+    fillRect(...box) {
+      if (!box.every(Number.isFinite)) throw new Error('fillRect ' + box);
+      c.drawn.push(c.fillStyle);
+    },
+    fill() { c.drawn.push('fill'); },
+    stroke() { c.drawn.push('stroke'); },
+    setLineDash() {},
+    putImageData() {},
+    drawImage(source, ...box) {
+      if (!box.every(Number.isFinite)) throw new Error('drawImage ' + box);
+      c.drawn.push(source);
+    },
+    createConicGradient() {
+      const stops = [];
+      return {
+        kind: 'conic', stops,
+        addColorStop(at, css) {
+          if (!(at >= 0 && at <= 1) || (stops.length && at < stops[stops.length - 1][0])) throw new Error('Color stop at ' + at);
+          stops.push([at, css]);
+        },
+      };
+    },
+  };
+  return c;
+}
+
 class FakeElement {
   constructor(tag, ns) {
     this.tagName = tag.toUpperCase();
@@ -95,9 +138,7 @@ class FakeElement {
   }
   remove() { if (this.parentNode) this.parentNode.detach(this); }
   getBoundingClientRect() { return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }; }
-  getContext() {
-    return { putImageData() {}, drawImage() {}, clearRect() {}, fillRect() {} };
-  }
+  getContext() { return this.context || (this.context = fakeContext()); }
   descendants(out = []) {
     for (const c of this.children) { out.push(c); c.descendants(out); }
     return out;
@@ -139,6 +180,7 @@ const context = {
   CSS: { supports: () => true },
   getComputedStyle: () => ({ width: '0px' }),
   ImageData,
+  Path2D: class Path2D {},
   console,
   queueMicrotask,
   performance: { now: () => 0 },
@@ -219,6 +261,8 @@ const found = {
   text: count('span.fuju-text'),
   glyphImage: count('canvas.fuju-glyph-image'),
   svg: count('svg.fuju-svg'),
+  pathCanvas: count('canvas.fuju-path-canvas'),
+  transform: count('div.fuju-transform'),
   image: count('canvas.fuju-image'),
   quad: count('div.fuju-quad'),
   shadow: count('div.fuju-shadow'),
@@ -249,4 +293,26 @@ for (const el of surface.querySelectorAll('div.fuju-clip-path')) {
 if (![...clipIds].length || !surface.querySelectorAll('path').some((p) => p.getAttribute('clip-rule') === 'evenodd')) {
   fail('no path clip by the even-odd rule');
 }
+// The paints, strokes, blends and maps of DomPaintSinkTests.PaintPainter, as the page sets them.
+const paths = surface.querySelectorAll('svg.fuju-svg').flatMap((e) => e.querySelectorAll('path'));
+const must = (ok, what) => { if (!ok) fail('no ' + what); };
+must(surface.querySelectorAll('div.fuju-transform').some((e) => /^matrix\(0\.86\d*,0\.5,-0\.5,0\.86\d*,10,5\)$/.test(e.style.transform)), 'element with the affine map');
+must(paths.some((e) => e.getAttribute('stroke-dasharray') === '2 0.5' && e.getAttribute('stroke-dashoffset') === '1'), 'dashed stroke');
+must(surface.querySelectorAll('svg.fuju-svg').some((e) => e.style.filter === 'blur(6px)'), 'blurred path');
+must(surface.querySelectorAll('radialGradient').some((e) => e.getAttribute('fx') === '0.5' && Number(e.getAttribute('fr')) > 0), 'focal gradient');
+for (const mode of ['multiply', 'plus-lighter']) {
+  must(surface.querySelectorAll('div.fuju-layer').some((e) => e.style.mixBlendMode === mode), mode + ' layer');
+}
+must(surface.querySelectorAll('span.fuju-text').some((e) => e.style.color === 'transparent' && /^2px /.test(e.style.webkitTextStroke || '') &&
+  e.style.fontFeatureSettings === '"liga" 0'), 'stroked text');
+// A bitmap's pixels draw every element that shows it, an image brush's canvas among them.
+for (const id of [...w.bitmaps.keys()]) FujuDomWeb.uploadBitmap(w.id, id, 2, 2, new Uint8Array(16).fill(255));
+const painted = surface.querySelectorAll('canvas.fuju-path-canvas').map((e) => e.getContext('2d').drawn[1]);
+const conic = painted.find((e) => e && e.kind === 'conic');
+// From 90 to 270 degrees, red to blue, and the stops' colours outside.
+must(conic && JSON.stringify(conic.stops.map((s) => s[0])) === '[0,0.25,0.75,1]' && conic.stops[0][1] === conic.stops[1][1] &&
+  conic.stops[2][1] === conic.stops[3][1], 'sweep gradient');
+// A 20 by 20 square of a picture of 2 by 2 pixels, each 5 wide, and a pixel round it: 5 pixels and more each way.
+must(painted.some((e) => e && e.tagName === 'CANVAS' && e.width >= 6 && e.width <= 10 && e.height === e.width), 'image brush');
+
 console.log('FRAME_READER_PASS frames=' + expect.frames + ' kept-frames=' + keptFrames + ' failure-recovery=ok ' + JSON.stringify(found));

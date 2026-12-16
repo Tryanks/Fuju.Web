@@ -1,4 +1,6 @@
+using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using Fuju.Typography;
 using Fuju.Typography.Rasterization;
@@ -16,6 +18,11 @@ internal sealed unsafe class HarfRustTextSystem : ITextSystem, IDisposable
 {
     private const float LargestBelowOne = 0.99999994f;
 
+    // The optical sizes a font keeps an instance at, the oldest replaced past them.
+    private const int OpticalInstances = 8;
+
+    private static readonly uint s_opsz = HarfRustApi.Tag('o', 'p', 's', 'z');
+
     private readonly IFontCatalog? _catalog;
     private readonly IFallbackGlyphSource? _fallbackGlyphs;
     private readonly Dictionary<FallbackFont, int> _fallbackFaces = [];
@@ -32,13 +39,19 @@ internal sealed unsafe class HarfRustTextSystem : ITextSystem, IDisposable
     private readonly OutlineSink _sink;
     private ColorGlyphPainter? _colorPainter;
     private readonly nint _drawFuncs;
+    private OutlineBuffer? _outlineBuffer; // Made for the first synthetic bold glyph.
+    private nint _bufferDrawFuncs;
+
+    // What AppendGlyphOutline draws with, made on its first call.
+    private PathSink? _pathSink;
+    private nint _pathDrawFuncs;
     private readonly nint _buffer;
     private Piece[] _pieces = new Piece[16];
     private AppFace[]? _appFaces;
     private int _appFaceCount;
     private nint[]? _appData;
     private int _appDataCount;
-    private Func<string, int, bool, FaceMatch?>? _matchApp;
+    private Func<string, int, bool, string?, FaceMatch?>? _matchApp;
     private byte _runHan;
     private nint _runHarfRustLanguage;
     private string? _interfaceFamily;
@@ -157,7 +170,7 @@ internal sealed unsafe class HarfRustTextSystem : ITextSystem, IDisposable
         if (face is null)
             return new FontMetrics(size * 0.8f, size * 0.2f, 0, size / 10, Math.Max(size / 14, 0.5f), size / 4, Math.Max(size / 14, 0.5f));
         float k = size / face.UnitsPerEm;
-        MetricDeltas d = entry.Deltas;
+        MetricDeltas d = Instance(entry, size).Deltas;
         float underline = face.UnderlineThickness > 0 ? (face.UnderlineThickness + d.UnderlineThickness) * k : Math.Max(size / 14, 0.5f);
         float strike = face.StrikethroughThickness > 0 ? (face.StrikethroughThickness + d.StrikethroughThickness) * k : underline;
         return new FontMetrics(Math.Max(0, face.Ascent + d.Ascent) * k, Math.Max(0, face.Descent + d.Descent) * k, Math.Max(0, face.LineGap + d.LineGap) * k,
@@ -189,10 +202,19 @@ internal sealed unsafe class HarfRustTextSystem : ITextSystem, IDisposable
         output.Reserve(run.Length);
         float pen = 0;
         bool rtl = run.IsRightToLeft;
-        for (int n = 0; n < count; n++)
+
+        // The run's features, over the whole of each piece and so in every face it falls back to.
+        ReadOnlySpan<FontFeature> settings = run.Features is { } features ? features.Settings : default;
+        Span<Interop.HrFeature> hrFeatures = settings.Length <= 32 ? stackalloc Interop.HrFeature[settings.Length] : new Interop.HrFeature[settings.Length];
+        for (int i = 0; i < settings.Length; i++)
+            hrFeatures[i] = new Interop.HrFeature { Tag = settings[i].Tag, Value = (uint)settings[i].Value, Start = 0, End = uint.MaxValue };
+        fixed (Interop.HrFeature* f = hrFeatures)
         {
-            ref Piece piece = ref _pieces[rtl ? count - 1 - n : n];
-            pen = ShapePiece(text, piece, rtl, run.Size, pen, output);
+            for (int n = 0; n < count; n++)
+            {
+                ref Piece piece = ref _pieces[rtl ? count - 1 - n : n];
+                pen = ShapePiece(text, piece, rtl, run.Size, pen, output, f, hrFeatures.Length);
+            }
         }
 
         output.EndRun(pen);
@@ -218,14 +240,16 @@ internal sealed unsafe class HarfRustTextSystem : ITextSystem, IDisposable
         if (entry.SyntheticItalic)
             transform = transform with { M21 = transform.M11 * GlyphRendering.ObliqueSkew };
         _rasterizer.Begin(transform);
-        _sink.OffsetX = 0;
-        void* data = (void*)GCHandle.ToIntPtr(_sink.Handle);
-        if (HarfRustApi.hr_font_draw_glyph_or_fail(entry.Font, glyph, _drawFuncs, data) == 0)
-            return Empty;
+        nint hrFont = Instance(entry, size).Font;
         if (entry.SyntheticBold)
         {
-            _sink.OffsetX = face.UnitsPerEm * GlyphRendering.EmboldenFraction;
-            HarfRustApi.hr_font_draw_glyph_or_fail(entry.Font, glyph, _drawFuncs, data);
+            if (Emboldened(hrFont, glyph, face) is not { } outline)
+                return Empty;
+            outline.DrawTo(_rasterizer);
+        }
+        else if (HarfRustApi.hr_font_draw_glyph_or_fail(hrFont, glyph, _drawFuncs, (void*)GCHandle.ToIntPtr(_sink.Handle)) == 0)
+        {
+            return Empty;
         }
 
         GlyphBitmap bitmap = _rasterizer.Finish();
@@ -246,7 +270,63 @@ internal sealed unsafe class HarfRustTextSystem : ITextSystem, IDisposable
         if (entry.Face is not { } face || glyph >= face.GlyphCount || !face.IsDrawnInColour(glyph))
             return default;
         subpixelX = float.IsNaN(subpixelX) ? 0 : Math.Clamp(subpixelX, 0, LargestBelowOne);
-        return (_colorPainter ??= new ColorGlyphPainter()).Paint(entry.Font, face, glyph, size * scale, subpixelX, foreground);
+        return (_colorPainter ??= new ColorGlyphPainter()).Paint(Instance(entry, size).Font, face, glyph, size * scale, subpixelX, foreground);
+    }
+
+    /// <inheritdoc/>
+    public bool AppendGlyphOutline(FontId font, ushort glyph, float size, PathBuilder path, in Matrix3x2 transform)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ValidatePositive(size, nameof(size));
+        ArgumentNullException.ThrowIfNull(path);
+        FontEntry entry = Entry(font);
+        if (entry.Fallback is not null || entry.Face is not { } face || glyph >= face.GlyphCount)
+            return false;
+        if (face.HasColourGlyphs && face.IsDrawnInColour(glyph))
+            return false;
+
+        // Font units, y up, to the glyph's logical pixels, y down, slanted as RasterizeGlyph slants a synthetic oblique.
+        float s = size / face.UnitsPerEm;
+        var units = new Matrix3x2(s, 0, entry.SyntheticItalic ? s * GlyphRendering.ObliqueSkew : 0, -s, 0, 0);
+        nint hrFont = Instance(entry, size).Font;
+        if (entry.SyntheticBold)
+        {
+            // The outline RasterizeGlyph fills: emboldened, then mapped.
+            Emboldened(hrFont, glyph, face)?.AppendTo(path, units * transform);
+            return true;
+        }
+
+        PathSink sink = _pathSink ??= new PathSink();
+        nint funcs = _pathDrawFuncs != 0 ? _pathDrawFuncs : (_pathDrawFuncs = PathSink.CreateDrawFuncs());
+        sink.Begin(path, units * transform);
+        try
+        {
+            HarfRustApi.hr_font_draw_glyph_or_fail(hrFont, glyph, funcs, (void*)GCHandle.ToIntPtr(sink.Handle));
+            sink.End();
+        }
+        finally
+        {
+            sink.Clear();
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// A glyph's outline in font units, emboldened as a synthetic bold is (<see cref="GlyphRendering.EmboldenFraction"/>
+    /// of an em, across and up), or <see langword="null"/> when the face has no outline for it. The outline is the text
+    /// system's one buffer: use it before asking for another.
+    /// </summary>
+    private GlyphOutline? Emboldened(nint hrFont, ushort glyph, FontFace face)
+    {
+        OutlineBuffer buffer = _outlineBuffer ??= new OutlineBuffer();
+        nint funcs = _bufferDrawFuncs != 0 ? _bufferDrawFuncs : (_bufferDrawFuncs = OutlineBuffer.CreateDrawFuncs());
+        buffer.Outline.Clear();
+        if (HarfRustApi.hr_font_draw_glyph_or_fail(hrFont, glyph, funcs, (void*)GCHandle.ToIntPtr(buffer.Handle)) == 0)
+            return null;
+        float strength = face.UnitsPerEm * GlyphRendering.EmboldenFraction;
+        buffer.Outline.Embolden(strength, strength);
+        return buffer.Outline;
     }
 
     /// <summary>The face behind a font, for tests: its file, index and the settings the font applies.</summary>
@@ -327,7 +407,9 @@ internal sealed unsafe class HarfRustTextSystem : ITextSystem, IDisposable
                 entry.SyntheticBold,
                 entry.SyntheticItalic,
                 isFallback: false,
-                language: null);
+                language: null,
+                entry.CssVariations,
+                entry.PerSizeAxes is not null);
             return true;
         }
 
@@ -355,7 +437,7 @@ internal sealed unsafe class HarfRustTextSystem : ITextSystem, IDisposable
         if (entry.Face is not { } face || entry.Font == 0)
             return size * 0.5f;
 
-        int advance = HarfRustApi.hr_font_get_glyph_h_advance(entry.Font, glyph);
+        int advance = HarfRustApi.hr_font_get_glyph_h_advance(Instance(entry, size).Font, glyph);
         float result = advance * (size / face.UnitsPerEm);
         if (entry.SyntheticBold && advance != 0)
             result += size * GlyphRendering.EmboldenFraction;
@@ -389,6 +471,8 @@ internal sealed unsafe class HarfRustTextSystem : ITextSystem, IDisposable
         {
             if (entry.OwnsFont && entry.Font != 0)
                 HarfRustApi.hr_font_destroy(entry.Font);
+            for (int i = 0; i < entry.SizeCount; i++)
+                HarfRustApi.hr_font_destroy(entry.Sizes![i].Font);
         }
 
         foreach (FontFace? face in _faces.Values)
@@ -402,6 +486,12 @@ internal sealed unsafe class HarfRustTextSystem : ITextSystem, IDisposable
         _catalog?.Dispose();
         HarfRustApi.hr_buffer_destroy(_buffer);
         HarfRustApi.hr_draw_funcs_destroy(_drawFuncs);
+        if (_pathDrawFuncs != 0)
+            HarfRustApi.hr_draw_funcs_destroy(_pathDrawFuncs);
+        _pathSink?.Handle.Free();
+        if (_bufferDrawFuncs != 0)
+            HarfRustApi.hr_draw_funcs_destroy(_bufferDrawFuncs);
+        _outlineBuffer?.Handle.Free();
         _colorPainter?.Dispose();
         _sink.Handle.Free();
     }
@@ -423,32 +513,46 @@ internal sealed unsafe class HarfRustTextSystem : ITextSystem, IDisposable
 
     // ---- Fonts ----
 
+    /// <inheritdoc/>
+    public bool HasFamily(string family)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(family);
+        if (string.IsNullOrWhiteSpace(family))
+            return false;
+        return (_matchApp is { } match && match(family, 400, false, null) is not null)
+            || (_catalog is not null && _catalog.Match(family, 400, false, out _));
+    }
+
     private int Resolve(in FontDescriptor descriptor)
     {
         int weight = descriptor.Weight <= 0 ? 400 : Math.Clamp(descriptor.Weight, 1, 1000);
         string? family = string.IsNullOrWhiteSpace(descriptor.Family) ? null : descriptor.Family;
-        var key = new FontDescriptor(family, weight, descriptor.Italic);
+        FontVariations? variations = descriptor.Variations;
+        OpticalSizing sizing = descriptor.OpticalSizing;
+        string? style = string.IsNullOrWhiteSpace(descriptor.StyleName) ? null : descriptor.StyleName;
+        var key = new FontDescriptor(family, weight, descriptor.Italic, variations, sizing) { StyleName = style };
         if (_byDescriptor.TryGetValue(key, out int id))
             return id;
 
-        if (family is not null && _fonts.Count > 0 && _matchApp is { } match && match(family, weight, descriptor.Italic) is { } app)
+        if (family is not null && _fonts.Count > 0 && _matchApp is { } match && match(family, weight, descriptor.Italic, style) is { } app)
         {
-            id = EntryFor(app, weight, descriptor.Italic);
+            id = EntryFor(app, weight, descriptor.Italic, variations, sizing, style);
         }
         else if (family is not null && _fonts.Count > 0)
         {
-            if (_catalog is null || !_catalog.Match(family, weight, descriptor.Italic, out FaceMatch named))
-                id = Resolve(new FontDescriptor(null, weight, descriptor.Italic));
+            if (_catalog is null || !_catalog.Match(family, weight, descriptor.Italic, style, out FaceMatch named))
+                id = Resolve(new FontDescriptor(null, weight, descriptor.Italic, variations, sizing));
             else
-                id = EntryFor(named, weight, descriptor.Italic);
+                id = EntryFor(named, weight, descriptor.Italic, variations, sizing, style);
         }
         else if (_catalog is not null && _interfaceFamily is not null && _catalog.Match(_interfaceFamily, weight, descriptor.Italic, out FaceMatch desktop))
         {
-            id = EntryFor(desktop, weight, descriptor.Italic);
+            id = EntryFor(desktop, weight, descriptor.Italic, variations, sizing);
         }
         else if (_catalog is not null && _catalog.Match(null, weight, descriptor.Italic, out FaceMatch system))
         {
-            id = EntryFor(system, weight, descriptor.Italic);
+            id = EntryFor(system, weight, descriptor.Italic, variations, sizing);
         }
         else
         {
@@ -459,7 +563,7 @@ internal sealed unsafe class HarfRustTextSystem : ITextSystem, IDisposable
         return id;
     }
 
-    private FaceMatch? MatchApp(string family, int weight, bool italic)
+    private FaceMatch? MatchApp(string family, int weight, bool italic, string? style)
     {
         int best = -1, bestScore = int.MaxValue;
         for (int i = 0; i < _appFaceCount; i++)
@@ -467,7 +571,10 @@ internal sealed unsafe class HarfRustTextSystem : ITextSystem, IDisposable
             FontFaceInfo info = _appFaces![i].Info;
             if (!string.Equals(info.Family, family, StringComparison.OrdinalIgnoreCase) && !string.Equals(info.LegacyFamily, family, StringComparison.OrdinalIgnoreCase))
                 continue;
-            int score = (info.Italic == italic ? 0 : 10_000) + (info.IsVariable ? 0 : Math.Abs(info.Weight - weight));
+            // A face named by its style wins outright; a variable face, whose named instances may carry the name, next.
+            int score = style is not null && string.Equals(info.Style, style, StringComparison.OrdinalIgnoreCase)
+                ? -1
+                : (info.Italic == italic ? 0 : 10_000) + (info.IsVariable ? 0 : Math.Abs(info.Weight - weight));
             if (score < bestScore)
             {
                 bestScore = score;
@@ -496,46 +603,59 @@ internal sealed unsafe class HarfRustTextSystem : ITextSystem, IDisposable
         return face;
     }
 
-    private int EntryFor(in FaceMatch match, int weight, bool italic)
+    /// <summary>
+    /// The font of a face at a weight and slant, with the variation axes a description sets and, when its optical sizing
+    /// is automatic and the face has an <c>opsz</c> axis the description leaves, an instance per size (see
+    /// <see cref="Instance"/>). The axes apply in that order, the description's last, so its <c>wght</c> wins over the
+    /// weight's. A face without axes takes none and draws as it is.
+    /// </summary>
+    private int EntryFor(in FaceMatch match, int weight, bool italic, FontVariations? variations, OpticalSizing sizing, string? style = null)
     {
         FontFace? face = Face(match.Path, match.Index);
         if (face is null)
             return _fonts.Count > 0 ? 0 : EmptyEntry(weight, italic);
+
+        // A variable face's named instance of the style asked for sets its axes, under those the description sets.
+        if (style is not null && face.IsVariable && face.NamedInstance(style) is { } instance)
+            variations = instance.With(variations);
 
         float applied = face.HasWeightAxis ? Math.Clamp(weight, face.MinWeight, face.MaxWeight) : match.Weight;
         bool italicAxis = italic && !match.Italic && face.HasItalicAxis;
         bool slantAxis = italic && !match.Italic && !italicAxis && face.HasSlantAxis;
         bool syntheticBold = weight >= 600 && applied <= 500;
         bool syntheticItalic = italic && !match.Italic && !italicAxis && !slantAxis;
-        var key = new EntryKey(face, face.HasWeightAxis ? applied : -1, italicAxis || slantAxis, syntheticBold, syntheticItalic, italic);
+        bool autoOpticalSize = sizing == OpticalSizing.Auto && face.HasOpticalSizeAxis && variations?.ValueOf(s_opsz) is null;
+        var key = new EntryKey(face, face.HasWeightAxis ? applied : -1, italicAxis || slantAxis, syntheticBold, syntheticItalic, italic, variations, sizing);
         if (_byKey.TryGetValue(key, out int id))
             return id;
 
         nint font = face.DefaultFont;
         bool owns = false;
         MetricDeltas deltas = default;
-        if (face.HasWeightAxis || italicAxis || slantAxis)
+        Interop.HrVariation[]? perSize = null;
+        string cssVariations = "";
+        int explicitAxes = face.IsVariable ? variations?.Count ?? 0 : 0;
+        if (face.HasWeightAxis || italicAxis || slantAxis || explicitAxes > 0 || autoOpticalSize)
         {
-            font = HarfRustApi.hr_font_create(face.Face);
-            HarfRustApi.hr_font_set_scale(font, face.UnitsPerEm, face.UnitsPerEm);
-            Span<Interop.HrVariation> variations = stackalloc Interop.HrVariation[2];
+            var axes = new Interop.HrVariation[(face.HasWeightAxis ? 1 : 0) + (italicAxis || slantAxis ? 1 : 0) + explicitAxes + (autoOpticalSize ? 1 : 0)];
             int count = 0;
             if (face.HasWeightAxis)
-                variations[count++] = new Interop.HrVariation { Tag = HarfRustApi.Tag('w', 'g', 'h', 't'), Value = applied };
+                axes[count++] = new Interop.HrVariation { Tag = HarfRustApi.Tag('w', 'g', 'h', 't'), Value = applied };
             if (italicAxis)
-                variations[count++] = new Interop.HrVariation { Tag = HarfRustApi.Tag('i', 't', 'a', 'l'), Value = 1 };
+                axes[count++] = new Interop.HrVariation { Tag = HarfRustApi.Tag('i', 't', 'a', 'l'), Value = 1 };
             else if (slantAxis)
-                variations[count++] = new Interop.HrVariation { Tag = HarfRustApi.Tag('s', 'l', 'n', 't'), Value = Math.Max(face.MinSlant, -12) };
-            fixed (Interop.HrVariation* v = variations)
-                HarfRustApi.hr_font_set_variations(font, v, (uint)count);
-            owns = true;
-            if (face.Variations is { } metricVariations)
+                axes[count++] = new Interop.HrVariation { Tag = HarfRustApi.Tag('s', 'l', 'n', 't'), Value = Math.Max(face.MinSlant, -12) };
+            if (explicitAxes > 0)
             {
-                Span<(uint, float)> instance = stackalloc (uint, float)[2];
-                for (int i = 0; i < count; i++)
-                    instance[i] = (variations[i].Tag, variations[i].Value);
-                deltas = metricVariations.At(instance[..count], face.UsesWindowsMetrics);
+                foreach (FontVariation setting in variations!.Settings)
+                    axes[count++] = new Interop.HrVariation { Tag = setting.Tag, Value = setting.Value };
             }
+
+            font = CreateFont(face, axes.AsSpan(0, count), out deltas);
+            cssVariations = Tryanks.Fuju.Web.Typography.CssFontSettings.Variations(axes.AsSpan(0, count)[(face.HasWeightAxis ? 1 : 0)..]);
+            owns = true;
+            if (autoOpticalSize)
+                perSize = axes;
         }
 
         id = _fonts.Count;
@@ -551,9 +671,68 @@ internal sealed unsafe class HarfRustTextSystem : ITextSystem, IDisposable
             SyntheticBold = syntheticBold,
             SyntheticItalic = syntheticItalic,
             Deltas = deltas,
+            Variations = variations,
+            OpticalSizing = sizing,
+            PerSizeAxes = perSize,
+            CssVariations = cssVariations,
         });
         _byKey[key] = id;
         return id;
+    }
+
+    /// <summary>A HarfRust font of a face at some axis values, at the scale of its units, and its metrics' deltas there.</summary>
+    private static nint CreateFont(FontFace face, ReadOnlySpan<Interop.HrVariation> axes, out MetricDeltas deltas)
+    {
+        nint font = HarfRustApi.hr_font_create(face.Face);
+        HarfRustApi.hr_font_set_scale(font, face.UnitsPerEm, face.UnitsPerEm);
+        fixed (Interop.HrVariation* v = axes)
+            HarfRustApi.hr_font_set_variations(font, v, (uint)axes.Length);
+        deltas = default;
+        if (face.Variations is { } metricVariations)
+        {
+            Span<(uint, float)> instance = axes.Length <= 32 ? stackalloc (uint, float)[axes.Length] : new (uint, float)[axes.Length];
+            for (int i = 0; i < axes.Length; i++)
+                instance[i] = (axes[i].Tag, axes[i].Value);
+            deltas = metricVariations.At(instance, face.UsesWindowsMetrics);
+        }
+
+        return font;
+    }
+
+    /// <summary>
+    /// The HarfRust font that draws an entry at a size, and its metrics' deltas: the entry's own, or, when its optical size
+    /// follows the size, an instance at <c>opsz</c> equal to the size (in logical pixels, as CSS takes it), clamped to
+    /// the axis. The instances are made once per size and kept for the last few sizes.
+    /// </summary>
+    private static (nint Font, MetricDeltas Deltas) Instance(FontEntry entry, float size)
+    {
+        if (entry.PerSizeAxes is not { } axes)
+            return (entry.Font, entry.Deltas);
+        FontFace face = entry.Face!;
+        float opsz = Math.Clamp(size, face.MinOpticalSize, face.MaxOpticalSize);
+        OpticalInstance[] sizes = entry.Sizes ??= new OpticalInstance[OpticalInstances];
+        for (int i = 0; i < entry.SizeCount; i++)
+        {
+            if (sizes[i].OpticalSize == opsz)
+                return (sizes[i].Font, sizes[i].Deltas);
+        }
+
+        axes[^1] = new Interop.HrVariation { Tag = s_opsz, Value = opsz };
+        nint font = CreateFont(face, axes, out MetricDeltas deltas);
+        int slot;
+        if (entry.SizeCount < sizes.Length)
+        {
+            slot = entry.SizeCount++;
+        }
+        else
+        {
+            slot = entry.NextSize;
+            entry.NextSize = (slot + 1) % sizes.Length;
+            HarfRustApi.hr_font_destroy(sizes[slot].Font);
+        }
+
+        sizes[slot] = new OpticalInstance { OpticalSize = opsz, Font = font, Deltas = deltas };
+        return (font, deltas);
     }
 
     private int EmptyEntry(int weight, bool italic)
@@ -644,7 +823,7 @@ internal sealed unsafe class HarfRustTextSystem : ITextSystem, IDisposable
         {
             if (!list.Covers(i, first) || !list.Read(i, out FaceMatch match))
                 continue;
-            int id = EntryFor(match, (int)primary.Weight, primary.Italic);
+            int id = EntryFor(match, (int)primary.Weight, primary.Italic, primary.Variations, primary.OpticalSizing);
             FontFace? face = _fonts[id].Face;
             if (face is null || !face.Covers(first))
                 continue;
@@ -709,7 +888,8 @@ internal sealed unsafe class HarfRustTextSystem : ITextSystem, IDisposable
 
     // ---- Shaping ----
 
-    private float ShapePiece(ReadOnlySpan<char> text, in Piece piece, bool rtl, float size, float pen, GlyphBuffer output)
+    private float ShapePiece(ReadOnlySpan<char> text, in Piece piece, bool rtl, float size, float pen, GlyphBuffer output,
+        Interop.HrFeature* features, int featureCount)
     {
         FontEntry entry = _fonts[piece.Font];
         FontFace? face = entry.Face;
@@ -743,7 +923,7 @@ internal sealed unsafe class HarfRustTextSystem : ITextSystem, IDisposable
         if (piece.Start + piece.Length == text.Length)
             flags |= HarfRustApi.HR_BUFFER_FLAG_EOT;
         HarfRustApi.hr_buffer_set_flags(buffer, flags);
-        HarfRustApi.hr_shape(entry.Font, buffer, null, 0);
+        HarfRustApi.hr_shape(Instance(entry, size).Font, buffer, features, (uint)featureCount);
 
         uint length;
         Interop.HrGlyphInfo* infos = HarfRustApi.hr_buffer_get_glyph_infos(buffer, &length);
@@ -856,20 +1036,39 @@ internal sealed unsafe class HarfRustTextSystem : ITextSystem, IDisposable
         public bool SyntheticBold;
         public bool SyntheticItalic;
         public MetricDeltas Deltas;
+        // What the description asked for, which faces it falls back to take as well.
+        public FontVariations? Variations;
+        public OpticalSizing OpticalSizing;
+        // With an optical size that follows the size: the axes, the last left for opsz, and the instances made.
+        public Interop.HrVariation[]? PerSizeAxes;
+        public OpticalInstance[]? Sizes;
+        public int SizeCount;
+        public int NextSize;
+        // The axes besides the weight's, as the page sets them.
+        public string CssVariations = "";
     }
 
-    private readonly struct EntryKey(FontFace face, float weight, bool italicAxis, bool syntheticBold, bool syntheticItalic, bool italic)
-        : IEquatable<EntryKey>
+    private struct OpticalInstance
+    {
+        public float OpticalSize;
+        public nint Font;
+        public MetricDeltas Deltas;
+    }
+
+    private readonly struct EntryKey(FontFace face, float weight, bool italicAxis, bool syntheticBold, bool syntheticItalic, bool italic,
+        FontVariations? variations, OpticalSizing sizing) : IEquatable<EntryKey>
     {
         private readonly FontFace _face = face;
         private readonly float _weight = weight;
-        private readonly int _flags = (italicAxis ? 1 : 0) | (syntheticBold ? 2 : 0) | (syntheticItalic ? 4 : 0) | (italic ? 8 : 0);
+        private readonly FontVariations? _variations = variations;
+        private readonly int _flags = (italicAxis ? 1 : 0) | (syntheticBold ? 2 : 0) | (syntheticItalic ? 4 : 0) | (italic ? 8 : 0) | ((byte)sizing << 4);
 
-        public bool Equals(EntryKey other) => ReferenceEquals(_face, other._face) && _weight.Equals(other._weight) && _flags == other._flags;
+        public bool Equals(EntryKey other) => ReferenceEquals(_face, other._face) && _weight.Equals(other._weight) && _flags == other._flags
+            && Equals(_variations, other._variations);
 
         public override bool Equals(object? obj) => obj is EntryKey other && Equals(other);
 
-        public override int GetHashCode() => HashCode.Combine(RuntimeHelpers.GetHashCode(_face), _weight, _flags);
+        public override int GetHashCode() => HashCode.Combine(RuntimeHelpers.GetHashCode(_face), _weight, _flags, _variations?.GetHashCode() ?? 0);
     }
 
     private readonly struct ChainKey(string family, int weight, bool italic, byte language) : IEquatable<ChainKey>
@@ -901,6 +1100,156 @@ internal sealed unsafe class HarfRustTextSystem : ITextSystem, IDisposable
         public bool Words;
     }
 
+    /// <summary>
+    /// Receives HarfRust's outline in font units and appends it to a path through a transform, closing every contour.
+    /// The callbacks catch what the path throws (a coordinate that is not finite) and <see cref="End"/> throws it, so
+    /// that no exception unwinds into HarfRust.
+    /// </summary>
+    private sealed class PathSink
+    {
+        private PathBuilder? _path;
+        private Matrix3x2 _transform;
+        private bool _open;
+        private ExceptionDispatchInfo? _failure;
+
+        public PathSink() => Handle = GCHandle.Alloc(this);
+
+        public GCHandle Handle { get; }
+
+        public void Begin(PathBuilder path, Matrix3x2 transform)
+        {
+            _path = path;
+            _transform = transform;
+            _open = false;
+            _failure = null;
+        }
+
+        public void CloseContour()
+        {
+            if (_open)
+                _path!.Close();
+            _open = false;
+        }
+
+        /// <summary>Closes the last contour and throws what a callback caught.</summary>
+        public void End()
+        {
+            if (_failure is null)
+                CloseContour();
+            _failure?.Throw();
+        }
+
+        public void Clear()
+        {
+            _path = null;
+            _failure = null;
+        }
+
+        public static nint CreateDrawFuncs()
+        {
+            nint funcs = HarfRustApi.hr_draw_funcs_create();
+            HarfRustApi.hr_draw_funcs_set_move_to_func(funcs, &MoveTo, null, 0);
+            HarfRustApi.hr_draw_funcs_set_line_to_func(funcs, &LineTo, null, 0);
+            HarfRustApi.hr_draw_funcs_set_quadratic_to_func(funcs, &QuadTo, null, 0);
+            HarfRustApi.hr_draw_funcs_set_cubic_to_func(funcs, &CubicTo, null, 0);
+            HarfRustApi.hr_draw_funcs_set_close_path_func(funcs, &ClosePath, null, 0);
+            HarfRustApi.hr_draw_funcs_make_immutable(funcs);
+            return funcs;
+        }
+
+        private static PathSink From(void* data) => Unsafe.As<PathSink>(GCHandle.FromIntPtr((nint)data).Target!);
+
+        private Vector2 Map(float x, float y) => Vector2.Transform(new Vector2(x, y), _transform);
+
+        [UnmanagedCallersOnly]
+        private static void MoveTo(nint funcs, void* data, void* state, float x, float y, void* user)
+        {
+            PathSink sink = From(data);
+            try
+            {
+                if (sink._failure is not null)
+                    return;
+                sink.CloseContour();
+                Vector2 p = sink.Map(x, y);
+                sink._path!.MoveTo(p.X, p.Y);
+                sink._open = true;
+            }
+            catch (Exception e)
+            {
+                sink._failure ??= ExceptionDispatchInfo.Capture(e);
+            }
+        }
+
+        [UnmanagedCallersOnly]
+        private static void LineTo(nint funcs, void* data, void* state, float x, float y, void* user)
+        {
+            PathSink sink = From(data);
+            try
+            {
+                if (sink._failure is not null)
+                    return;
+                Vector2 p = sink.Map(x, y);
+                sink._path!.LineTo(p.X, p.Y);
+                sink._open = true;
+            }
+            catch (Exception e)
+            {
+                sink._failure ??= ExceptionDispatchInfo.Capture(e);
+            }
+        }
+
+        [UnmanagedCallersOnly]
+        private static void QuadTo(nint funcs, void* data, void* state, float cx, float cy, float x, float y, void* user)
+        {
+            PathSink sink = From(data);
+            try
+            {
+                if (sink._failure is not null)
+                    return;
+                Vector2 c = sink.Map(cx, cy), p = sink.Map(x, y);
+                sink._path!.QuadTo(c.X, c.Y, p.X, p.Y);
+                sink._open = true;
+            }
+            catch (Exception e)
+            {
+                sink._failure ??= ExceptionDispatchInfo.Capture(e);
+            }
+        }
+
+        [UnmanagedCallersOnly]
+        private static void CubicTo(nint funcs, void* data, void* state, float c1x, float c1y, float c2x, float c2y, float x, float y, void* user)
+        {
+            PathSink sink = From(data);
+            try
+            {
+                if (sink._failure is not null)
+                    return;
+                Vector2 c1 = sink.Map(c1x, c1y), c2 = sink.Map(c2x, c2y), p = sink.Map(x, y);
+                sink._path!.CubicTo(c1.X, c1.Y, c2.X, c2.Y, p.X, p.Y);
+                sink._open = true;
+            }
+            catch (Exception e)
+            {
+                sink._failure ??= ExceptionDispatchInfo.Capture(e);
+            }
+        }
+
+        [UnmanagedCallersOnly]
+        private static void ClosePath(nint funcs, void* data, void* state, void* user)
+        {
+            PathSink sink = From(data);
+            try
+            {
+                if (sink._failure is null)
+                    sink.CloseContour();
+            }
+            catch (Exception e)
+            {
+                sink._failure ??= ExceptionDispatchInfo.Capture(e);
+            }
+        }
+    }
+
     private sealed class OutlineSink
     {
         private readonly OutlineRasterizer _rasterizer;
@@ -913,8 +1262,9 @@ internal sealed unsafe class HarfRustTextSystem : ITextSystem, IDisposable
 
         public GCHandle Handle { get; }
 
-        public float OffsetX;
-
+        // The callbacks only append to the rasterizer, which guards against bad coordinates itself and can fail only
+        // to allocate: unlike the colour painter's (ColorGlyphPainter.Fail) they need no guard against unwinding an
+        // exception into HarfRust.
         public static nint CreateDrawFuncs()
         {
             nint funcs = HarfRustApi.hr_draw_funcs_create();
@@ -933,33 +1283,68 @@ internal sealed unsafe class HarfRustTextSystem : ITextSystem, IDisposable
         private static void MoveTo(nint funcs, void* data, void* state, float x, float y, void* user)
         {
             OutlineSink sink = From(data);
-            sink._rasterizer.MoveTo(x + sink.OffsetX, y);
+            sink._rasterizer.MoveTo(x, y);
         }
 
         [UnmanagedCallersOnly]
         private static void LineTo(nint funcs, void* data, void* state, float x, float y, void* user)
         {
             OutlineSink sink = From(data);
-            sink._rasterizer.LineTo(x + sink.OffsetX, y);
+            sink._rasterizer.LineTo(x, y);
         }
 
         [UnmanagedCallersOnly]
         private static void QuadTo(nint funcs, void* data, void* state, float cx, float cy, float x, float y, void* user)
         {
-            OutlineSink sink = From(data);
-            float d = sink.OffsetX;
-            sink._rasterizer.QuadTo(cx + d, cy, x + d, y);
+            From(data)._rasterizer.QuadTo(cx, cy, x, y);
         }
 
         [UnmanagedCallersOnly]
         private static void CubicTo(nint funcs, void* data, void* state, float c1x, float c1y, float c2x, float c2y, float x, float y, void* user)
         {
-            OutlineSink sink = From(data);
-            float d = sink.OffsetX;
-            sink._rasterizer.CubicTo(c1x + d, c1y, c2x + d, c2y, x + d, y);
+            From(data)._rasterizer.CubicTo(c1x, c1y, c2x, c2y, x, y);
         }
 
         [UnmanagedCallersOnly]
         private static void ClosePath(nint funcs, void* data, void* state, void* user) => From(data)._rasterizer.Close();
+    }
+
+    /// <summary>Receives HarfRust's outline in font units into a <see cref="GlyphOutline"/>, to be emboldened.</summary>
+    private sealed class OutlineBuffer
+    {
+        public OutlineBuffer() => Handle = GCHandle.Alloc(this);
+
+        public GCHandle Handle { get; }
+
+        public GlyphOutline Outline { get; } = new();
+
+        // The callbacks only append to arrays, which can fail only to allocate: they need no guard against unwinding
+        // an exception into HarfRust.
+        public static nint CreateDrawFuncs()
+        {
+            nint funcs = HarfRustApi.hr_draw_funcs_create();
+            HarfRustApi.hr_draw_funcs_set_move_to_func(funcs, &MoveTo, null, 0);
+            HarfRustApi.hr_draw_funcs_set_line_to_func(funcs, &LineTo, null, 0);
+            HarfRustApi.hr_draw_funcs_set_quadratic_to_func(funcs, &QuadTo, null, 0);
+            HarfRustApi.hr_draw_funcs_set_cubic_to_func(funcs, &CubicTo, null, 0);
+            HarfRustApi.hr_draw_funcs_make_immutable(funcs);
+            return funcs;
+        }
+
+        private static GlyphOutline From(void* data) => Unsafe.As<OutlineBuffer>(GCHandle.FromIntPtr((nint)data).Target!).Outline;
+
+        [UnmanagedCallersOnly]
+        private static void MoveTo(nint funcs, void* data, void* state, float x, float y, void* user) => From(data).MoveTo(x, y);
+
+        [UnmanagedCallersOnly]
+        private static void LineTo(nint funcs, void* data, void* state, float x, float y, void* user) => From(data).LineTo(x, y);
+
+        [UnmanagedCallersOnly]
+        private static void QuadTo(nint funcs, void* data, void* state, float cx, float cy, float x, float y, void* user) =>
+            From(data).QuadTo(cx, cy, x, y);
+
+        [UnmanagedCallersOnly]
+        private static void CubicTo(nint funcs, void* data, void* state, float c1x, float c1y, float c2x, float c2y, float x, float y, void* user) =>
+            From(data).CubicTo(c1x, c1y, c2x, c2y, x, y);
     }
 }

@@ -80,7 +80,12 @@ internal static unsafe class Browser
         char* family,
         int familyLength,
         char* lang,
-        int langLength);
+        int langLength,
+        double letterSpacing,
+        char* features,
+        int featuresLength,
+        char* variations,
+        int variationsLength);
 
     [DllImport(Libraries.Browser)]
     public static extern void fuju_domweb_textfield_set_text(int id, char* text, int length);

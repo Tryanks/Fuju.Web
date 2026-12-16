@@ -357,13 +357,20 @@ addToLibrary({
       'alias', 'context-menu', 'help', 'wait', 'progress', 'move', 'ew-resize', 'ns-resize', 'nwse-resize', 'nesw-resize',
       'col-resize', 'row-resize', 'zoom-in', 'zoom-out', 'none'],
 
+    // The CSS of each Fuju blend mode the sink sends, by its number.
+    BLEND_MODES: ['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn', 'hard-light',
+      'soft-light', 'difference', 'exclusion', 'hue', 'saturation', 'color', 'luminosity', 'plus-lighter'],
+
+    LINE_JOINS: ['miter', 'round', 'bevel'],
+    LINE_CAPS: ['butt', 'round', 'square'],
+
     INPUT_MODES: ['text', 'text', 'text', 'decimal', 'tel', 'email', 'url', 'search'],
 
     createSurface(w) {
       const surface = document.createElement('div');
       surface.className = 'fuju-surface';
       // Important: never set aria-hidden on the surface root itself so focusable native fields inside it remain valid.
-      surface.style.cssText = 'position:absolute;inset:0;overflow:hidden;overflow:clip;' +
+      surface.style.cssText = 'position:absolute;inset:0;overflow:hidden;overflow:clip;isolation:isolate;' +
         'touch-action:none;user-select:none;-webkit-user-select:none;outline:none;cursor:' + FujuDomWeb.CURSORS[w.cursor];
       w.element.insertBefore(surface, w.element.firstChild);
       w.surface = surface;
@@ -1458,7 +1465,7 @@ addToLibrary({
     // The field's purpose (TextInputPurpose), flags (1 multiline, 2 wraps lines, 4 read-only, 8 enabled, 16 right to
     // left, 32 italic, 64 synthetic bold, 128 synthetic italic), length limit (0: none), weight, colours (0xRRGGBBAA),
     // alignment (TextAlignment), font size and line height in CSS pixels, CSS family and language ('' for none).
-    updateField(id, purpose, flags, lengthLimit, weight, fgRgba, selRgba, caretRgba, alignment, fontSize, lineHeight, family, lang) {
+    updateField(id, purpose, flags, lengthLimit, weight, fgRgba, selRgba, caretRgba, alignment, fontSize, lineHeight, family, lang, letterSpacing, features, variations) {
       const f = FujuDomWeb.fields.get(id);
       if (!f || f.disposed) return;
       const isMultiline = (flags & 1) !== 0;
@@ -1516,6 +1523,10 @@ addToLibrary({
       FujuDomWeb.setStyle(el, 'fontStyle', italic ? 'italic' : 'normal');
       const syn = (synBold && synItalic) ? 'weight style' : synBold ? 'weight' : synItalic ? 'style' : 'none';
       FujuDomWeb.setStyle(el, 'fontSynthesis', syn);
+      FujuDomWeb.setStyle(el, 'fontOpticalSizing', 'none');
+      FujuDomWeb.setStyle(el, 'fontFeatureSettings', features || 'normal');
+      FujuDomWeb.setStyle(el, 'fontVariationSettings', variations || 'normal');
+      FujuDomWeb.setStyle(el, 'letterSpacing', letterSpacing ? letterSpacing + 'px' : 'normal');
       FujuDomWeb.setStyle(el, 'color', FujuDomWeb.rgbaUintCss(fgRgba));
       FujuDomWeb.setStyle(el, 'caretColor', FujuDomWeb.rgbaUintCss(caretRgba));
       FujuDomWeb.setStyle(el, 'textAlign', alignment === 1 ? 'center' : alignment === 2 ? 'right' : alignment === 3 ? 'justify' : 'start');
@@ -1674,8 +1685,8 @@ addToLibrary({
     // inline-block, which sits on the baseline.
     baselineProbe: null,
     baselineOffsetCache: new Map(),
-    getBaselineOffset(cssFamily, weight, italic, fontSize, lang) {
-      const key = (italic ? '1|' : '0|') + weight + '|' + fontSize + '|' + lang + '|' + cssFamily;
+    getBaselineOffset(cssFamily, weight, italic, fontSize, lang, variations) {
+      const key = (italic ? '1|' : '0|') + weight + '|' + fontSize + '|' + lang + '|' + cssFamily + '|' + variations;
       let offset = FujuDomWeb.baselineOffsetCache.get(key);
       if (offset !== undefined) return offset;
       if (!document.body) return fontSize * 0.8;
@@ -1699,6 +1710,7 @@ addToLibrary({
       s.fontSize = fontSize + 'px';
       s.fontWeight = String(weight);
       s.fontStyle = italic ? 'italic' : 'normal';
+      s.fontVariationSettings = variations;
       if (lang) probe.span.lang = lang;
       else probe.span.removeAttribute('lang');
       offset = probe.mark.getBoundingClientRect().top - probe.span.getBoundingClientRect().top;
@@ -1804,7 +1816,7 @@ addToLibrary({
         for (const el of w.surface.querySelectorAll('.fuju-text')) {
           const b = el.__fujuBaseline;
           if (b) {
-            const offset = FujuDomWeb.getBaselineOffset(b.family, b.weight, b.italic, b.size, b.lang);
+            const offset = FujuDomWeb.getBaselineOffset(b.family, b.weight, b.italic, b.size, b.lang, b.variations);
             FujuDomWeb.setStyle(el, 'top', (b.y - offset) + 'px');
           }
           FujuDomWeb.queueMeasure(el);
@@ -1911,6 +1923,7 @@ addToLibrary({
     readFrame(w, bytes, opsStart, opsLength, chars) {
       const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
       const end = opsStart + opsLength;
+      let p = opsStart;
       if (opsStart < 0 || end > bytes.length) throw new Error('Frame out of range');
       const stringChars = chars.length;
       const readString = (offset, length) => {
@@ -1918,12 +1931,27 @@ addToLibrary({
         if (length < 0 || offset < 0 || offset + length > stringChars) throw new Error('Frame string out of range');
         return FujuDomWeb.utf16(chars, offset, length);
       };
+      // An affine map, as SVG's matrix(a b c d e f).
+      const readMatrix = () => {
+        const m = [];
+        for (let i = 0; i < 6; i++) { m.push(dv.getFloat32(p, true)); p += 4; }
+        return m;
+      };
+      const readStops = () => {
+        const count = dv.getInt32(p, true); p += 4;
+        if (count <= 0 || p + count * 8 > end) throw new Error('Bad gradient stops');
+        const stops = [];
+        for (let i = 0; i < count; i++) {
+          stops.push([dv.getFloat32(p, true), bytes[p + 4], bytes[p + 5], bytes[p + 6], bytes[p + 7]]);
+          p += 8;
+        }
+        return stops;
+      };
       const clip = FujuDomWeb.clipValue();
 
       // A kept frame is a node whose own elements stay as they are: only the nodes begun inside it are visited.
       const stack = [{ el: w.surface, cursor: 0, ox: 0, oy: 0, kept: false }];
       const stats = { bytes: opsLength, chars: stringChars, begun: 0, kept: 0, retained: 0, contentOps: 0 };
-      let p = opsStart;
 
       while (p < end) {
         const op = bytes[p++];
@@ -2244,11 +2272,13 @@ addToLibrary({
           let backdropBlur = 0, contentBlur = 0;
           if ((flags & 2) !== 0) { backdropBlur = dv.getFloat32(p, true); p += 4; }
           if ((flags & 4) !== 0) { contentBlur = dv.getFloat32(p, true); p += 4; }
+          const blend = (flags & 8) !== 0 ? FujuDomWeb.BLEND_MODES[bytes[p++]] : 'normal';
+          if (!blend) throw new Error('Unknown blend mode');
 
           const el = FujuDomWeb.reconcileElement(top, 'layer', 'div', false);
           if (!el.__fujuStyled) {
             el.className = 'fuju-layer';
-            el.style.cssText = 'position:absolute;pointer-events:none;';
+            el.style.cssText = 'position:absolute;pointer-events:none;isolation:isolate;';
             el.__fujuStyled = true;
           }
           if (hasBounds) {
@@ -2272,23 +2302,21 @@ addToLibrary({
           FujuDomWeb.setStyle(el, 'backdropFilter', bd);
           FujuDomWeb.setStyle(el, 'webkitBackdropFilter', bd);
           FujuDomWeb.setStyle(el, 'filter', ct);
+          FujuDomWeb.setStyle(el, 'mixBlendMode', blend);
           stack.push({ el, cursor: 0, ox: hasBounds ? x : top.ox, oy: hasBounds ? y : top.oy, kept: false });
           break;
         }
         case FujuDomWeb.OP_PUSH_TRANSFORM: {
-          const tx = dv.getFloat32(p, true); p += 4;
-          const ty = dv.getFloat32(p, true); p += 4;
-          const scale = dv.getFloat32(p, true); p += 4;
-          const px = dv.getFloat32(p, true); p += 4;
-          const py = dv.getFloat32(p, true); p += 4;
+          const matrix = readMatrix();
           const el = FujuDomWeb.reconcileElement(top, 'transform', 'div', false);
           if (!el.__fujuStyled) {
             el.className = 'fuju-transform';
             el.style.cssText = 'position:absolute;left:0;top:0;width:0;height:0;overflow:visible;pointer-events:none;';
             el.__fujuStyled = true;
           }
-          FujuDomWeb.setStyle(el, 'transformOrigin', (px - top.ox) + 'px ' + (py - top.oy) + 'px');
-          FujuDomWeb.setStyle(el, 'transform', 'translate(' + tx + 'px,' + ty + 'px) scale(' + scale + ')');
+          // The map is of the node's coordinates, whose origin is the node's corner.
+          FujuDomWeb.setStyle(el, 'transformOrigin', (-top.ox) + 'px ' + (-top.oy) + 'px');
+          FujuDomWeb.setStyle(el, 'transform', 'matrix(' + matrix.join(',') + ')');
           stack.push({ el, cursor: 0, ox: top.ox, oy: top.oy, kept: false });
           break;
         }
@@ -2306,10 +2334,26 @@ addToLibrary({
           const langLen = dv.getInt32(p, true); p += 4;
           const txtOff = dv.getInt32(p, true); p += 4;
           const txtLen = dv.getInt32(p, true); p += 4;
+          const featOff = dv.getInt32(p, true); p += 4;
+          const featLen = dv.getInt32(p, true); p += 4;
+          const varOff = dv.getInt32(p, true); p += 4;
+          const varLen = dv.getInt32(p, true); p += 4;
+          const opticalSize = bytes[p++] !== 0;
+          const isStroke = (flags & 128) !== 0;
+          let strokeWidth = 0, strokeJoin = 0, strokeBlur = 0;
+          if (isStroke) {
+            strokeWidth = dv.getFloat32(p, true); p += 4;
+            strokeJoin = bytes[p++];
+            strokeBlur = dv.getFloat32(p, true); p += 4;
+          }
 
           const cssFamily = famLen > 0 ? readString(famOff, famLen) : 'sans-serif';
           const lang = readString(langOff, langLen);
           const text = readString(txtOff, txtLen);
+          const features = featLen > 0 ? readString(featOff, featLen) : 'normal';
+          let variations = varLen > 0 ? readString(varOff, varLen) : '';
+          if (opticalSize) variations += (variations ? ', ' : '') + '"opsz" ' + fontSize;
+          if (!variations) variations = 'normal';
           const rtl = (flags & 1) !== 0;
           const italic = (flags & 2) !== 0;
 
@@ -2319,7 +2363,8 @@ addToLibrary({
             el.style.cssText = FujuDomWeb.TEXT_CSS;
             el.__fujuStyled = true;
           }
-          const key = cssFamily + '|' + weight + '|' + flags + '|' + fontSize + '|' + lang + '|' + expectedAdvance + '|' + text;
+          const key = cssFamily + '|' + weight + '|' + flags + '|' + fontSize + '|' + lang + '|' + features + '|' + variations + '|' +
+            expectedAdvance + '|' + text;
           if (el.__fujuKey !== key) {
             el.__fujuKey = key;
             const synBold = (flags & 4) !== 0;
@@ -2329,6 +2374,8 @@ addToLibrary({
             FujuDomWeb.setStyle(el, 'fontWeight', String(weight));
             FujuDomWeb.setStyle(el, 'fontStyle', italic ? 'italic' : 'normal');
             FujuDomWeb.setStyle(el, 'fontSynthesis', (synBold && synItalic) ? 'weight style' : synBold ? 'weight' : synItalic ? 'style' : 'none');
+            FujuDomWeb.setStyle(el, 'fontFeatureSettings', features);
+            FujuDomWeb.setStyle(el, 'fontVariationSettings', variations);
             FujuDomWeb.setStyle(el, 'direction', rtl ? 'rtl' : 'ltr');
             FujuDomWeb.setStyle(el, 'unicodeBidi', rtl ? 'bidi-override' : 'normal');
             FujuDomWeb.setAttr(el, 'lang', lang || null);
@@ -2336,12 +2383,19 @@ addToLibrary({
             el.__fujuText = { expected: expectedAdvance, safe: (flags & 16) !== 0, chars: text.length, syntheticBold: synBold, browserFont: (flags & 32) !== 0, cluster: (flags & 64) !== 0 };
             FujuDomWeb.queueMeasure(el);
           }
-          const offset = FujuDomWeb.getBaselineOffset(cssFamily, weight, italic, fontSize, lang);
+          const offset = FujuDomWeb.getBaselineOffset(cssFamily, weight, italic, fontSize, lang, variations);
           const base = el.__fujuBaseline || (el.__fujuBaseline = {});
-          base.family = cssFamily; base.weight = weight; base.italic = italic; base.size = fontSize; base.lang = lang; base.y = baselineY - top.oy;
+          base.family = cssFamily; base.weight = weight; base.italic = italic; base.size = fontSize; base.lang = lang; base.variations = variations; base.y = baselineY - top.oy;
           FujuDomWeb.setStyle(el, 'left', (x - top.ox) + 'px');
           FujuDomWeb.setStyle(el, 'top', (baselineY - top.oy - offset) + 'px');
-          FujuDomWeb.setStyle(el, 'color', FujuDomWeb.rgbaCss(r, g, b, a));
+          // A span fills its glyphs or strokes along their outlines, never both.
+          FujuDomWeb.setStyle(el, 'color', isStroke ? 'transparent' : FujuDomWeb.rgbaCss(r, g, b, a));
+          if (isStroke || el.__fujuStroked) {
+            el.__fujuStroked = true;
+            FujuDomWeb.setStyle(el, 'webkitTextStroke', isStroke ? strokeWidth + 'px ' + FujuDomWeb.rgbaCss(r, g, b, a) : '');
+            FujuDomWeb.setStyle(el, 'strokeLinejoin', FujuDomWeb.LINE_JOINS[strokeJoin] || 'miter');
+            FujuDomWeb.setStyle(el, 'filter', strokeBlur > 0 ? 'blur(' + strokeBlur + 'px)' : 'none');
+          }
           // What HarfRust laid the span out as, for the verification scripts.
           el.__fujuAdvance = expectedAdvance;
           el.__fujuBaselineY = baselineY;
@@ -2400,46 +2454,72 @@ addToLibrary({
           const scale = dv.getFloat32(p, true); p += 4;
           const mirrorAxis = dv.getFloat32(p, true); p += 4;
           const brushKind = bytes[p++];
-          const isStroke = bytes[p++] !== 0;
+          const pathFlags = bytes[p++];
+          const isStroke = (pathFlags & 1) !== 0;
 
-          let strokeWidth = 0, strokeJoin = 0, strokeCap = 0, miterLimit = 4;
+          let strokeWidth = 0, strokeJoin = 'miter', strokeCap = 'butt', miterLimit = 4, dashOffset = 0;
+          let dash = null;
           if (isStroke) {
             strokeWidth = dv.getFloat32(p, true); p += 4;
-            strokeJoin = bytes[p++];
-            strokeCap = bytes[p++];
+            strokeJoin = FujuDomWeb.LINE_JOINS[bytes[p++]] || 'miter';
+            strokeCap = FujuDomWeb.LINE_CAPS[bytes[p++]] || 'butt';
             miterLimit = dv.getFloat32(p, true); p += 4;
+            if ((pathFlags & 2) !== 0) {
+              dashOffset = dv.getFloat32(p, true); p += 4;
+              const count = dv.getInt32(p, true); p += 4;
+              if (count < 0 || p + count * 4 > end) throw new Error('Bad dashes');
+              dash = [];
+              for (let i = 0; i < count; i++) { dash.push(dv.getFloat32(p, true)); p += 4; }
+            }
+          }
+          let blur = 0;
+          if ((pathFlags & 4) !== 0) { blur = dv.getFloat32(p, true); p += 4; }
+
+          if (brushKind === 4 || brushKind === 5) {
+            const paint = {
+              fillRule, originX, originY, scale, mirrorAxis, isStroke, strokeWidth, strokeJoin, strokeCap, miterLimit, dash, dashOffset,
+              matrix: readMatrix(), x: 0, y: 0, width: 0, height: 0, stops: null, startAngle: 0, endAngle: 0,
+              sx: 0, sy: 0, sw: 0, sh: 0, wrapX: 0, wrapY: 0, nearest: false, opacity: 1, d: '',
+            };
+            paint.x = dv.getFloat32(p, true); p += 4;
+            paint.y = dv.getFloat32(p, true); p += 4;
+            paint.width = dv.getFloat32(p, true); p += 4;
+            paint.height = dv.getFloat32(p, true); p += 4;
+            let source = null;
+            if (brushKind === 4) {
+              paint.startAngle = dv.getFloat32(p, true); p += 4;
+              paint.endAngle = dv.getFloat32(p, true); p += 4;
+              paint.stops = readStops();
+            } else {
+              source = FujuDomWeb.bitmapCanvas(w, dv.getInt32(p, true)); p += 4;
+              paint.sx = dv.getFloat32(p, true); p += 4;
+              paint.sy = dv.getFloat32(p, true); p += 4;
+              paint.sw = dv.getFloat32(p, true); p += 4;
+              paint.sh = dv.getFloat32(p, true); p += 4;
+              paint.wrapX = bytes[p++];
+              paint.wrapY = bytes[p++];
+              paint.nearest = bytes[p++] !== 0;
+              paint.opacity = dv.getFloat32(p, true); p += 4;
+            }
+            paint.d = readString(dOff, dLen);
+            FujuDomWeb.placePathCanvas(top, paint, source);
+            break;
           }
 
           let solidCss = 'none';
-          let gP0 = 0, gP1 = 0, gP2 = 0, gP3 = 0, gP4 = 0, gP5 = 0;
-          let stops = null;
+          let line = null, matrix = null, focus = null, stops = null;
           if (brushKind === 0) {
             const r = bytes[p++], g = bytes[p++], b = bytes[p++], a = bytes[p++];
             solidCss = FujuDomWeb.rgbaCss(r, g, b, a);
+          } else if (brushKind === 1) {
+            line = [dv.getFloat32(p, true), dv.getFloat32(p + 4, true), dv.getFloat32(p + 8, true), dv.getFloat32(p + 12, true)]; p += 16;
+            stops = readStops();
+          } else if (brushKind === 2 || brushKind === 3) {
+            matrix = readMatrix();
+            if (brushKind === 3) { focus = [dv.getFloat32(p, true), dv.getFloat32(p + 4, true), dv.getFloat32(p + 8, true)]; p += 12; }
+            stops = readStops();
           } else {
-            if (brushKind === 1) {
-              gP0 = dv.getFloat32(p, true); p += 4;
-              gP1 = dv.getFloat32(p, true); p += 4;
-              gP2 = dv.getFloat32(p, true); p += 4;
-              gP3 = dv.getFloat32(p, true); p += 4;
-            } else if (brushKind === 2) {
-              gP0 = dv.getFloat32(p, true); p += 4;
-              gP1 = dv.getFloat32(p, true); p += 4;
-              gP2 = dv.getFloat32(p, true); p += 4;
-              gP3 = dv.getFloat32(p, true); p += 4;
-              gP4 = dv.getFloat32(p, true); p += 4;
-              gP5 = dv.getFloat32(p, true); p += 4;
-            } else {
-              throw new Error('Unknown brush ' + brushKind);
-            }
-            const stopCount = dv.getInt32(p, true); p += 4;
-            if (stopCount < 0 || p + stopCount * 8 > end) throw new Error('Bad gradient stops');
-            stops = [];
-            for (let s = 0; s < stopCount; s++) {
-              const offset = dv.getFloat32(p, true); p += 4;
-              const sr = bytes[p++], sg = bytes[p++], sb = bytes[p++], sa = bytes[p++];
-              stops.push([offset, sr, sg, sb, sa]);
-            }
+            throw new Error('Unknown brush ' + brushKind);
           }
 
           const svg = FujuDomWeb.reconcileElement(top, 'svg', 'svg', true);
@@ -2482,16 +2562,19 @@ addToLibrary({
               grad.setAttribute('gradientUnits', 'userSpaceOnUse');
               defs.replaceChildren(grad);
             }
-            if (brushKind === 1) {
-              FujuDomWeb.setAttr(grad, 'x1', String(gP0));
-              FujuDomWeb.setAttr(grad, 'y1', String(gP1));
-              FujuDomWeb.setAttr(grad, 'x2', String(gP2));
-              FujuDomWeb.setAttr(grad, 'y2', String(gP3));
+            if (line) {
+              FujuDomWeb.setAttr(grad, 'x1', String(line[0]));
+              FujuDomWeb.setAttr(grad, 'y1', String(line[1]));
+              FujuDomWeb.setAttr(grad, 'x2', String(line[2]));
+              FujuDomWeb.setAttr(grad, 'y2', String(line[3]));
             } else {
               FujuDomWeb.setAttr(grad, 'cx', '0');
               FujuDomWeb.setAttr(grad, 'cy', '0');
               FujuDomWeb.setAttr(grad, 'r', '1');
-              FujuDomWeb.setAttr(grad, 'gradientTransform', 'matrix(' + gP0 + ' ' + gP1 + ' ' + gP2 + ' ' + gP3 + ' ' + gP4 + ' ' + gP5 + ')');
+              FujuDomWeb.setAttr(grad, 'fx', focus ? String(focus[0]) : null);
+              FujuDomWeb.setAttr(grad, 'fy', focus ? String(focus[1]) : null);
+              FujuDomWeb.setAttr(grad, 'fr', focus ? String(focus[2]) : null);
+              FujuDomWeb.setAttr(grad, 'gradientTransform', 'matrix(' + matrix.join(' ') + ')');
             }
             for (let s = 0; s < stops.length; s++) {
               let stopEl = grad.children[s];
@@ -2521,9 +2604,11 @@ addToLibrary({
             FujuDomWeb.setAttr(pathEl, 'fill-rule', null);
             FujuDomWeb.setAttr(pathEl, 'stroke', paintValue);
             FujuDomWeb.setAttr(pathEl, 'stroke-width', String(strokeWidth));
-            FujuDomWeb.setAttr(pathEl, 'stroke-linejoin', strokeJoin === 1 ? 'round' : strokeJoin === 2 ? 'bevel' : 'miter');
-            FujuDomWeb.setAttr(pathEl, 'stroke-linecap', strokeCap === 1 ? 'round' : strokeCap === 2 ? 'square' : 'butt');
+            FujuDomWeb.setAttr(pathEl, 'stroke-linejoin', strokeJoin);
+            FujuDomWeb.setAttr(pathEl, 'stroke-linecap', strokeCap);
             FujuDomWeb.setAttr(pathEl, 'stroke-miterlimit', String(miterLimit));
+            FujuDomWeb.setAttr(pathEl, 'stroke-dasharray', dash ? dash.join(' ') : null);
+            FujuDomWeb.setAttr(pathEl, 'stroke-dashoffset', dash && dashOffset !== 0 ? String(dashOffset) : null);
           } else {
             FujuDomWeb.setAttr(pathEl, 'fill', paintValue);
             FujuDomWeb.setAttr(pathEl, 'fill-rule', fillRule);
@@ -2532,7 +2617,10 @@ addToLibrary({
             FujuDomWeb.setAttr(pathEl, 'stroke-linejoin', null);
             FujuDomWeb.setAttr(pathEl, 'stroke-linecap', null);
             FujuDomWeb.setAttr(pathEl, 'stroke-miterlimit', null);
+            FujuDomWeb.setAttr(pathEl, 'stroke-dasharray', null);
+            FujuDomWeb.setAttr(pathEl, 'stroke-dashoffset', null);
           }
+          FujuDomWeb.setStyle(svg, 'filter', blur > 0 ? 'blur(' + blur + 'px)' : 'none');
           break;
         }
         case FujuDomWeb.OP_DRAW_IMAGE: {
@@ -2572,19 +2660,12 @@ addToLibrary({
           // The source canvas is part of the key: a bitmap id given out again is a new canvas. The canvas counts its
           // uploads, and an upload redraws the elements that show it.
           // The sink sends a bitmap's pixels before the frame that first draws it; a canvas made here is filled by them.
-          if (!w.bitmaps) w.bitmaps = new Map();
-          let srcCanvas = w.bitmaps.get(bitmapId);
-          if (!srcCanvas) {
-            srcCanvas = document.createElement('canvas');
-            w.bitmaps.set(bitmapId, srcCanvas);
-          }
+          const srcCanvas = FujuDomWeb.bitmapCanvas(w, bitmapId);
           el.__fujuImage = { sx, sy, sw, sh, cw, ch, tR, tG, tB, nearest };
           const imgKey = sx + '|' + sy + '|' + sw + '|' + sh + '|' + cw + '|' + ch + '|' + tR + '|' + tG + '|' + tB + '|' + (nearest ? 1 : 0);
           if (el.__fujuImgKey !== imgKey || el.__fujuSource !== srcCanvas || el.__fujuDrawn !== srcCanvas.__fujuUploads) {
-            if (el.__fujuSource && el.__fujuSource !== srcCanvas && el.__fujuSource.__fujuUsers) el.__fujuSource.__fujuUsers.delete(el);
             el.__fujuImgKey = imgKey;
-            el.__fujuSource = srcCanvas;
-            (srcCanvas.__fujuUsers || (srcCanvas.__fujuUsers = new Set())).add(el);
+            FujuDomWeb.useSource(el, srcCanvas);
             FujuDomWeb.drawImageElement(el);
           }
           break;
@@ -2639,7 +2720,184 @@ addToLibrary({
       if (FujuDomWeb.frameLog) FujuDomWeb.frameLog.push(Object.assign({ surface: w.id }, stats));
     },
 
-    // The element of a node the page holds, where a kept node's child already is.
+    // The canvas that holds bitmap `id`'s pixels; one made here is filled by their upload.
+    bitmapCanvas(w, id) {
+      if (!w.bitmaps) w.bitmaps = new Map();
+      let canvas = w.bitmaps.get(id);
+      if (!canvas) {
+        canvas = document.createElement('canvas');
+        w.bitmaps.set(id, canvas);
+      }
+      return canvas;
+    },
+
+    // Says which bitmap's canvas (or null) `el` draws from, so that new pixels draw it again.
+    useSource(el, source) {
+      const before = el.__fujuSource;
+      if (before && before !== source && before.__fujuUsers) before.__fujuUsers.delete(el);
+      el.__fujuSource = source;
+      if (source) (source.__fujuUsers || (source.__fujuUsers = new Set())).add(el);
+    },
+
+    // ---- Paths with a paint SVG has none for: a sweep gradient or a picture. ----
+
+    // A canvas over the path's bounds, in device pixels, drawn again only when the paint, the path, the scale or the
+    // picture's pixels change.
+    placePathCanvas(top, m, source) {
+      const el = FujuDomWeb.reconcileElement(top, 'path-canvas', 'canvas', false);
+      if (!el.__fujuStyled) {
+        el.className = 'fuju-path-canvas';
+        el.style.cssText = 'position:absolute;pointer-events:none;user-select:none;-webkit-user-select:none;';
+        el.__fujuStyled = true;
+      }
+      // The stroke's reach beyond the path, a pixel for the anti-aliased edge, and whole logical pixels, so that a path
+      // that moves by one keeps its pixels.
+      const reach = m.isStroke ? m.strokeWidth * m.scale / 2 * Math.max(m.strokeJoin === 'miter' ? m.miterLimit : 1, 1.5) : 0;
+      const left = Math.floor(m.x - reach) - 1, right = Math.ceil(m.x + m.width + reach) + 1;
+      const upper = Math.floor(m.y - reach) - 1, lower = Math.ceil(m.y + m.height + reach) + 1;
+      m.left = left;
+      m.upper = upper;
+      m.ratio = Math.min(window.devicePixelRatio || 1, 8192 / (right - left), 8192 / (lower - upper));
+      m.cw = Math.max(1, Math.round((right - left) * m.ratio));
+      m.ch = Math.max(1, Math.round((lower - upper) * m.ratio));
+      FujuDomWeb.setStyle(el, 'left', (left - top.ox) + 'px');
+      FujuDomWeb.setStyle(el, 'top', (upper - top.oy) + 'px');
+      FujuDomWeb.setStyle(el, 'width', (right - left) + 'px');
+      FujuDomWeb.setStyle(el, 'height', (lower - upper) + 'px');
+      const key = [m.cw, m.ch, m.originX - left, m.originY - upper, m.scale, m.mirrorAxis, m.fillRule, m.isStroke, m.strokeWidth, m.strokeJoin,
+        m.strokeCap, m.miterLimit, m.dashOffset, m.dash, m.matrix, m.startAngle, m.endAngle, m.stops, m.sx, m.sy, m.sw, m.sh, m.wrapX, m.wrapY,
+        m.nearest, m.opacity, m.d].join('|');
+      if (el.__fujuPaintKey === key && el.__fujuSource === source && (!source || el.__fujuDrawn === source.__fujuUploads)) return;
+      el.__fujuPaintKey = key;
+      el.__fujuPaint = m;
+      FujuDomWeb.useSource(el, source);
+      FujuDomWeb.drawPathCanvas(el);
+    },
+
+    // The shape first, opaque, then the paint where the shape is: the paint has a map of its own, which must not bend
+    // the stroke.
+    drawPathCanvas(el) {
+      const m = el.__fujuPaint, source = el.__fujuSource;
+      if (source) el.__fujuDrawn = source.__fujuUploads;
+      if (el.width !== m.cw) el.width = m.cw;
+      if (el.height !== m.ch) el.height = m.ch;
+      const ctx = el.getContext('2d');
+      if (!ctx) return;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.globalAlpha = 1;
+      ctx.clearRect(0, 0, m.cw, m.ch);
+      ctx.setTransform(m.ratio, 0, 0, m.ratio, (m.originX - m.left) * m.ratio, (m.originY - m.upper) * m.ratio);
+      if (Number.isFinite(m.mirrorAxis)) ctx.transform(-m.scale, 0, 0, m.scale, 2 * m.mirrorAxis * m.scale, 0);
+      else ctx.scale(m.scale, m.scale);
+      const path = new Path2D(m.d);
+      if (m.isStroke) {
+        ctx.strokeStyle = '#000';
+        ctx.lineWidth = m.strokeWidth;
+        ctx.lineJoin = m.strokeJoin;
+        ctx.lineCap = m.strokeCap;
+        ctx.miterLimit = m.miterLimit;
+        ctx.setLineDash(m.dash || []);
+        ctx.lineDashOffset = m.dashOffset;
+        if (m.strokeWidth > 0) ctx.stroke(path);
+      } else {
+        ctx.fillStyle = '#000';
+        ctx.fill(path, m.fillRule);
+      }
+
+      ctx.globalCompositeOperation = 'source-in';
+      ctx.globalAlpha = m.opacity;
+      ctx.transform(...m.matrix);
+      // The canvas's box in the paint's own space.
+      const t = ctx.getTransform();
+      const det = t.a * t.d - t.b * t.c;
+      let u0 = Infinity, v0 = Infinity, u1 = -Infinity, v1 = -Infinity;
+      for (const [x, y] of [[0, 0], [m.cw, 0], [0, m.ch], [m.cw, m.ch]]) {
+        const u = (t.d * (x - t.e) - t.c * (y - t.f)) / det, v = (t.a * (y - t.f) - t.b * (x - t.e)) / det;
+        u0 = Math.min(u0, u); u1 = Math.max(u1, u);
+        v0 = Math.min(v0, v); v1 = Math.max(v1, v);
+      }
+      const flat = !Number.isFinite(u0 + u1 + v0 + v1);
+      if (!flat && m.stops) {
+        ctx.fillStyle = FujuDomWeb.sweepPaint(ctx, m);
+        ctx.fillRect(u0, v0, u1 - u0, v1 - v0);
+      } else if (!flat && source && source.__fujuUploads) {
+        FujuDomWeb.paintPicture(ctx, m, source, u0, v0, u1, v1);
+      } else {
+        // A map that flattens the paint, or a picture without pixels, paints nothing.
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, m.cw, m.ch);
+      }
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.globalAlpha = 1;
+    },
+
+    // Angles are clockwise from +x, from 0 up to 360 degrees, as a conic gradient's are from its start at 0; the first
+    // and last stops' colours lie outside the sweep.
+    sweepPaint(ctx, m) {
+      const stops = m.stops, sweep = m.endAngle - m.startAngle;
+      const css = (c) => 'rgba(' + Math.round(c[0]) + ',' + Math.round(c[1]) + ',' + Math.round(c[2]) + ',' + (c[3] / 255).toFixed(4) + ')';
+      const colorAt = (angle) => {
+        const at = (angle - m.startAngle) / sweep;
+        let i = 0;
+        while (i < stops.length && stops[i][0] <= at) i++;
+        if (i === 0) return stops[0].slice(1);
+        if (i === stops.length) return stops[i - 1].slice(1);
+        const a = stops[i - 1], b = stops[i], k = (at - a[0]) / (b[0] - a[0]);
+        return [1, 2, 3, 4].map((c) => a[c] + (b[c] - a[c]) * k);
+      };
+      const paint = ctx.createConicGradient(0, 0, 0);
+      paint.addColorStop(0, css(colorAt(0)));
+      const ordered = sweep < 0 ? stops.slice().reverse() : stops;
+      for (const s of ordered) {
+        const angle = m.startAngle + s[0] * sweep;
+        if (angle > 0 && angle < 360) paint.addColorStop(angle / 360, css(s.slice(1)));
+      }
+      paint.addColorStop(1, css(colorAt(360)));
+      return paint;
+    },
+
+    // The picture over the area (u0, v0, u1, v1) of its own pixels, wrapped beyond its edges, drawn through the context's
+    // map at once: a canvas pattern only repeats, and WebKit's is smoothed whatever the context says and shows its seams.
+    paintPicture(ctx, m, source, u0, v0, u1, v1) {
+      const left = Math.floor(u0) - 1, right = Math.ceil(u1) + 1, upper = Math.floor(v0) - 1, lower = Math.ceil(v1) + 1;
+      const w = Math.max(1, Math.round(m.sw)), h = Math.max(1, Math.round(m.sh));
+      const row = FujuDomWeb.wrapPicture(source, m.sx, m.sy, w, h, m.wrapX, left, right, true);
+      const area = row && FujuDomWeb.wrapPicture(row, 0, 0, row.width, h, m.wrapY, upper, lower, false);
+      if (!area) return;
+      ctx.imageSmoothingEnabled = !m.nearest;
+      ctx.drawImage(area, left, upper, right - left, lower - upper);
+    },
+
+    // A canvas of the pixels `from` to `to` along one axis of a w by h picture in `source`, the pixels beyond its edges
+    // being its edge's (0, clamp), those of a copy (1, repeat) or of a copy turned round every other time (2, mirror).
+    wrapPicture(source, sx, sy, w, h, wrap, from, to, across) {
+      const size = across ? w : h, length = to - from;
+      const canvas = document.createElement('canvas');
+      const pixels = Math.min(8192, length);
+      canvas.width = across ? pixels : w;
+      canvas.height = across ? h : pixels;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.imageSmoothingEnabled = pixels < length;
+      const draw = (at, extent, start, count, flip) => {
+        const k = (flip ? -1 : 1) * pixels / length, origin = ((flip ? at + extent : at) - from) * pixels / length;
+        ctx.setTransform(across ? k : 1, 0, 0, across ? 1 : k, across ? origin : 0, across ? 0 : origin);
+        if (across) ctx.drawImage(source, sx + start, sy, count, h, 0, 0, extent, h);
+        else ctx.drawImage(source, sx, sy + start, w, count, 0, 0, w, extent);
+      };
+      if (wrap === 0) {
+        if (from < 0) draw(from, -from, 0, 1, false);
+        draw(0, size, 0, size, false);
+        if (to > size) draw(size, to - size, size - 1, 1, false);
+      } else if (length / size > pixels) {
+        draw(from, length, 0, size, false); // Copies smaller than a pixel: their mix.
+      } else {
+        for (let i = Math.floor(from / size); i * size < to; i++) draw(i * size, size, 0, size, wrap === 2 && i % 2 !== 0);
+      }
+      return canvas;
+    },
+
     drawImageElement(el) {
       const srcCanvas = el.__fujuSource;
       const m = el.__fujuImage;
@@ -2662,6 +2920,7 @@ addToLibrary({
       }
     },
 
+    // The element of a node the page holds, where a kept node's child already is.
     knownNode(w, id) {
       const el = w.nodes.get(id);
       if (!el || !el.__fujuPainted) throw new Error('Node ' + id + ' inside a kept node is unknown');
@@ -2943,12 +3202,7 @@ addToLibrary({
     uploadBitmap(surfaceId, bitmapId, width, height, pixels) {
       const w = FujuDomWeb.windows.get(surfaceId) || FujuDomWeb.popups.get(surfaceId);
       if (!w || w.closed || width <= 0 || height <= 0 || pixels.length < width * height * 4) return;
-      if (!w.bitmaps) w.bitmaps = new Map();
-      let canvas = w.bitmaps.get(bitmapId);
-      if (!canvas) {
-        canvas = document.createElement('canvas');
-        w.bitmaps.set(bitmapId, canvas);
-      }
+      const canvas = FujuDomWeb.bitmapCanvas(w, bitmapId);
       if (canvas.width !== width) canvas.width = width;
       if (canvas.height !== height) canvas.height = height;
       const ctx = canvas.getContext('2d');
@@ -2978,7 +3232,9 @@ addToLibrary({
       if (canvas.__fujuUsers) {
         for (const el of canvas.__fujuUsers) {
           if (!el.isConnected || el.__fujuSource !== canvas) canvas.__fujuUsers.delete(el);
-          else if (el.__fujuDrawn !== canvas.__fujuUploads) FujuDomWeb.drawImageElement(el);
+          else if (el.__fujuDrawn === canvas.__fujuUploads) continue;
+          else if (el.__fujuKind === 'path-canvas') FujuDomWeb.drawPathCanvas(el);
+          else FujuDomWeb.drawImageElement(el);
         }
       }
     },

@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using Tryanks.Fuju.Web.HarfRust.Interop;
 using Fuju.Typography;
@@ -149,7 +150,14 @@ internal sealed unsafe class ColorGlyphPainter : IDisposable
         // (CAIRO_COLOR_PALETTE_DEFAULT) and FreeType renders the palette the application selects (FT_Palette_Select;
         // FT_PALETTE_FOR_DARK_BACKGROUND only marks suitability). The systems' emoji fonts have one palette anyway:
         // Fedora's Noto Color Emoji (COLRv1) a version 0 CPAL with one palette, Ubuntu's (CBDT) no CPAL at all.
-        return HarfRustApi.hr_font_paint_glyph_or_fail(_font, glyph, _paintFuncs, (void*)GCHandle.ToIntPtr(_handle), 0, foreground) != 0;
+        bool painted = HarfRustApi.hr_font_paint_glyph_or_fail(_font, glyph, _paintFuncs, (void*)GCHandle.ToIntPtr(_handle), 0, foreground) != 0;
+        if (_failure is { } failure)
+        {
+            _failure = null;
+            failure.Throw();
+        }
+
+        return painted;
     }
 
     private void SetEmBox(in Affine t, float advance, FontFace face)
@@ -253,6 +261,16 @@ internal sealed unsafe class ColorGlyphPainter : IDisposable
     private static byte Byte(float v) => (byte)((Math.Clamp(v, 0, 1) * 255) + 0.5f);
 
     private static ColorGlyphPainter From(void* data) => Unsafe.As<ColorGlyphPainter>(GCHandle.FromIntPtr((nint)data).Target!);
+
+    // A callback must not let an exception unwind into HarfRust's frames, which would end the process: the first one is
+    // kept and thrown again once the walk has returned (Walk).
+    private ExceptionDispatchInfo? _failure;
+
+    private static void Fail(void* data, Exception e)
+    {
+        ColorGlyphPainter p = From(data);
+        p._failure ??= ExceptionDispatchInfo.Capture(e);
+    }
 
     private ref Affine Current => ref _transforms[_transformDepth];
 
@@ -706,133 +724,317 @@ internal sealed unsafe class ColorGlyphPainter : IDisposable
     [UnmanagedCallersOnly]
     private static void OnPushTransform(nint funcs, void* data, float xx, float yx, float xy, float yy, float dx, float dy, void* user)
     {
-        ColorGlyphPainter p = From(data);
-        int depth = p._transformDepth + 1;
-        if (depth >= p._transforms.Length)
-            Array.Resize(ref p._transforms, depth * 2);
-        p._transforms[depth] = p._transforms[depth - 1].Then(new Affine(xx, yx, xy, yy, dx, dy));
-        p._transformDepth = depth;
+        try
+        {
+            ColorGlyphPainter p = From(data);
+            int depth = p._transformDepth + 1;
+            if (depth >= p._transforms.Length)
+                Array.Resize(ref p._transforms, depth * 2);
+            p._transforms[depth] = p._transforms[depth - 1].Then(new Affine(xx, yx, xy, yy, dx, dy));
+            p._transformDepth = depth;
+        }
+        catch (Exception e)
+        {
+            Fail(data, e);
+        }
     }
 
     [UnmanagedCallersOnly]
     private static void OnPopTransform(nint funcs, void* data, void* user)
     {
-        ColorGlyphPainter p = From(data);
-        if (p._transformDepth > 0)
-            p._transformDepth--;
+        try
+        {
+            ColorGlyphPainter p = From(data);
+            if (p._transformDepth > 0)
+                p._transformDepth--;
+        }
+        catch (Exception e)
+        {
+            Fail(data, e);
+        }
     }
 
     [UnmanagedCallersOnly]
-    private static void OnPushClipGlyph(nint funcs, void* data, uint glyph, nint font, void* user) => From(data).ClipGlyph(glyph, font);
+    private static void OnPushClipGlyph(nint funcs, void* data, uint glyph, nint font, void* user)
+    {
+        try
+        {
+            From(data).ClipGlyph(glyph, font);
+        }
+        catch (Exception e)
+        {
+            Fail(data, e);
+        }
+    }
 
     [UnmanagedCallersOnly]
-    private static void OnPushClipRectangle(nint funcs, void* data, float x0, float y0, float x1, float y1, void* user) =>
-        From(data).ClipRectangle(x0, y0, x1, y1);
+    private static void OnPushClipRectangle(nint funcs, void* data, float x0, float y0, float x1, float y1, void* user)
+    {
+        try
+        {
+            From(data).ClipRectangle(x0, y0, x1, y1);
+        }
+        catch (Exception e)
+        {
+            Fail(data, e);
+        }
+    }
 
     [UnmanagedCallersOnly]
     private static nint OnPushClipPathStart(nint funcs, void* data, void** drawData, void* user)
     {
-        ColorGlyphPainter p = From(data);
-        p.BeginShape();
-        *drawData = data;
-        return p._drawFuncs;
+        try
+        {
+            ColorGlyphPainter p = From(data);
+            p.BeginShape();
+            *drawData = data;
+            return p._drawFuncs;
+        }
+        catch (Exception e)
+        {
+            Fail(data, e);
+            *drawData = data;
+            return From(data)._drawFuncs;
+        }
     }
 
     [UnmanagedCallersOnly]
     private static void OnPushClipPathEnd(nint funcs, void* data, void* user)
     {
-        ColorGlyphPainter p = From(data);
-        p.EndShape();
+        try
+        {
+            ColorGlyphPainter p = From(data);
+            p.EndShape();
+        }
+        catch (Exception e)
+        {
+            Fail(data, e);
+        }
     }
 
     [UnmanagedCallersOnly]
-    private static void OnPopClip(nint funcs, void* data, void* user) => From(data).PopClip();
+    private static void OnPopClip(nint funcs, void* data, void* user)
+    {
+        try
+        {
+            From(data).PopClip();
+        }
+        catch (Exception e)
+        {
+            Fail(data, e);
+        }
+    }
 
     [UnmanagedCallersOnly]
-    private static void OnColor(nint funcs, void* data, int isForeground, uint color, void* user) => From(data).FillColor(isForeground != 0, color);
+    private static void OnColor(nint funcs, void* data, int isForeground, uint color, void* user)
+    {
+        try
+        {
+            From(data).FillColor(isForeground != 0, color);
+        }
+        catch (Exception e)
+        {
+            Fail(data, e);
+        }
+    }
 
     [UnmanagedCallersOnly]
     private static void OnFillGlyph(nint funcs, void* data, uint glyph, nint font, int isForeground, uint color, void* user)
     {
-        ColorGlyphPainter p = From(data);
-        p.ClipGlyph(glyph, font);
-        p.FillColor(isForeground != 0, color);
-        p.PopClip();
+        try
+        {
+            ColorGlyphPainter p = From(data);
+            p.ClipGlyph(glyph, font);
+            p.FillColor(isForeground != 0, color);
+            p.PopClip();
+        }
+        catch (Exception e)
+        {
+            Fail(data, e);
+        }
     }
 
     [UnmanagedCallersOnly]
-    private static int OnImage(nint funcs, void* data, nint blob, uint width, uint height, uint format, float slant, HrGlyphExtents* extents, void* user) =>
-        From(data).Image(blob, width, height, format, extents) ? 1 : 0;
+    private static int OnImage(nint funcs, void* data, nint blob, uint width, uint height, uint format, float slant, HrGlyphExtents* extents, void* user)
+    {
+        try
+        {
+            return From(data).Image(blob, width, height, format, extents) ? 1 : 0;
+        }
+        catch (Exception e)
+        {
+            Fail(data, e);
+            return 0;
+        }
+    }
 
     [UnmanagedCallersOnly]
-    private static void OnLinearGradient(nint funcs, void* data, HrColorLine* line, float x0, float y0, float x1, float y1, float x2, float y2, void* user) =>
-        From(data).LinearGradient(line, x0, y0, x1, y1, x2, y2);
+    private static void OnLinearGradient(nint funcs, void* data, HrColorLine* line, float x0, float y0, float x1, float y1, float x2, float y2, void* user)
+    {
+        try
+        {
+            From(data).LinearGradient(line, x0, y0, x1, y1, x2, y2);
+        }
+        catch (Exception e)
+        {
+            Fail(data, e);
+        }
+    }
 
     [UnmanagedCallersOnly]
-    private static void OnRadialGradient(nint funcs, void* data, HrColorLine* line, float x0, float y0, float r0, float x1, float y1, float r1, void* user) =>
-        From(data).RadialGradient(line, x0, y0, r0, x1, y1, r1);
+    private static void OnRadialGradient(nint funcs, void* data, HrColorLine* line, float x0, float y0, float r0, float x1, float y1, float r1, void* user)
+    {
+        try
+        {
+            From(data).RadialGradient(line, x0, y0, r0, x1, y1, r1);
+        }
+        catch (Exception e)
+        {
+            Fail(data, e);
+        }
+    }
 
     [UnmanagedCallersOnly]
-    private static void OnSweepGradient(nint funcs, void* data, HrColorLine* line, float cx, float cy, float start, float end, void* user) =>
-        From(data).SweepGradient(line, cx, cy, start, end);
+    private static void OnSweepGradient(nint funcs, void* data, HrColorLine* line, float cx, float cy, float start, float end, void* user)
+    {
+        try
+        {
+            From(data).SweepGradient(line, cx, cy, start, end);
+        }
+        catch (Exception e)
+        {
+            Fail(data, e);
+        }
+    }
 
     [UnmanagedCallersOnly]
-    private static void OnPushGroup(nint funcs, void* data, void* user) => From(data).PushGroup();
+    private static void OnPushGroup(nint funcs, void* data, void* user)
+    {
+        try
+        {
+            From(data).PushGroup();
+        }
+        catch (Exception e)
+        {
+            Fail(data, e);
+        }
+    }
 
     [UnmanagedCallersOnly]
-    private static void OnPushGroupFor(nint funcs, void* data, uint mode, void* user) => From(data).PushGroup();
+    private static void OnPushGroupFor(nint funcs, void* data, uint mode, void* user)
+    {
+        try
+        {
+            From(data).PushGroup();
+        }
+        catch (Exception e)
+        {
+            Fail(data, e);
+        }
+    }
 
     [UnmanagedCallersOnly]
-    private static void OnPopGroup(nint funcs, void* data, uint mode, void* user) => From(data).PopGroup(mode);
+    private static void OnPopGroup(nint funcs, void* data, uint mode, void* user)
+    {
+        try
+        {
+            From(data).PopGroup(mode);
+        }
+        catch (Exception e)
+        {
+            Fail(data, e);
+        }
+    }
 
     [UnmanagedCallersOnly]
-    private static void OnMoveTo(nint funcs, void* data, void* state, float x, float y, void* user) => From(data).AddTransformedPoint(x, y, move: true);
+    private static void OnMoveTo(nint funcs, void* data, void* state, float x, float y, void* user)
+    {
+        try
+        {
+            From(data).AddTransformedPoint(x, y, move: true);
+        }
+        catch (Exception e)
+        {
+            Fail(data, e);
+        }
+    }
 
     [UnmanagedCallersOnly]
-    private static void OnLineTo(nint funcs, void* data, void* state, float x, float y, void* user) => From(data).AddTransformedPoint(x, y, move: false);
+    private static void OnLineTo(nint funcs, void* data, void* state, float x, float y, void* user)
+    {
+        try
+        {
+            From(data).AddTransformedPoint(x, y, move: false);
+        }
+        catch (Exception e)
+        {
+            Fail(data, e);
+        }
+    }
 
     [UnmanagedCallersOnly]
     private static void OnQuadTo(nint funcs, void* data, void* state, float cx, float cy, float x, float y, void* user)
     {
-        ColorGlyphPainter p = From(data);
-        p.Current.Apply(cx, cy, out float dcx, out float dcy);
-        p.Current.Apply(x, y, out float dx, out float dy);
-        if (p._measuring)
+        try
         {
-            p.ShapePoint(dcx, dcy);
-            p.ShapePoint(dx, dy);
+            ColorGlyphPainter p = From(data);
+            p.Current.Apply(cx, cy, out float dcx, out float dcy);
+            p.Current.Apply(x, y, out float dx, out float dy);
+            if (p._measuring)
+            {
+                p.ShapePoint(dcx, dcy);
+                p.ShapePoint(dx, dy);
+            }
+            else
+            {
+                p._area.QuadTo(dcx, dcy, dx, dy);
+            }
         }
-        else
+        catch (Exception e)
         {
-            p._area.QuadTo(dcx, dcy, dx, dy);
+            Fail(data, e);
         }
     }
 
     [UnmanagedCallersOnly]
     private static void OnCubicTo(nint funcs, void* data, void* state, float c1x, float c1y, float c2x, float c2y, float x, float y, void* user)
     {
-        ColorGlyphPainter p = From(data);
-        p.Current.Apply(c1x, c1y, out float a, out float b);
-        p.Current.Apply(c2x, c2y, out float c, out float d);
-        p.Current.Apply(x, y, out float e, out float f);
-        if (p._measuring)
+        try
         {
-            p.ShapePoint(a, b);
-            p.ShapePoint(c, d);
-            p.ShapePoint(e, f);
+            ColorGlyphPainter p = From(data);
+            p.Current.Apply(c1x, c1y, out float a, out float b);
+            p.Current.Apply(c2x, c2y, out float c, out float d);
+            p.Current.Apply(x, y, out float e, out float f);
+            if (p._measuring)
+            {
+                p.ShapePoint(a, b);
+                p.ShapePoint(c, d);
+                p.ShapePoint(e, f);
+            }
+            else
+            {
+                p._area.CubicTo(a, b, c, d, e, f);
+            }
         }
-        else
+        catch (Exception e)
         {
-            p._area.CubicTo(a, b, c, d, e, f);
+            Fail(data, e);
         }
     }
 
     [UnmanagedCallersOnly]
     private static void OnClosePath(nint funcs, void* data, void* state, void* user)
     {
-        ColorGlyphPainter p = From(data);
-        if (!p._measuring)
-            p._area.Close();
+        try
+        {
+            ColorGlyphPainter p = From(data);
+            if (!p._measuring)
+                p._area.Close();
+        }
+        catch (Exception e)
+        {
+            Fail(data, e);
+        }
     }
 
     // ---- Types ----
