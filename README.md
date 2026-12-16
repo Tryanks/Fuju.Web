@@ -445,7 +445,10 @@ instruction sets".)
   clip holds is placed inside its element, so clips, layers and transforms nest as they are pushed.
 - **Transforms and layers.** A transform is an element with a CSS `matrix()`, rotations and skews included. A layer is
   an element with its opacity and blur, isolated from what is behind it; its blend mode is `mix-blend-mode`, and
-  `LayerOperator.Plus` is `plus-lighter`.
+  `LayerOperator.Plus` at full opacity is `plus-lighter`. For a mask or `BlendMode.HardMix`, the page draws the nearest
+  enclosing layer (or the surface) from the retained elements onto a canvas. Porter-Duff operators use the canvas
+  compositor. Luminance mattes, minimum, maximum, hard mix and partial opacity combine premultiplied colours inside
+  the layer bounds. A change to a bitmap or a loaded font refreshes the composite too.
 - **Native text input.** `TextField`, `PasswordBox` and `TextArea` are browser `<input>` and `<textarea>` elements,
   with the browser's IME, selection, clipboard, password reveal and accessibility; a multiline field
   scrolls itself. Focus moves between them and the rest of the window without the window losing it, and the page's
@@ -517,8 +520,6 @@ and in Firefox, which emboldens with wider advances itself, by -1.2% to 2.5% on 
 
 - **Custom shaders.** `IPaintSink.SupportsEffect` returns `false`; custom shader effects use the core's fallback.
   Opacity, rounded clips, `filter: blur(...)` and `backdrop-filter: blur(...)` are drawn directly.
-- **Layer operators.** CSS composites an element only over what is behind it, so every `LayerOperator` but `Plus` is
-  drawn as a plain layer, as is `BlendMode.HardMix`, which CSS does not have.
 - **Blending inside a transform, a path clip or a layer** mixes with what is drawn inside it only: the browser isolates
   such an element from what is behind it.
 - **Image brushes over a GPU texture** paint nothing; those over a bitmap are drawn.

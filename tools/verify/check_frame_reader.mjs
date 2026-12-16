@@ -32,13 +32,23 @@ class FakeStyle {
 }
 
 // A 2D context that keeps the current map, what it last filled with and the names of what it was told to draw.
-function fakeContext() {
+function fakeContext(canvas) {
+  const stack = [];
   const multiply = (m, n) => ({
     a: m.a * n.a + m.c * n.b, b: m.b * n.a + m.d * n.b, c: m.a * n.c + m.c * n.d, d: m.b * n.c + m.d * n.d,
     e: m.a * n.e + m.c * n.f + m.e, f: m.b * n.e + m.d * n.f + m.f,
   });
   const of = (a, b, c, d, e, f) => ({ a, b, c, d, e, f });
   const c = {
+    canvas, operations: [],
+    translate(x, y) { c.transform(1, 0, 0, 1, x, y); },
+    save() { stack.push(c.map); },
+    restore() { c.map = stack.pop(); },
+    clip() {},
+    measureText() { return { width: 1 }; },
+    fillText() {},
+    strokeText() {},
+    getImageData(x, y, width, height) { return new ImageData(new Uint8ClampedArray(width * height * 4), width, height); },
     map: of(1, 0, 0, 1, 0, 0), drawn: [],
     setTransform(...m) {
       if (!m.every(Number.isFinite)) throw new Error('setTransform ' + m);
@@ -58,6 +68,7 @@ function fakeContext() {
     putImageData() {},
     drawImage(source, ...box) {
       if (!box.every(Number.isFinite)) throw new Error('drawImage ' + box);
+      c.operations.push(c.globalCompositeOperation);
       c.drawn.push(source);
     },
     createLinearGradient(...line) { return { ...c.createConicGradient(), kind: 'linear', line }; },
@@ -140,7 +151,7 @@ class FakeElement {
   }
   remove() { if (this.parentNode) this.parentNode.detach(this); }
   getBoundingClientRect() { return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }; }
-  getContext() { return this.context || (this.context = fakeContext()); }
+  getContext() { return this.context || (this.context = fakeContext(this)); }
   descendants(out = []) {
     for (const c of this.children) { out.push(c); c.descendants(out); }
     return out;
@@ -182,7 +193,7 @@ const context = {
   CSS: { supports: () => true },
   getComputedStyle: () => ({ width: '0px' }),
   ImageData,
-  Path2D: class Path2D {},
+  Path2D: class Path2D { rect() {} roundRect() {} },
   console,
   queueMicrotask,
   performance: { now: () => 0 },
@@ -201,7 +212,7 @@ document.body.appendChild(surface);
 
 const errors = [];
 context.console = { ...console, error: (...args) => errors.push(args.join(' ')) };
-const w = { id: 1, closed: false, surface, nodes: new Map([[0, surface]]), bitmaps: new Map(), glyphImages: new Map() };
+const w = { id: 1, metrics: { cssWidth: 480, cssHeight: 360 }, closed: false, surface, nodes: new Map([[0, surface]]), bitmaps: new Map(), glyphImages: new Map() };
 FujuDomWeb.windows.set(w.id, w);
 
 // Each frame is read from a buffer of its own, its operations after some bytes that are not the frame's, as a socket's
@@ -319,5 +330,15 @@ must(conic && JSON.stringify(conic.stops.map((s) => s[0])) === '[0,0.25,0.75,1]'
   conic.stops[2][1] === conic.stops[3][1], 'sweep gradient');
 // A 20 by 20 square of a picture of 2 by 2 pixels, each 5 wide, and a pixel round it: 5 pixels and more each way.
 must(painted.some((e) => e && e.tagName === 'CANVAS' && e.width >= 6 && e.width <= 10 && e.height === e.width), 'image brush');
+
+const output = surface.__fujuOutput;
+must(output && output.parentNode === surface, 'surface compositor');
+const operations = output.getContext('2d').operations;
+must(operations.includes('source-in') && operations.includes('copy'), 'alpha and hard mix compositing');
+must(w.composites.hidden.size > 0 && w.composites.depth === 0, 'balanced layer buffers');
+const hidden = [...w.composites.hidden];
+w.operators.clear();
+FujuDomWeb.composeLayers(w);
+must(!output.parentNode && hidden.every((el) => !el.style.visibility), 'ordinary DOM painting restored after the last operator');
 
 console.log('FRAME_READER_PASS frames=' + expect.frames + ' kept-frames=' + keptFrames + ' failure-recovery=ok ' + JSON.stringify(found));

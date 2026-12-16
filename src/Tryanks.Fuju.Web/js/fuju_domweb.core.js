@@ -1876,6 +1876,7 @@ addToLibrary({
         }
       }
       FujuDomWeb.measureSpans();
+      for (const w of surfaces) if (!w.closed && w.composites) FujuDomWeb.composeLayers(w);
     },
 
     reconcileElement(parentFrame, kind, tag, isSvg) {
@@ -2162,6 +2163,7 @@ addToLibrary({
           FujuDomWeb.setStyle(el, 'width', width + 'px');
           FujuDomWeb.setStyle(el, 'height', height + 'px');
           FujuDomWeb.setStyle(el, 'borderRadius', FujuDomWeb.radiiCss(rTL, rTR, rBR, rBL));
+          el.__fujuShadow = { inset, offX, offY, blur, spread, color: FujuDomWeb.rgbaCss(r, g, b, a) };
           FujuDomWeb.setStyle(el, 'boxShadow', (inset ? 'inset ' : '') + offX + 'px ' + offY + 'px ' + blur + 'px ' + spread + 'px ' + FujuDomWeb.rgbaCss(r, g, b, a));
           break;
         }
@@ -2288,6 +2290,7 @@ addToLibrary({
           FujuDomWeb.setStyle(el, 'height', height + 'px');
           const pathEl = el.__fujuPath;
           const dx = originX - x, dy = originY - y;
+          el.__fujuClip = { dx, dy, scale, mirrorAxis, fillRule };
           FujuDomWeb.setAttr(pathEl, 'transform', Number.isFinite(mirrorAxis)
             ? 'translate(' + (dx + 2 * mirrorAxis * scale) + ',' + dy + ') scale(' + (-scale) + ',' + scale + ')'
             : 'translate(' + dx + ',' + dy + ') scale(' + scale + ')');
@@ -2329,6 +2332,11 @@ addToLibrary({
           if (!blend) throw new Error('Unknown blend mode');
 
           const el = FujuDomWeb.reconcileElement(top, 'layer', 'div', false);
+          const operator = (flags & 16) ? bytes[p++] : -1;
+          if (operator > 11 && operator !== 255) throw new Error('Unknown layer operator');
+          el.__fujuLayer = { operator, hasBounds, opacity, blend, contentBlur, backdropBlur };
+          if (operator >= 0) (w.operators || (w.operators = new Set())).add(el);
+          else if (w.operators) w.operators.delete(el);
           if (!el.__fujuStyled) {
             el.className = 'fuju-layer';
             el.style.cssText = 'position:absolute;pointer-events:none;isolation:isolate;';
@@ -2368,6 +2376,7 @@ addToLibrary({
             el.__fujuStyled = true;
           }
           // The map is of the node's coordinates, whose origin is the node's corner.
+          el.__fujuMap = { matrix, ox: top.ox, oy: top.oy };
           FujuDomWeb.setStyle(el, 'transformOrigin', (-top.ox) + 'px ' + (-top.oy) + 'px');
           FujuDomWeb.setStyle(el, 'transform', 'matrix(' + matrix.join(',') + ')');
           stack.push({ el, cursor: 0, ox: top.ox, oy: top.oy, kept: false });
@@ -2452,6 +2461,7 @@ addToLibrary({
           // What HarfRust laid the span out as, for the verification scripts.
           el.__fujuAdvance = expectedAdvance;
           el.__fujuBaselineY = baselineY;
+          el.__fujuStroke = isStroke ? { width: strokeWidth, color: FujuDomWeb.rgbaCss(r, g, b, a) } : null;
           break;
         }
         case FujuDomWeb.OP_DEFINE_GLYPH_IMAGE: {
@@ -2617,6 +2627,8 @@ addToLibrary({
           FujuDomWeb.setStyle(svg, 'left', (originX - top.ox) + 'px');
           FujuDomWeb.setStyle(svg, 'top', (originY - top.oy) + 'px');
 
+          svg.__fujuShape = { scale, mirrorAxis, solidCss, line, matrix, focus, stops, fillRule,
+            isStroke, strokeWidth, strokeJoin, strokeCap, miterLimit, dash, dashOffset, blur };
           const gEl = svg.__fujuG;
           const pathEl = svg.__fujuPath;
           FujuDomWeb.setAttr(gEl, 'transform', Number.isFinite(mirrorAxis)
@@ -2793,6 +2805,7 @@ addToLibrary({
 
       if (stack.length !== 1) throw new Error('Frame ended inside ' + (stack.length - 1) + ' pushes');
       FujuDomWeb.pruneChildren(w, w.surface, stack[0].cursor);
+      if (w.operators || w.composites) FujuDomWeb.composeLayers(w);
       // What the last frame held, for the verification scripts: its size, and how many nodes were begun, kept and
       // retained, and how many ops drew or bracketed content.
       w.surface.__fujuFrameStats = stats;
@@ -2816,6 +2829,312 @@ addToLibrary({
       if (before && before !== source && before.__fujuUsers) before.__fujuUsers.delete(el);
       el.__fujuSource = source;
       if (source) (source.__fujuUsers || (source.__fujuUsers = new Set())).add(el);
+    },
+
+    // CSS has no operation that replaces the backdrop with a mask. Only the nearest isolated layer
+    // containing such an operation (or the surface when there is none) needs to be composed on a canvas.
+    // Keep the DOM as the display list, including retained nodes and live image canvases. Native fields
+    // and the accessibility mirror stay in place.
+    composeLayers(w) {
+      const roots = new Set();
+      for (const op of w.operators) {
+        let parent = op.parentNode, group = null;
+        while (parent && parent !== w.surface) {
+          if (!group && parent.__fujuLayer) group = parent;
+          parent = parent.parentNode;
+        }
+        if (!parent) { w.operators.delete(op); continue; }
+        roots.add(group || w.surface);
+      }
+      for (const root of roots) {
+        for (let p = root.parentNode; p && p !== w.element; p = p.parentNode) {
+          if (roots.has(p)) { roots.delete(root); break; }
+        }
+      }
+      const old = w.composites;
+      if (old) {
+        for (const root of old.roots) {
+          if (!roots.has(root)) {
+            root.__fujuOutput?.remove();
+            root.__fujuOutput = null;
+          }
+        }
+      }
+      const state = { roots, pool: old ? old.pool : [], hidden: new Set(), depth: 0, used: 0 };
+      const background = w.surface.__fujuStyles?.backgroundColor || 'transparent';
+      w.surface.style.backgroundColor = roots.has(w.surface) ? 'transparent' : background;
+      for (const root of roots) {
+        const style = root.__fujuStyles || {};
+        // An unbounded layer has a zero-size DOM box. Its children may extend either way from its origin.
+        const bounded = root.__fujuLayer?.hasBounds;
+        const width = bounded ? parseFloat(style.width) : w.metrics.cssWidth;
+        const height = bounded ? parseFloat(style.height) : w.metrics.cssHeight;
+        const ratio = Math.min(window.devicePixelRatio || 1, 8192 / Math.max(1, width, height));
+        let x = 0, y = 0;
+        if (!bounded && root !== w.surface) {
+          for (let p = root; p !== w.surface; p = p.parentNode) {
+            x -= parseFloat(p.__fujuStyles?.left) || 0;
+            y -= parseFloat(p.__fujuStyles?.top) || 0;
+          }
+        }
+        let canvas = root.__fujuOutput;
+        if (!canvas) {
+          root.__fujuOutput = canvas = document.createElement('canvas');
+          canvas.className = 'fuju-composite';
+          canvas.setAttribute('aria-hidden', 'true');
+          canvas.style.cssText = 'position:absolute;pointer-events:none;z-index:-1;';
+        }
+        const ctx = FujuDomWeb.compositeContext(canvas, Math.ceil(width * ratio), Math.ceil(height * ratio));
+        canvas.style.left = x + 'px';
+        canvas.style.top = y + 'px';
+        canvas.style.width = canvas.width / ratio + 'px';
+        canvas.style.height = canvas.height / ratio + 'px';
+        ctx.setTransform(ratio, 0, 0, ratio, -x * ratio, -y * ratio);
+        if (root === w.surface) {
+          ctx.fillStyle = background;
+          ctx.fillRect(0, 0, width, height);
+        }
+        FujuDomWeb.paintChildren(ctx, root, state);
+        if (canvas.parentNode !== root) root.appendChild(canvas);
+      }
+      if (old) for (const el of old.hidden) if (!state.hidden.has(el)) el.style.visibility = '';
+      state.pool.length = state.used;
+      w.composites = roots.size ? state : null;
+      if (!roots.size) w.operators = null;
+    },
+
+    compositeContext(canvas, width, height) {
+      width = Math.max(1, width);
+      height = Math.max(1, height);
+      if (canvas.width !== width) canvas.width = width;
+      if (canvas.height !== height) canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('A 2D canvas is required to composite layers');
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, width, height);
+      return ctx;
+    },
+
+    // One reusable surface per active nesting level, in device pixels.
+    beginBuffer(state, width, height) {
+      const i = state.depth++;
+      const canvas = state.pool[i] || (state.pool[i] = document.createElement('canvas'));
+      state.used = Math.max(state.used, state.depth);
+      return FujuDomWeb.compositeContext(canvas, width, height);
+    },
+
+    roundedBox(width, height, style) {
+      const path = new Path2D();
+      const radii = (style.borderRadius || '0').split(' ').map((v) => Math.max(0, parseFloat(v)));
+      path.roundRect(0, 0, width, height, radii);
+      return path;
+    },
+
+    paintChildren(ctx, parent, state) {
+      for (const el of parent.children) {
+        const kind = el.__fujuKind;
+        if (!kind || kind === 'field') continue;
+        const s = el.__fujuStyles || {};
+        const width = parseFloat(s.width) || 0, height = parseFloat(s.height) || 0;
+        ctx.save();
+        ctx.translate(parseFloat(s.left) || 0, parseFloat(s.top) || 0);
+        if (kind === 'layer') {
+          FujuDomWeb.paintLayer(ctx, el, state, width, height);
+        } else if (kind === 'node' || kind === 'transform' || kind === 'clip' || kind === 'clip-path') {
+          if (kind === 'transform') {
+            const m = el.__fujuMap;
+            ctx.translate(-m.ox, -m.oy);
+            ctx.transform(...m.matrix);
+            ctx.translate(m.ox, m.oy);
+          } else if (kind === 'clip') {
+            ctx.clip(FujuDomWeb.roundedBox(width, height, s));
+          } else if (kind === 'clip-path') {
+            const m = el.__fujuClip, t = ctx.getTransform();
+            ctx.translate(m.dx, m.dy);
+            FujuDomWeb.pathTransform(ctx, m);
+            ctx.clip(new Path2D(el.__fujuPath.getAttribute('d')), m.fillRule);
+            ctx.setTransform(t.a, t.b, t.c, t.d, t.e, t.f);
+          }
+          FujuDomWeb.paintChildren(ctx, el, state);
+        } else {
+          if (el.style.visibility !== 'hidden') el.style.visibility = 'hidden';
+          state.hidden.add(el);
+          FujuDomWeb.paintLeaf(ctx, el, kind, s, width, height, state);
+        }
+        ctx.restore();
+      }
+    },
+
+    pathTransform(ctx, m) {
+      if (Number.isFinite(m.mirrorAxis)) ctx.transform(-m.scale, 0, 0, m.scale, 2 * m.mirrorAxis * m.scale, 0);
+      else ctx.scale(m.scale, m.scale);
+    },
+
+    paintLeaf(ctx, el, kind, s, width, height, state) {
+      if (s.filter && s.filter !== 'none') ctx.filter = s.filter;
+      if (kind === 'quad' || kind === 'underline') {
+        const box = FujuDomWeb.roundedBox(width, height, s);
+        ctx.fillStyle = s.backgroundColor;
+        ctx.fill(box);
+        if (s.borderStyle === 'solid') {
+          const [t, r, b, l] = s.borderWidth.split(' ').map(parseFloat);
+          if (width > l + r && height > t + b) {
+            const radius = s.borderRadius.split(' ').map(parseFloat);
+            const inset = (i, x, y) => ({ x: Math.max(0, (radius[i] || 0) - x), y: Math.max(0, (radius[i] || 0) - y) });
+            box.roundRect(l, t, width - l - r, height - t - b,
+              [inset(0, l, t), inset(1, r, t), inset(2, r, b), inset(3, l, b)]);
+          }
+          ctx.fillStyle = s.borderColor;
+          ctx.fill(box, 'evenodd');
+        }
+      } else if (kind === 'shadow') {
+        const m = el.__fujuShadow, spread = m.inset ? -m.spread : m.spread;
+        const box = FujuDomWeb.roundedBox(width, height, s);
+        const pad = 4 * m.blur + Math.abs(m.offX) + Math.abs(m.offY) + Math.abs(spread) + 2;
+        if (!m.inset) box.rect(-pad, -pad, width + 2 * pad, height + 2 * pad);
+        ctx.clip(box, 'evenodd');
+        const shadow = new Path2D();
+        if (m.inset) shadow.rect(-pad, -pad, width + 2 * pad, height + 2 * pad);
+        if (width + 2 * spread > 0 && height + 2 * spread > 0) {
+          shadow.roundRect(m.offX - spread, m.offY - spread, width + 2 * spread, height + 2 * spread,
+            s.borderRadius.split(' ').map((v) => Math.max(0, parseFloat(v) + spread)));
+        }
+        ctx.fillStyle = m.color;
+        if (m.blur > 0) ctx.filter = 'blur(' + m.blur / 2 + 'px)';
+        ctx.fill(shadow, 'evenodd');
+      } else if (kind === 'image' || kind === 'path-canvas' || kind === 'glyph-image') {
+        if (width <= 0 || height <= 0 || !el.width || !el.height) return;
+        if (kind === 'image') {
+          ctx.clip(FujuDomWeb.roundedBox(width, height, s));
+          ctx.imageSmoothingEnabled = s.imageRendering !== 'pixelated';
+          ctx.globalAlpha = Number(s.opacity);
+        }
+        ctx.drawImage(el, 0, 0, width, height);
+      } else if (kind === 'underline-wavy') {
+        const path = el.__fujuPath;
+        ctx.strokeStyle = path.getAttribute('stroke');
+        ctx.lineWidth = Number(path.getAttribute('stroke-width'));
+        ctx.stroke(new Path2D(path.getAttribute('d')));
+      } else if (kind === 'text') {
+        const b = el.__fujuBaseline, stroke = el.__fujuStroke;
+        const y = b.y - parseFloat(s.top);
+        ctx.font = (b.italic ? 'italic ' : '') + b.weight + ' ' + b.size + 'px ' + b.family;
+        ctx.textAlign = 'left';
+        ctx.direction = s.direction;
+        const natural = ctx.measureText(el.textContent).width;
+        if (natural > 0 && el.__fujuAdvance > 0) ctx.scale(el.__fujuAdvance / natural, 1);
+        if (stroke) {
+          ctx.strokeStyle = stroke.color;
+          ctx.lineWidth = stroke.width;
+          ctx.lineJoin = s.strokeLinejoin;
+          ctx.strokeText(el.textContent, 0, y);
+        } else {
+          ctx.fillStyle = s.color;
+          ctx.fillText(el.textContent, 0, y);
+        }
+      } else if (kind === 'svg') {
+        const m = el.__fujuShape, path = new Path2D(el.__fujuPath.getAttribute('d'));
+        FujuDomWeb.pathTransform(ctx, m);
+        if (!m.stops) {
+          FujuDomWeb.paintShape(ctx, path, m, m.solidCss);
+          return;
+        }
+        const t = ctx.getTransform(), cw = ctx.canvas.width, ch = ctx.canvas.height;
+        const mask = FujuDomWeb.beginBuffer(state, cw, ch);
+        mask.save();
+        mask.setTransform(t.a, t.b, t.c, t.d, t.e, t.f);
+        FujuDomWeb.paintShape(mask, path, m, '#000');
+        FujuDomWeb.paintMask(mask, { ...m, kind: 3, cw, ch, opacity: 1 }, null);
+        mask.restore();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.drawImage(mask.canvas, 0, 0);
+        state.depth--;
+      }
+    },
+
+    PORTER_DUFF: ['source-in', 'source-out', 'source-atop', 'destination-in', 'destination-out', 'destination-atop', 'xor'],
+
+    paintLayer(ctx, el, state, width, height) {
+      const m = el.__fujuLayer, t = ctx.getTransform();
+      let x = 0, y = 0, right = ctx.canvas.width, bottom = ctx.canvas.height;
+      if (m.hasBounds) {
+        // Only the final replacement is clipped, so the edge's coverage is applied exactly once.
+        ctx.clip(FujuDomWeb.roundedBox(width, height, el.__fujuStyles));
+        x = Math.max(0, Math.floor(t.e + Math.min(0, t.a * width) + Math.min(0, t.c * height)));
+        y = Math.max(0, Math.floor(t.f + Math.min(0, t.b * width) + Math.min(0, t.d * height)));
+        right = Math.min(right, Math.ceil(t.e + Math.max(0, t.a * width) + Math.max(0, t.c * height)));
+        bottom = Math.min(bottom, Math.ceil(t.f + Math.max(0, t.b * width) + Math.max(0, t.d * height)));
+      }
+      // Even a completely clipped layer needs to hide newly retained DOM leaves.
+      const w = Math.max(1, right - x), h = Math.max(1, bottom - y);
+      const src = FujuDomWeb.beginBuffer(state, w, h);
+      src.save();
+      const scale = Math.hypot(t.a, t.b);
+      if (m.backdropBlur > 0) {
+        src.filter = 'blur(' + m.backdropBlur * scale + 'px)';
+        src.drawImage(ctx.canvas, -x, -y);
+        src.filter = 'none';
+      }
+      src.setTransform(t.a, t.b, t.c, t.d, t.e - x, t.f - y);
+      FujuDomWeb.paintChildren(src, el, state);
+      src.restore();
+      state.depth--;
+      if (x >= right || y >= bottom || !m.opacity) return;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      if (m.contentBlur > 0) ctx.filter = 'blur(' + m.contentBlur * scale + 'px)';
+      if (m.operator < 0) {
+        ctx.globalAlpha = m.opacity;
+        ctx.globalCompositeOperation = m.blend === 'normal' ? 'source-over' : m.blend === 'plus-lighter' ? 'lighter' : m.blend;
+      } else if (m.opacity === 1 && m.operator < FujuDomWeb.PORTER_DUFF.length) {
+        ctx.globalCompositeOperation = FujuDomWeb.PORTER_DUFF[m.operator];
+      } else {
+        // The canvas API has no luminance mattes, min/max or hard mix. globalAlpha would also fade the
+        // source before applying an operator, whereas Fuju interpolates the result with the backdrop.
+        const result = ctx.getImageData(x, y, w, h);
+        FujuDomWeb.combinePixels(result.data, src.getImageData(0, 0, w, h).data, m.operator, m.opacity);
+        src.putImageData(result, 0, 0);
+        ctx.globalCompositeOperation = 'copy';
+      }
+      ctx.drawImage(src.canvas, x, y);
+    },
+
+    // ImageData is straight RGBA. Work in premultiplied colour, including luminance and opacity.
+    combinePixels(dst, src, op, opacity) {
+      for (let i = 0; i < dst.length; i += 4) {
+        const sa = src[i + 3] / 255, da = dst[i + 3] / 255;
+        let fs = 0, fd = 0;
+        switch (op) {
+          case 0: fs = da; break;
+          case 1: fs = 1 - da; break;
+          case 2: fs = da; fd = 1 - sa; break;
+          case 3: fd = sa; break;
+          case 4: fd = 1 - sa; break;
+          case 5: fs = 1 - da; fd = sa; break;
+          case 6: fs = 1 - da; fd = 1 - sa; break;
+          case 7:
+          case 8: {
+            const luma = da * (0.2126 * dst[i] + 0.7152 * dst[i + 1] + 0.0722 * dst[i + 2]) / 255;
+            fs = op === 7 ? luma : 1 - luma;
+            break;
+          }
+        }
+        let alpha = 0;
+        for (let j = i + 3; j >= i; j--) {
+          const isAlpha = j === i + 3;
+          const s = isAlpha ? sa : src[j] * sa / 255, d = isAlpha ? da : dst[j] * da / 255;
+          let value;
+          if (op === 9) value = Math.max(s, d);
+          else if (op === 10) value = Math.min(s, d);
+          else if (op === 11) value = Math.min(s + d, 1);
+          else if (op === 255) value = s * (1 - da) + d * (1 - sa) + (isAlpha || src[j] + dst[j] >= 255 ? sa * da : 0);
+          else value = s * fs + d * fd;
+          value = d + (value - d) * opacity;
+          if (isAlpha) {
+            alpha = value;
+            dst[j] = alpha * 255;
+          } else dst[j] = alpha > 0 ? value * 255 / alpha : 0;
+        }
+      }
     },
 
     // ---- Paths with a paint SVG has none for: a sweep gradient or a picture. ----
@@ -2867,11 +3186,14 @@ addToLibrary({
       ctx.globalAlpha = 1;
       ctx.clearRect(0, 0, m.cw, m.ch);
       ctx.setTransform(m.ratio, 0, 0, m.ratio, (m.originX - m.left) * m.ratio, (m.originY - m.upper) * m.ratio);
-      if (Number.isFinite(m.mirrorAxis)) ctx.transform(-m.scale, 0, 0, m.scale, 2 * m.mirrorAxis * m.scale, 0);
-      else ctx.scale(m.scale, m.scale);
-      const path = new Path2D(m.d);
+      FujuDomWeb.pathTransform(ctx, m);
+      FujuDomWeb.paintShape(ctx, new Path2D(m.d), m, '#000');
+      FujuDomWeb.paintMask(ctx, m, source);
+    },
+
+    paintShape(ctx, path, m, color) {
       if (m.isStroke) {
-        ctx.strokeStyle = '#000';
+        ctx.strokeStyle = color;
         ctx.lineWidth = m.strokeWidth;
         ctx.lineJoin = m.strokeJoin;
         ctx.lineCap = m.strokeCap;
@@ -2880,11 +3202,9 @@ addToLibrary({
         ctx.lineDashOffset = m.dashOffset;
         if (m.strokeWidth > 0) ctx.stroke(path);
       } else {
-        ctx.fillStyle = '#000';
+        ctx.fillStyle = color;
         ctx.fill(path, m.fillRule);
       }
-
-      FujuDomWeb.paintMask(ctx, m, source);
     },
 
     // Paint over the alpha of a path or glyphs. The current transform maps the brush's coordinates into the mask.
@@ -3336,6 +3656,7 @@ addToLibrary({
           else if (el.__fujuKind === 'path-canvas') FujuDomWeb.drawPathCanvas(el);
           else FujuDomWeb.drawImageElement(el);
         }
+        if (w.composites) FujuDomWeb.composeLayers(w);
       }
     },
 

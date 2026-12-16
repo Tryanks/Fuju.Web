@@ -578,6 +578,8 @@ public sealed class DomPaintSinkTests
             "image((5.00,0.00,0.00,5.00,0.00,0.00) [60.00,0.00,20.00,20.00] #1 [0.00,0.00,2.00,2.00] wrap=Repeat,Mirror nearest=1 op=0.50)",
             "PushLayer op=0.500 bounds=[0.00,0.00,20.00,20.00] r=(0.0,0.0,0.0,0.0) blend=Multiply",
             "blend=PlusLighter",
+            "blend=HardMix",
+            "operator=SourceIn",
         ];
         int at = 0;
         foreach (string part in expected)
@@ -586,7 +588,7 @@ public sealed class DomPaintSinkTests
             Assert.IsGreaterThanOrEqualTo(0, at, $"'{part}' in this order in:\n{string.Join('\n', sent)}");
         }
 
-        Assert.HasCount(2, sent.FindAll(c => c.Contains("blend=", StringComparison.Ordinal)), "HardMix and SourceIn are plain layers");
+        Assert.HasCount(3, sent.FindAll(c => c.Contains("blend=", StringComparison.Ordinal)));
         Assert.HasCount(4, sent.FindAll(c => c.StartsWith("PushLayer", StringComparison.Ordinal)));
         Assert.HasCount(5, sent.FindAll(c => c.StartsWith("DrawPath", StringComparison.Ordinal)), "a picture in a texture paints nothing");
     }
@@ -1274,6 +1276,11 @@ public sealed class DomPaintSinkTests
                         string bBlur = (flags & 2) != 0 ? string.Create(CultureInfo.InvariantCulture, $" bBlur={ReadSingle(ops, ref pos):F2}") : "";
                         string cBlur = (flags & 4) != 0 ? string.Create(CultureInfo.InvariantCulture, $" cBlur={ReadSingle(ops, ref pos):F2}") : "";
                         string blend = (flags & 8) != 0 ? $" blend={(BlendMode)ops[pos++]}" : "";
+                        if ((flags & 16) != 0)
+                        {
+                            byte opCode = ops[pos++];
+                            blend = opCode == byte.MaxValue ? " blend=HardMix" : $" operator={(LayerOperator)opCode}";
+                        }
                         current.Commands.Add(string.Create(CultureInfo.InvariantCulture, $"PushLayer op={opacity:F3}{bounds}{bBlur}{cBlur}{blend}"));
                         break;
                     }

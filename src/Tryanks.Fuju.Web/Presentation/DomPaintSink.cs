@@ -55,6 +55,7 @@ internal sealed unsafe class DomPaintSink : IPaintSink
     private const byte LayerBackdropBlur = 2;
     private const byte LayerContentBlur = 4;
     private const byte LayerBlend = 8;
+    private const byte LayerComposite = 16;
 
     private static readonly DomFontDescriptor s_defaultFont = new("sans-serif", 400, false, false, false, false, null);
 
@@ -1126,11 +1127,16 @@ internal sealed unsafe class DomPaintSink : IPaintSink
             }
         }
 
-        // A layer's sum with what is behind it is the one operator CSS has a blend mode for. A layer with another
-        // operator, or with the one blend mode CSS lacks, is a plain layer, as the core draws it where it cannot run them.
-        BlendMode blend = layer.Operator == LayerOperator.Plus ? BlendMode.PlusLighter : layer.BlendMode;
-        if (blend == BlendMode.HardMix)
-            blend = BlendMode.Normal;
+        // CSS plus-lighter adds directly. Other operators replace the backdrop inside the layer's bounds.
+        // A partially opaque sum must also mix the result with the old backdrop after adding.
+        LayerOperator? op = layer.Operator;
+        BlendMode blend = layer.BlendMode;
+        if (op == LayerOperator.Plus && layer.Opacity >= 1)
+        {
+            blend = BlendMode.PlusLighter;
+            op = null;
+        }
+        bool composite = op.HasValue || blend == BlendMode.HardMix;
 
         byte flags = 0;
         if (layer.HasBounds)
@@ -1139,7 +1145,9 @@ internal sealed unsafe class DomPaintSink : IPaintSink
             flags |= LayerBackdropBlur;
         if (contentBlur > 0f)
             flags |= LayerContentBlur;
-        if (blend != BlendMode.Normal)
+        if (composite)
+            flags |= LayerComposite;
+        else if (blend != BlendMode.Normal)
             flags |= LayerBlend;
 
         _writer.WriteOp(FrameOp.PushLayer);
@@ -1154,7 +1162,9 @@ internal sealed unsafe class DomPaintSink : IPaintSink
             _writer.WriteSingle(backdropBlur);
         if (contentBlur > 0f)
             _writer.WriteSingle(contentBlur);
-        if (blend != BlendMode.Normal)
+        if (composite)
+            _writer.WriteByte(op.HasValue ? (byte)op.Value : byte.MaxValue);
+        else if (blend != BlendMode.Normal)
             _writer.WriteByte((byte)blend);
     }
 
