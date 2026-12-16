@@ -214,6 +214,9 @@ def main():
         click_center(page, '[data-fuju-testid="tab-graphics"]')
         page.locator('[data-fuju-testid="raster-image"]').wait_for(state="attached", timeout=10000)
         page.locator('[data-fuju-testid="gfx-bitmap-canvas"]').wait_for(state="attached", timeout=10000)
+        # The images are decoded after the tab shows, and their canvases come with a later frame.
+        for image in ["svg-image"] if args.server else ["svg-image", "raster-image"]:
+            page.locator(f'[data-fuju-testid="{image}"] canvas.fuju-image').wait_for(state="attached", timeout=10000)
         page.wait_for_timeout(180)
 
         gfx = page.evaluate("""() => {
