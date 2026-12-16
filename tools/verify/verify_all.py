@@ -112,6 +112,23 @@ def main():
         click_center(page, '[data-fuju-testid="slider-val"]', x_ratio=0.85, y_ratio=0.5)
         page.wait_for_function("() => document.querySelector('[data-fuju-testid=\"slider-status\"]')?.textContent !== 'Level: 45%'", timeout=5000)
 
+        # File drops go to the same handler in a WebAssembly window and a served window.
+        page.evaluate("""() => {
+            const target = document.querySelector('[data-fuju-testid="files-state"]');
+            const box = target.getBoundingClientRect();
+            const transfer = new DataTransfer();
+            Object.defineProperties(transfer, {
+                effectAllowed: {value: 'copy'}, dropEffect: {value: 'none', writable: true}
+            });
+            transfer.items.add(new File(['hello'], '名.txt'));
+            for (const type of ['dragenter', 'dragover', 'drop']) {
+                const event = new DragEvent(type, {bubbles: true, cancelable: true, dataTransfer: transfer,
+                    clientX: box.left + box.width / 2, clientY: box.top + box.height / 2});
+                if (target.dispatchEvent(event)) throw new Error(type + ' was not handled');
+            }
+        }""")
+        page.wait_for_function("""() => document.querySelector('[data-fuju-testid="files-state"]')?.textContent.includes('Drop=名.txt:5')""", timeout=10000)
+
         metrics_tab_box = page.evaluate("""() => {
             const tab = Array.from(document.querySelectorAll('.fuju-a11y [role="tab"]'))
                 .find(el => (el.getAttribute('aria-label') || el.textContent || '').includes('Metrics'));
@@ -271,6 +288,11 @@ def main():
         assert paints["turned"] and paints["turned"].startswith("matrix(0.93"), f"The turned text is not turned: {paints}"
         assert paints["blended"] == ["multiply"], f"The blended layer is not blended: {paints}"
         assert sorted(paints["strokes"]) == ["0px", "4px"], f"The text's stroke is not a span of its own: {paints}"
+
+        # Both the mask and its content belong to a small isolated layer. The rest stays in the DOM.
+        mask = page.locator('[data-fuju-testid="masked-layer"] canvas.fuju-composite')
+        mask.wait_for(state="attached", timeout=5000)
+        assert mask.evaluate("c => c.width > 0 && c.style.width === '52px' && !c.closest('.fuju-surface').__fujuOutput")
 
         # A path clip (an even-odd square ring, placed and scaled) inside which a rounded-rectangle clip cuts the corners:
         # the purple fill shows on the ring only, not in its hole nor at a cut corner. A triangle mirrored in right-to-left

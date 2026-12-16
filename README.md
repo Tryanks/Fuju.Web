@@ -10,7 +10,7 @@ through `IPaintSink`, and hosts text inputs as real `<input>` and `<textarea>` e
 The package links native code into the WebAssembly runtime, which needs the .NET WebAssembly workload:
 `dotnet workload install wasm-tools`. Start from Fuju's browser template, whose project file already has the shape
 below and whose `global.json` gives the version of `Fuju.Sdk` (`msbuild-sdks`); this version of the package depends on
-Fuju `0.1.0-preview.18`:
+Fuju `0.1.0-preview.19`:
 
 ```sh
 dotnet new install Fuju.Templates
@@ -34,7 +34,7 @@ browser by `FujuPlatformPackagePlatform`, so that the application's other target
 
   <PropertyGroup>
     <FujuPlatformPackage>Tryanks.Fuju.Web</FujuPlatformPackage>
-    <FujuPlatformPackageVersion>0.1.0-preview.7</FujuPlatformPackageVersion>
+    <FujuPlatformPackageVersion>0.1.0-preview.8</FujuPlatformPackageVersion>
     <FujuPlatformPackagePlatform>browser</FujuPlatformPackagePlatform>
   </PropertyGroup>
 
@@ -64,7 +64,7 @@ Reference the package as a plain `PackageReference` (not through `FujuPlatformPa
 application's platform) and start the server from `OnStarted`, in one call:
 
 ```xml
-<PackageReference Include="Tryanks.Fuju.Web" Version="0.1.0-preview.7" />
+<PackageReference Include="Tryanks.Fuju.Web" Version="0.1.0-preview.8" />
 ```
 
 ```csharp
@@ -156,6 +156,9 @@ menu's item alike, succeeds, and asking later is refused, as the request's resul
   Clipboard API in a secure context and may prompt for permission.
 - *Gestures.* Windows and popups receive a Safari trackpad's pinch and rotation. The scale and angle are relative
   to the start of the gesture. Touchscreen pinches come from the touch pointers on every browser.
+- *File drops.* A window or popup with a drop target accepts files from the browser in both hosting modes.
+  Accept `DataFormat.Files` with `DragEffects.Copy` and call `GetFilesAsync` in the drop handler. The browser
+  gives read-only files. A served page transfers their names when requested and their bytes as they are read.
 - *Files.* `FilePicker` opens the browser's pickers, as Fuju's WebAssembly platform does (Fuju's
   `docs/guide/desktop-integration.md`): the File System Access API's in Chromium (open, save, folders), elsewhere an
   `<input type="file">` to open, and saving offers the content as a download. The files' bytes go over the connection
@@ -247,8 +250,8 @@ the pages' text), with no Fuju platform package, `Fuju.Sdk` or desktop library:
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Tryanks.Fuju.Web" Version="0.1.0-preview.7" />
-    <PackageReference Include="Fuju.Native.$(FujuNativeRid)" Version="0.1.0-preview.18" />
+    <PackageReference Include="Tryanks.Fuju.Web" Version="0.1.0-preview.8" />
+    <PackageReference Include="Fuju.Native.$(FujuNativeRid)" Version="0.1.0-preview.19" />
   </ItemGroup>
 </Project>
 ```

@@ -62,6 +62,10 @@ internal sealed unsafe partial class WebWindow : IPlatformWindow, IPlatformNativ
     /// <summary>The page's number for this window.</summary>
     public int Id { get; }
 
+    WebFiles IWebSurface.Files => _platform.Files;
+
+    WebDropTarget? IWebSurface.DropTarget { get; set; }
+
     public int RootWindowId => Id;
 
     public int ZIndex => IsMain ? 0 : 1000 + Id;

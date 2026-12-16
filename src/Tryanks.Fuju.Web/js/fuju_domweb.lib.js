@@ -472,6 +472,12 @@ addToLibrary({
     input.click();
   }),
 
+  fuju_domweb_enable_drop__deps: ['$FujuDomWeb'],
+  fuju_domweb_enable_drop: (id) => FujuDomWeb.enableDrop(id),
+
+  fuju_domweb_drop_read__deps: ['$FujuDomWeb'],
+  fuju_domweb_drop_read: (request, batch) => FujuDomWeb.readDrop(request, batch),
+
   fuju_domweb_file_cancel__deps: ['$FujuDomWeb', '$FujuDomWebHeap'],
   fuju_domweb_file_cancel: (request) => {
     FujuDomWeb.fileRequests.delete(request);

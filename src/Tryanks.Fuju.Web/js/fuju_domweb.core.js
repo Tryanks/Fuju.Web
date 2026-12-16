@@ -55,6 +55,7 @@ addToLibrary({
     FONT: 18,
     TEXT_FIELD: 19,
     PINCH: 20,
+    DROP: 21,
 
     // Must match FrameOp in Presentation/FrameOp.cs.
     OP_RESET: 1,
@@ -1186,6 +1187,57 @@ addToLibrary({
     fileRequests: new Set(),
     fileDatabase: null,
 
+    // The page only sees the type during hover. Capture the list before drop returns, and keep the
+    // File objects local until the application asks for the list and then opens an individual file.
+    enableDrop(id) {
+      const w = FujuDomWeb.windows.get(id) || FujuDomWeb.popups.get(id);
+      if (!w || w.closed || w.drag) return;
+      const drag = w.drag = { depth: 0, sequence: 0, effect: 0 };
+      const send = (e, phase) => {
+        const transfer = e.dataTransfer;
+        const [x, y] = FujuDomWeb.position(w, e);
+        const modifiers = FujuDomWeb.modifiers(e);
+        const copy = transfer && /^(all|uninitialized|copy|copyLink|copyMove)$/.test(transfer.effectAllowed);
+        const files = phase === 3 && copy ? Array.from(transfer.files) : [];
+        if (phase === 0) {
+          drag.sequence = drag.sequence === 2147483647 ? 1 : drag.sequence + 1;
+          drag.effect = 1;
+        }
+        const sequence = drag.sequence;
+        const effect = FujuDomWeb.deliver(() => {
+          if (w.closed) return 0;
+          const batch = files.length ? FujuDomWeb.keepFile(files) : 0;
+          return FujuDomWeb.call(FujuDomWeb.DROP, id, phase, x, y, copy ? 1 : 0, modifiers, batch, sequence);
+        });
+        if (transfer && phase !== 2) transfer.dropEffect = copy && effect === 1 ? 'copy' : 'none';
+      };
+      const handle = (e) => {
+        // When moving between children, dragenter on the next comes before dragleave on the last.
+        if (e.type === 'dragleave') {
+          if (drag.depth && --drag.depth === 0) send(e, 2);
+          return;
+        }
+        if (!e.dataTransfer || !e.dataTransfer.types.includes('Files')) return;
+        e.preventDefault();
+        if (e.type === 'dragenter') {
+          if (++drag.depth === 1) send(e, 0);
+        } else {
+          if (!drag.depth) { drag.depth = 1; send(e, 0); }
+          if (e.type === 'drop') { drag.depth = 0; send(e, 3); }
+          else send(e, 1);
+        }
+      };
+      for (const type of ['dragenter', 'dragover', 'dragleave', 'drop']) w.element.addEventListener(type, handle);
+    },
+
+    readDrop(request, batch) {
+      const files = FujuDomWeb.files.get(batch);
+      FujuDomWeb.fileTask(request, () => {
+        if (!Array.isArray(files)) throw new DOMException('The drop is no longer available.', 'NotFoundError');
+        FujuDomWeb.fileItems(request, files);
+      });
+    },
+
     keepFile(value) {
       const id = FujuDomWeb.nextFile++;
       FujuDomWeb.files.set(id, value);
@@ -1218,7 +1270,7 @@ addToLibrary({
 
     fileItems(request, values) {
       FujuDomWeb.fileResult(request, 0, () => ({
-        text: values.map((v) => (v.kind === 'directory' ? 'd' : v.kind === 'file' ? 'f' : 'b') + FujuDomWeb.keepFile(v) + '/' + v.name).join('\0'),
+        text: values.map((v) => (v.kind === 'directory' ? 'd' : v.kind === 'file' ? 'f' : 'b') + FujuDomWeb.keepFile(v) + '/' + v.name.replaceAll('\0', '')).join('\0'),
       }));
     },
 

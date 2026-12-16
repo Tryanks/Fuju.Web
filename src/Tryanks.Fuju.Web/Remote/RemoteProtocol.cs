@@ -194,6 +194,15 @@ internal static class RemoteProtocol
     /// <summary>App: u32 request, the suggested name (long string): a writer whose content the page offers as a download when it closes.</summary>
     public const byte DownloadOpen = 53;
 
+    /// <summary>App: i32 surface. The page listens for files dragged over it.</summary>
+    public const byte EnableDrop = 54;
+
+    /// <summary>App: u32 request, i32 batch. The answer lists the dropped files.</summary>
+    public const byte ReadDrop = 55;
+
+    /// <summary>App: i32 surface, i32 drag sequence, u8 effect (0 none, 1 copy).</summary>
+    public const byte DropEffect = 56;
+
     /// <summary>Page: u8 status (0 refused or empty, 1 text read, 2 written), u8 last part, 2 bytes of padding, u32 request, the text's UTF-16 units.</summary>
     public const byte ClipboardAnswer = 40;
 
@@ -255,6 +264,7 @@ internal static class RemoteProtocol
         Browser.Callbacks.Pointer => 9,
         Browser.Callbacks.Wheel => 8,
         Browser.Callbacks.Pinch => 6,
+        Browser.Callbacks.Drop => 8,
         Browser.Callbacks.Key => 6,
         Browser.Callbacks.Text => 5,
         Browser.Callbacks.Focus => 2,

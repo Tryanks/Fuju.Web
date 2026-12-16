@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Text;
 using Fuju;
 using Fuju.Platform;
+using Tryanks.Fuju.Web.Interop;
 using Tryanks.Fuju.Web.Remote;
 
 namespace Tryanks.Fuju.Web.Tests.Remote;
@@ -45,6 +46,53 @@ public sealed class RemoteServicesTests
         Assert.AreEqual("é", Await(fixture, plain));
         Assert.IsNull(Await(fixture, clipboard.GetFormatAsync("application/json").AsTask()));
         Assert.HasCount(3, channel.Of(RemoteProtocol.ClipboardRead));
+    }
+
+    [TestMethod]
+    public void APageKeepsDroppedFilesForTheHandlerAndSendsTheirNamesOnlyOnRequest()
+    {
+        var received = new List<string>();
+        using var fixture = new RemoteFixture(content: () => UI.Column(UI.Stack().Width(100).Height(100)
+            .DropTarget(DragEffects.Copy, DataFormat.Files)
+            .OnDrop(async e =>
+            {
+                var read = e.Data.GetFilesAsync();
+                var again = e.Data.GetFilesAsync();
+                StorageItem[]? items = await read;
+                Assert.AreSame(items, await again);
+                received.Add(items!.Single().Name);
+            })));
+        (LockedChannel channel, RemotePlatform connection) = Connect(fixture);
+        RemoteWindow window = connection.Windows.Single();
+        fixture.Frame(connection, window.Id);
+        Assert.AreEqual(window.Id, channel.LastRequest(RemoteProtocol.EnableDrop));
+
+        void Drag(int phase, int sequence, int batch = 0, int x = 20)
+        {
+            connection.Receive(PageMessages.Callback(Browser.Callbacks.Drop, [window.Id, phase, x, 20, 1, 0, batch, sequence]));
+            fixture.Platform.DrainPosted();
+        }
+
+        Drag(0, 1);
+        Drag(1, 1);
+        Assert.AreEqual((byte)DragEffects.Copy, channel.Of(RemoteProtocol.DropEffect)[^1][9]);
+        Assert.IsEmpty(channel.Of(RemoteProtocol.ReadDrop));
+        Drag(3, 1, 8);
+        int request = channel.LastRequest(RemoteProtocol.ReadDrop);
+        Assert.AreEqual(8, BinaryPrimitives.ReadInt32LittleEndian(channel.Of(RemoteProtocol.ReadDrop).Single().AsSpan(5)));
+
+        // A second drag leaves the target before the first handler resumes. It needs no files.
+        Drag(0, 2);
+        Drag(1, 2, x: 300);
+        Drag(3, 2, 9, x: 300);
+        Assert.AreEqual((byte)DragEffects.None, channel.Of(RemoteProtocol.DropEffect)[^1][9]);
+        Assert.AreEqual(9, channel.LastRequest(RemoteProtocol.FileRelease));
+        Assert.HasCount(1, channel.Of(RemoteProtocol.ReadDrop));
+        connection.Receive(PageAnswers.File(request, 0, 0, 0, "b10/名.txt"));
+        Wait(fixture, () => channel.Of(RemoteProtocol.FileRelease).Count == 2);
+        Assert.AreEqual("名.txt", received.Single());
+        Assert.AreEqual(8, channel.LastRequest(RemoteProtocol.FileRelease));
+        Assert.IsEmpty(channel.Of(RemoteProtocol.FileOpenRead));
     }
 
     [TestMethod]

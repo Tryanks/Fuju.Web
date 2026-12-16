@@ -1,4 +1,5 @@
 using Fuju.Platform;
+using Tryanks.Fuju.Web.Interop;
 using Tryanks.Fuju.Web.Presentation;
 
 namespace Tryanks.Fuju.Web;
@@ -7,8 +8,18 @@ namespace Tryanks.Fuju.Web;
 /// A browser platform surface (<see cref="WebWindow"/> or <see cref="WebPopup"/>) that receives
 /// frame, resize, pointer, wheel, and dismissal notifications from the page.
 /// </summary>
-internal interface IWebSurface
+internal interface IWebSurface : IPlatformDropTarget
 {
+    WebFiles Files { get; }
+
+    WebDropTarget? DropTarget { get; set; }
+
+    void IPlatformDropTarget.EnableDrop(IDropEvents events)
+    {
+        DropTarget = new PageDropTarget(Files, events);
+        Browser.fuju_domweb_enable_drop(Id);
+    }
+
     /// <summary>The page's numeric identifier for this surface.</summary>
     int Id { get; }
 

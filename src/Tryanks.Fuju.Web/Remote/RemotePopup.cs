@@ -19,8 +19,9 @@ namespace Tryanks.Fuju.Web.Remote;
 /// measure once it has laid it out (a resize callback), which corrects them. A click elsewhere in the page asks the
 /// popup to close (light dismiss, in the page's core), as does a change of its window's size.
 /// </remarks>
-internal sealed class RemotePopup : IPlatformPopup, IPlatformNativeTextFields, IRemotePopupOwner
+internal sealed class RemotePopup : IPlatformPopup, IPlatformNativeTextFields, IPlatformDropTarget, IRemotePopupOwner
 {
+    private RemoteDropTarget? _dropTarget;
     private readonly RemotePlatform _platform;
     private readonly IRemotePopupOwner _owner;
     private readonly IWindowEvents _events;
@@ -62,6 +63,8 @@ internal sealed class RemotePopup : IPlatformPopup, IPlatformNativeTextFields, I
 
     /// <summary>The page's number for this popup, unique among the surfaces of its page.</summary>
     public int Id { get; }
+
+    void IPlatformDropTarget.EnableDrop(IDropEvents events) => _dropTarget = new RemoteDropTarget(_platform.Services, Id, events);
 
     public int ZIndex { get; }
 
@@ -294,6 +297,9 @@ internal sealed class RemotePopup : IPlatformPopup, IPlatformNativeTextFields, I
                         Math.Clamp(callback.Int(5), 0, 100), callback.Numbers[6], callback.Numbers[7], callback.Int(8)));
                 }
 
+                break;
+            case Browser.Callbacks.Drop:
+                _dropTarget?.Deliver(callback);
                 break;
             case Browser.Callbacks.Pinch:
             {

@@ -1,6 +1,7 @@
 using Fuju;
 using Fuju.Animation;
 using Fuju.Fluent;
+using Fuju.Platform;
 using Fuju.Styling;
 using static Fuju.UI;
 
@@ -96,7 +97,7 @@ public sealed partial class ControlsPage : Component
                     ).Gap(10),
                     "controls-range-card"),
                 ShowcaseShell.Card(
-                    "Files & Links",
+                    "Files & Links · Drop a text file on the status",
                     Column(
                         Row(
                             Button("Open File", () => _ = OpenFile()).TestId("files-open"),
@@ -113,6 +114,15 @@ public sealed partial class ControlsPage : Component
                             .TextStyle(FluentTextStyles.Caption)
                             .Color(FluentColors.TextFillColorSecondary)
                             .TestId("files-state")
+                            .DropTarget(DragEffects.Copy, DataFormat.Files)
+                            .OnDrop(async e =>
+                            {
+                                if (await e.Data.GetFilesAsync(Unmounted) is [FileItem file, ..])
+                                {
+                                    string text = await file.ReadAllTextAsync(Unmounted);
+                                    Report(0, $"Drop={file.Name}:{text.Length}");
+                                }
+                            })
                     ).Gap(10),
                     "controls-files-card")
             ).Gap(14).Grow().AlignItems(Align.Stretch)

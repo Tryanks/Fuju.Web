@@ -119,6 +119,19 @@ public sealed partial class GraphicsPage : Component
                     c.FillCircle(new Point(48, 26), 24, new Color(1f, 0.72f, 0f, 1f));
                     c.PopLayer();
                 }).Width(76).Height(52).TestId("blend-layer"),
+                Canvas(c =>
+                {
+                    var bounds = new Rect(0, 0, 52, 52);
+                    c.PushLayer(bounds, new CornerRadii(6));
+                    c.FillCircle(new Point(20, 26), 19, Color.White);
+                    c.PushLayer(bounds, LayerOperator.DestinationOut, 0.6f);
+                    c.FillCircle(new Point(33, 20), 16, Color.White);
+                    c.PopLayer();
+                    c.PushLayer(bounds, LayerOperator.LumaIn);
+                    c.FillRect(bounds, PaintBrush.SweepGradient(new Point(26, 26), 0, 360, s_rainbow));
+                    c.PopLayer();
+                    c.PopLayer();
+                }).Width(52).Height(52).TestId("masked-layer"),
                 Text("Stroke").FontSize(30).FontWeight(700).Color(Color.White).TextStroke(new Color(0f, 0.47f, 0.84f, 1f), 4).TestId("text-stroke"),
                 Text("Glow").FontSize(30).FontWeight(700).TextStroke(new TextStroke(new Color(1f, 0.4f, 0f, 1f), 4).Blurred(3)).TestId("text-glow"),
                 Text("Turned").FontSize(18).Rotate(-20).TestId("turned-text")

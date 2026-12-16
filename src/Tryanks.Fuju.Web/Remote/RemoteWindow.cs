@@ -12,8 +12,9 @@ namespace Tryanks.Fuju.Web.Remote;
 /// A window of <see cref="RemotePlatform"/>: an element of the page, painted through a <see cref="DomPaintSink"/> whose
 /// frames and bitmaps go to the page, and paced by it (<see cref="RemoteProtocol"/>).
 /// </summary>
-internal sealed partial class RemoteWindow : IPlatformWindow, IPlatformNativeTextFields
+internal sealed partial class RemoteWindow : IPlatformWindow, IPlatformNativeTextFields, IPlatformDropTarget
 {
+    private RemoteDropTarget? _dropTarget;
     private readonly RemotePlatform _platform;
     private readonly IWindowEvents _events;
     private readonly DomPaintSink _sink;
@@ -57,6 +58,8 @@ internal sealed partial class RemoteWindow : IPlatformWindow, IPlatformNativeTex
 
     /// <summary>The page's number for this window, unique on its page.</summary>
     public int Id { get; }
+
+    void IPlatformDropTarget.EnableDrop(IDropEvents events) => _dropTarget = new RemoteDropTarget(_platform.Services, Id, events);
 
     /// <summary>Whether the window was closed.</summary>
     public bool IsClosed => _closed;
@@ -218,6 +221,9 @@ internal sealed partial class RemoteWindow : IPlatformWindow, IPlatformNativeTex
                     _events.OnPointer(_pointer.Map(kind, (uint)Math.Clamp(callback.Numbers[2], 0, uint.MaxValue), type, button,
                         Math.Clamp(callback.Int(5), 0, 100), callback.Numbers[6], callback.Numbers[7], callback.Int(8)));
                 }
+                break;
+            case Browser.Callbacks.Drop:
+                _dropTarget?.Deliver(callback);
                 break;
             case Browser.Callbacks.Pinch:
             {

@@ -652,6 +652,7 @@ public sealed class WebPlatform : IPlatform, IPlatformUriLauncher, IPlatformSett
         callbacks[Browser.Callbacks.State] = (delegate* unmanaged<int, int, void>)&OnState;
         callbacks[Browser.Callbacks.File] = (delegate* unmanaged<int, int, int, double, int, void>)&OnFile;
         callbacks[Browser.Callbacks.Font] = (delegate* unmanaged<int, int, void>)&OnFont;
+        callbacks[Browser.Callbacks.Drop] = (delegate* unmanaged<int, int, double, double, int, int, int, int, int>)&OnDrop;
         callbacks[Browser.Callbacks.Pinch] = (delegate* unmanaged<int, int, double, double, double, double, void>)&OnPinch;
         callbacks[Browser.Callbacks.TextField] = (delegate* unmanaged<int, int, int, int, int, void>)&OnTextField;
         _page = Browser.fuju_domweb_init(callbacks, Browser.Callbacks.Count, _scratch, _scratchChars);
@@ -734,6 +735,24 @@ public sealed class WebPlatform : IPlatform, IPlatformUriLauncher, IPlatformSett
         {
             ReportCallbackError(e);
         }
+    }
+
+    [UnmanagedCallersOnly]
+    private static int OnDrop(int id, int phase, double x, double y, int copy, int modifiers, int batch, int sequence)
+    {
+        try
+        {
+            if (Surface(id) is { IsClosed: false, DropTarget: { } target })
+                return target.Deliver(phase, x, y, copy, modifiers, batch, sequence);
+            if (batch > 0)
+                Browser.fuju_domweb_file_release(batch);
+        }
+        catch (Exception e)
+        {
+            ReportCallbackError(e);
+        }
+
+        return 0;
     }
 
     [UnmanagedCallersOnly]

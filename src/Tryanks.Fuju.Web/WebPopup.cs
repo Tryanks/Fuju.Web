@@ -54,6 +54,10 @@ internal sealed unsafe class WebPopup : IPlatformPopup, IPlatformNativeTextField
 
     public int Id { get; }
 
+    WebFiles IWebSurface.Files => _platform.Files;
+
+    WebDropTarget? IWebSurface.DropTarget { get; set; }
+
     public int RootWindowId => _owner.RootWindowId;
 
     public int ZIndex { get; }

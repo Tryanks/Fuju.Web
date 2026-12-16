@@ -79,6 +79,10 @@
       staged = [];
       if (slot === core.TEXT_FIELD) return reportField(args, strings);
       sendCallback(slot, args, strings);
+      if (slot === core.DROP) {
+        const w = core.windows.get(args[0]) || core.popups.get(args[0]);
+        return w && w.drag ? w.drag.effect : 0;
+      }
       if (slot === core.RESIZE) reportViewport(args[0]);
       if (slot === core.KEY && args[1] === 0 && strings[0] === 'Tab') holdKeys();
       if (slot === core.POINTER && args[1] === core.DOWN && holdAfterPointer) holdKeys();
@@ -584,7 +588,7 @@
 
   const CLIPBOARD_WRITE = 40, CLIPBOARD_READ = 41, OPEN_URI = 42, FILE_PICK = 43, FILE_CANCEL = 44, FILE_OPEN_READ = 45,
     FILE_READ = 46, FILE_RELEASE = 47, FILE_OPEN_WRITE = 48, FILE_WRITE = 49, FILE_CLOSE = 50, FOLDER_LIST = 51,
-    FOLDER_CREATE_FILE = 52, DOWNLOAD_OPEN = 53;
+    FOLDER_CREATE_FILE = 52, DOWNLOAD_OPEN = 53, ENABLE_DROP = 54, READ_DROP = 55, DROP_EFFECT = 56;
   const CLIPBOARD_ANSWER = 40, FILE_ANSWER = 41, FILE_DATA = 42, URI_ANSWER = 43, PAGE_FEATURES = 44;
   // UTF-16 units per part of a long answer (RemoteProtocol.MaxPageMessage less the header).
   const PART_UNITS = 30000;
@@ -903,6 +907,18 @@
       const pickKind = dv.getUint8(5), multiple = dv.getUint8(6), startIn = dv.getInt32(7, true);
       const [options, at] = readLong(buffer, 11);
       core.guard(() => filePick(request, pickKind, multiple, startIn, options, readLong(buffer, at)[0]));
+      return null;
+    }
+    case ENABLE_DROP:
+      core.enableDrop(request);
+      return null;
+    case READ_DROP:
+      core.readDrop(request, dv.getInt32(5, true));
+      return null;
+    case DROP_EFFECT: {
+      // An answer may arrive after the drop or after the next drag has already entered the surface.
+      const w = core.windows.get(request) || core.popups.get(request);
+      if (w && w.drag && w.drag.sequence === dv.getInt32(5, true)) w.drag.effect = dv.getUint8(9);
       return null;
     }
     case FILE_CANCEL:
