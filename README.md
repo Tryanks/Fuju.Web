@@ -2,15 +2,15 @@
 
 A third-party implementation of Fuju's browser platform that draws with the DOM; it is not the official `Fuju.Web`
 package, which draws with WebGPU or WebGL. It presents windows with DOM elements, CSS, SVG and 2D `<canvas>` bitmaps
-through `IPaintSink`, and hosts text inputs as real `<input>` and `<textarea>` elements through
-`IPlatformNativeTextFields`.
+through `IPaintSink`, and hosts plain text inputs as real `<input>` and `<textarea>` elements through
+`IPlatformNativeTextFields`. Fuju draws fields with inline tokens, including each token's controls.
 
 ## Usage in an application
 
 The package links native code into the WebAssembly runtime, which needs the .NET WebAssembly workload:
 `dotnet workload install wasm-tools`. Start from Fuju's browser template, whose project file already has the shape
 below and whose `global.json` gives the version of `Fuju.Sdk` (`msbuild-sdks`); this version of the package depends on
-Fuju `0.1.0-preview.20`:
+Fuju `0.1.0-preview.29`:
 
 ```sh
 dotnet new install Fuju.Templates
@@ -34,7 +34,7 @@ browser by `FujuPlatformPackagePlatform`, so that the application's other target
 
   <PropertyGroup>
     <FujuPlatformPackage>Tryanks.Fuju.Web</FujuPlatformPackage>
-    <FujuPlatformPackageVersion>0.1.0-preview.20</FujuPlatformPackageVersion>
+    <FujuPlatformPackageVersion>0.1.0-preview.29</FujuPlatformPackageVersion>
     <FujuPlatformPackagePlatform>browser</FujuPlatformPackagePlatform>
   </PropertyGroup>
 
@@ -70,7 +70,7 @@ Reference the package as a plain `PackageReference` (not through `FujuPlatformPa
 application's platform) and start the server from `OnStarted`, in one call:
 
 ```xml
-<PackageReference Include="Tryanks.Fuju.Web" Version="0.1.0-preview.20" />
+<PackageReference Include="Tryanks.Fuju.Web" Version="0.1.0-preview.29" />
 ```
 
 ```csharp
@@ -113,7 +113,7 @@ directory alike; its WebAssembly build targets stay inert. `samples/ShowcaseDesk
 
 ### Text fields and keys
 
-`TextField`, `PasswordBox`, `TextArea` and number boxes, in the window or in a popup, are the page's own `<input>` and
+Plain `TextField`, `PasswordBox`, `TextArea` and number boxes, in the window or in a popup, are the page's own `<input>` and
 `<textarea>` elements, as in WebAssembly, each owned by its place in the accessibility mirror: the browser's caret,
 selection, clipboard (copy, cut and paste are the browser's, once each), password reveal and input method, a
 composition reported as it starts and ends, so that composed text reaches the bound value as one edit and one undo
@@ -139,7 +139,9 @@ and a multiline field's Enter itself; the other keys of that interval (the caret
 the application but do nothing in the field, and an input method's composition started in it is not held. A click
 in a field holds nothing: the browser focuses the field at once.
 
-An editor Fuju draws itself (not a text field: a control of another package that takes text) takes its text through
+Fuju draws a `TextField` or `TextArea` that edits an `InlineDocument`. Each mention or other token counts as one
+position and its buttons remain interactive. The accessibility mirror and clipboard use the token's alternative
+text. Pasting that text inserts ordinary characters. An editor Fuju draws takes its text through
 a hidden input, with the input method's composition and its range, once the application has focused it. Keys typed
 after a click in the window, as after Tab, are held until the application has acted on the click, then go to the
 editor it focused.
@@ -256,8 +258,8 @@ the pages' text), with no Fuju platform package, `Fuju.Sdk` or desktop library:
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Tryanks.Fuju.Web" Version="0.1.0-preview.20" />
-    <PackageReference Include="Fuju.Native.$(FujuNativeRid)" Version="0.1.0-preview.20" />
+    <PackageReference Include="Tryanks.Fuju.Web" Version="0.1.0-preview.29" />
+    <PackageReference Include="Fuju.Native.$(FujuNativeRid)" Version="0.1.0-preview.29" />
   </ItemGroup>
 </Project>
 ```
@@ -458,7 +460,7 @@ instruction sets".)
   enclosing layer (or the surface) from the retained elements onto a canvas. Porter-Duff operators use the canvas
   compositor. Luminance mattes, minimum, maximum, hard mix and partial opacity combine premultiplied colours inside
   the layer bounds. A change to a bitmap or a loaded font refreshes the composite too.
-- **Native text input.** `TextField`, `PasswordBox` and `TextArea` are browser `<input>` and `<textarea>` elements,
+- **Native text input.** Plain `TextField`, `PasswordBox` and `TextArea` are browser `<input>` and `<textarea>` elements,
   with the browser's IME, selection, clipboard, password reveal and accessibility; a multiline field
   scrolls itself. Focus moves between them and the rest of the window without the window losing it, and the page's
   loss of focus reaches Fuju before the field's: when the page has the focus back, Fuju focuses the field again. A composition is reported to Fuju as it starts and ends, so
@@ -487,7 +489,8 @@ elements for instance). So each node is exposed once:
   names it with `aria-controls` while it is open. A popup's content follows the control that opened it. Names come
   from the content where the role is named by its content, otherwise from `aria-label`; a description that repeats the
   name is not written.
-- **Text fields are the native fields.** A `TextField`, `PasswordBox`, `TextArea` or number box is its own `<input>` or
+- **Text fields.** A field with inline tokens has a text box in the mirror with the token controls following it.
+  A plain `TextField`, `PasswordBox`, `TextArea` or number box is its own `<input>` or
   `<textarea>`: named, described and given its role (a number box's is a spin button) on that element, never
   `aria-hidden`, and owned (`aria-owns`) by an empty element at its place in the mirror, so it is read where it is.
   No mirror element repeats it. A field that is part of a control and has no name of its own takes the control's: a

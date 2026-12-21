@@ -1,8 +1,10 @@
 # Tryanks.Fuju.Web
 
 A third-party implementation of Fuju's browser platform that draws with the DOM; it is not the official `Fuju.Web`
-package. It presents windows with DOM elements, CSS, SVG and 2D `<canvas>` bitmaps through `IPaintSink` and hosts text
-controls as native `<input>` and `<textarea>` elements through `IPlatformNativeTextFields`.
+package. It presents windows with DOM elements, CSS, SVG and 2D `<canvas>` bitmaps through `IPaintSink` and hosts plain
+text fields as native `<input>` and `<textarea>` elements through `IPlatformNativeTextFields`. Fuju draws fields that
+edit an `InlineDocument`. The browser supplies keyboard and input method events through a hidden input. The clipboard
+and accessibility mirror use each token's alternative text.
 
 ## Usage
 
@@ -19,7 +21,7 @@ Import `Fuju.Sdk` around `<RuntimeIdentifier>browser-wasm</RuntimeIdentifier>` a
 
   <PropertyGroup Condition="'$(RuntimeIdentifier)' == 'browser-wasm'">
     <FujuPlatformPackage>Tryanks.Fuju.Web</FujuPlatformPackage>
-    <FujuPlatformPackageVersion>0.1.0-preview.20</FujuPlatformPackageVersion>
+    <FujuPlatformPackageVersion>0.1.0-preview.29</FujuPlatformPackageVersion>
   </PropertyGroup>
 
   <Import Project="Sdk.targets" Sdk="Fuju.Sdk" />

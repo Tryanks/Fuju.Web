@@ -323,6 +323,9 @@ internal sealed unsafe class WebAccessibility : IPlatformAccessibility
     {
         var mirror = new Mirror(element);
         (mirror.Tag, mirror.Role, mirror.InputType) = MapRole(element.Role, element.Level);
+        // The nearest field gets first claim on a native input. An editor drawn by Fuju can contain
+        // another editor in an inline object, and only that inner editor has a native input.
+        CollectChildren(mirror, element.Children, focusedElementId, matcher, ref announcement);
         if (IsFieldRole(element.Role))
         {
             if (matcher.TryMatch(element) is { } field)
@@ -354,7 +357,6 @@ internal sealed unsafe class WebAccessibility : IPlatformAccessibility
             mirror.Role = "group"; // a generic element cannot be named
         }
 
-        CollectChildren(mirror, element.Children, focusedElementId, matcher, ref announcement);
         return mirror;
     }
 

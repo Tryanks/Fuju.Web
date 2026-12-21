@@ -448,6 +448,41 @@ def compose(app, steps, commit):
     }""", [steps, commit])
 
 
+def verify_inline_field(app):
+    """A field with an inline button uses the browser's hidden input. The mirror exposes the text and the button."""
+    page = app.page
+    field = '[data-fuju-testid="tf-message"]'
+    mirror = '.fuju-a11y [role="textbox"][data-testid="tf-message"]'
+
+    def expect_value(value):
+        page.wait_for_function("([sel, value]) => document.querySelector(sel)?.textContent === value",
+                               arg=[mirror, value], timeout=5000)
+
+    expect_value("@Ada")
+    assert not page.locator(field + ' [data-fuju-field]').count()
+    click_center(page, field, x_ratio=0.75)
+    page.wait_for_function("""() => document.activeElement.matches('textarea:not([data-fuju-field])')
+                              && !document.activeElement.readOnly""", timeout=5000)
+    compose(app, ["n", "ni"], "你")
+    expect_value("@Ada你")
+    page.keyboard.type("!")
+    expect_value("@Ada你!")
+    page.evaluate("""() => document.querySelector('.fuju-a11y [data-testid="tf-remove"]').click()""")
+    expect_value("你!")
+    if app.is_chromium:
+        # The paste key delivers a browser event. The editor's menu reads asynchronously after opening a popup.
+        page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+        page.evaluate("() => navigator.clipboard.writeText('ok')")
+        box = click_center(page, field, x_ratio=0.75)
+        page.wait_for_function("() => document.activeElement.matches('textarea:not([data-fuju-field])')")
+        page.keyboard.press("ControlOrMeta+v")
+        expect_value("你!ok")
+        page.mouse.click(box["x"] + box["width"] * 0.75, box["y"] + box["height"] / 2, button="right")
+        page.get_by_role("menuitem", name="Paste", exact=True).evaluate("item => item.click()", timeout=5000)
+        expect_value("你!okok")
+        page.context.clear_permissions()
+
+
 def verify_composition(app):
     """Text composed with an input method stays out of the bound value until it is committed, each commit is one edit
     and one undo step (Chromium, whose IME path the DevTools Protocol drives), Tab and Escape act as usual after it, and

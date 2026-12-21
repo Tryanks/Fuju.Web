@@ -59,7 +59,8 @@ public sealed partial class TextFieldsPage : Component
                     Row(
                         TextField(() => UpperText, v => UpperText = v.ToUpperInvariant())
                             .AccessibleName("Upper Case").Placeholder("Typed in capitals").Width(220).TestId("tf-upper"),
-                        Text(() => $"Upper=[{UpperText}]").TextStyle(FluentTextStyles.Caption).TestId("tf-upper-value")
+                        Text(() => $"Upper=[{UpperText}]").TextStyle(FluentTextStyles.Caption).TestId("tf-upper-value"),
+                        MessageField()
                     ).Gap(12).AlignItems(Align.Center)
                 ).Gap(14),
                 "textfields-card"),
@@ -81,6 +82,15 @@ public sealed partial class TextFieldsPage : Component
     {
         if (_second is { } second)
             second.IsEnabled = !second.IsEnabled;
+    }
+
+    private static TextEditorNode MessageField()
+    {
+        var draft = new InlineDocument(singleLine: true);
+        draft.TryReset(new InlineFragment(InlineSegment.FromToken(new InlineToken(1, "@Ada"))));
+        return TextField(draft, item => Button(item.Token.AlternativeText + " ×", () => item.TryRemove())
+                .AccessibleName("Remove " + item.Token.AlternativeText).Enabled(() => item.CanRemove).TestId("tf-remove"))
+            .AccessibleName("Message").Placeholder("Message").Width(280).TestId("tf-message");
     }
 
     private void ReadSelection()

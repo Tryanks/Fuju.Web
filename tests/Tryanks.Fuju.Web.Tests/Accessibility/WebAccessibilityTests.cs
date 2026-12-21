@@ -280,6 +280,23 @@ public sealed class WebAccessibilityTests
     }
 
     [TestMethod]
+    public void AnInlineEditorLeavesTheNativeFieldInsideItsTokenWithItsOwnName()
+    {
+        var draft = new InlineDocument();
+        draft.TryReset(new InlineFragment(InlineSegment.FromToken(new InlineToken(1, "@Ada"))));
+        JsonElement root = Serialize(() => UI.TextArea(draft, _ =>
+            UI.TextField("Ada").AccessibleName("Recipient").TestId("recipient"))
+            .AccessibleName("Message").TestId("message"),
+            places: tree => [Place(tree, "recipient", 7, "input", "text")]);
+
+        JsonElement message = ByTestId(root, "message");
+        Assert.AreEqual("textbox", Attr(message, "role"));
+        Assert.AreEqual("@Ada", message.GetProperty("text").GetString());
+        Assert.AreEqual("Recipient", FieldAttr(Field(root, 7), "aria-label"));
+        Assert.AreEqual("recipient", FieldAttr(Field(root, 7), "data-testid"));
+    }
+
+    [TestMethod]
     public void NamesANumberBoxsFieldWithTheNumberBoxsNameWhenItHasNoneOfItsOwn()
     {
         // A name given to a number box goes on its node, which the semantic tree exposes as a group around its field (the

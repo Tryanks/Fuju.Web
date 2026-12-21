@@ -64,7 +64,8 @@ macOS) and the BMP decoded by its decoder.
   a span. Synthetic-bold ligatures must be spans of their own, neither letter-spaced nor scaled (no synthetic-bold span
   without joined letters is scaled); each word of the synthetic-bold Arabic sample must be one span in the bundled
   Noto Sans Arabic, not letter-spaced, as wide before correction as the joined word and not as its isolated letters.
-- `verify_textfields.py <wwwroot>`: the native text fields: editing, programmatic text without echo, Tab between
+- `verify_textfields.py <wwwroot>` checks composition alongside an inline mention and removal through its accessible
+  button. For native text fields it checks editing, programmatic text without echo, Tab between
   fields and from the last field to a button without the window losing focus, keys typed right after Tab reaching the
   next field (on a served page while the connection is slowed), password reveal, multiline input and its own scrolling
   under the wheel, one named accessible text box per field, and the focus staying in the window when a focused field
