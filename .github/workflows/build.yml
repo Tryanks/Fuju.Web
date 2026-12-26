@@ -7,7 +7,7 @@
 #
 # The jobs: "Publish the Showcase" and "Build the served Showcase" build what the browser checks open and pass it on as
 # artifacts (tarred, which keeps the executable's mode); one job per browser runs the checks on the published Showcase
-# and one per browser those on a served page, each installing its own browser only; "Build and unit tests", "The served
+# and one per browser those on a served page, all using the same browser image. "Build and unit tests", "The served
 # Showcase as a Native AOT server" and "The package as an application consumes it" need nothing from another job. The
 # run fails when any job fails, and a check job whose build failed does not run.
 name: Build and test
@@ -125,6 +125,10 @@ jobs:
     name: Browser checks in ${{ matrix.browser }}
     needs: publish
     runs-on: ubuntu-24.04
+    # Keep the browsers and their system libraries together. The Python client must match PLAYWRIGHT_VERSION.
+    container: &browsers
+      image: mcr.microsoft.com/playwright/python:v1.65.3-noble@sha256:480ed4660a817474a498c4d4f8cd58871a6d4354e57aa048d8ed53c3f2cc17f6
+      options: --init --shm-size=1g
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -141,10 +145,8 @@ jobs:
       - name: Unpack the site
         run: tar -xf "$RUNNER_TEMP/showcase.tar"
 
-      - uses: ./.github/actions/playwright
-        with:
-          version: ${{ env.PLAYWRIGHT_VERSION }}
-          browser: ${{ matrix.browser }}
+      - name: Install the Playwright client
+        run: python -m pip install "playwright==$PLAYWRIGHT_VERSION"
 
       - name: Browser checks
         env:
@@ -174,6 +176,7 @@ jobs:
     name: Browser checks on a served page in ${{ matrix.browser }}
     needs: host
     runs-on: ubuntu-24.04
+    container: *browsers
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -195,10 +198,8 @@ jobs:
       - name: Unpack the application
         run: tar -xf "$RUNNER_TEMP/showcase-server.tar"
 
-      - uses: ./.github/actions/playwright
-        with:
-          version: ${{ env.PLAYWRIGHT_VERSION }}
-          browser: ${{ matrix.browser }}
+      - name: Install the Playwright client
+        run: python -m pip install "playwright==$PLAYWRIGHT_VERSION"
 
       # --estimated-text: the runner may lack fonts for some of the text the page's fonts lack, which the server then
       # estimates, so its natural width is not compared (as --bare-server did before).
