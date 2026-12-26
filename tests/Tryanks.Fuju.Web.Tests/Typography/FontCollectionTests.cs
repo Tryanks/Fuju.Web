@@ -29,23 +29,20 @@ public sealed class FontCollectionTests
         byte[] face = FontCollection.ExtractFace(collection, 0);
 
         Assert.AreEqual(tables, BinaryPrimitives.ReadUInt16BigEndian(face.AsSpan(4)));
-        CollectionAssert.AreEqual(Tables(font), Tables(face));
-        CollectionAssert.AreEqual(font, FontCollection.ExtractFace(font, 0), "a single font comes back as it is");
-    }
-
-    private static List<string> Tables(byte[] font)
-    {
-        var list = new List<string>();
-        int tables = BinaryPrimitives.ReadUInt16BigEndian(font.AsSpan(4));
         for (int t = 0; t < tables; t++)
         {
-            ReadOnlySpan<byte> record = font.AsSpan(12 + t * 16, 16);
-            uint tag = BinaryPrimitives.ReadUInt32BigEndian(record);
-            int offset = (int)BinaryPrimitives.ReadUInt32BigEndian(record[8..]);
-            int length = (int)BinaryPrimitives.ReadUInt32BigEndian(record[12..]);
-            list.Add(tag.ToString("X8", System.Globalization.CultureInfo.InvariantCulture) + ":" + Convert.ToHexString(font.AsSpan(offset, length)));
+            int record = 12 + t * 16;
+            Assert.IsTrue(font.AsSpan(record, 4).SequenceEqual(face.AsSpan(record, 4)), $"table {t} tag");
+            Assert.IsTrue(Table(font, record).SequenceEqual(Table(face, record)), $"table {t} data");
         }
 
-        return list;
+        Assert.IsTrue(font.AsSpan().SequenceEqual(FontCollection.ExtractFace(font, 0)), "a single font comes back as it is");
+    }
+
+    private static ReadOnlySpan<byte> Table(byte[] font, int record)
+    {
+        int offset = (int)BinaryPrimitives.ReadUInt32BigEndian(font.AsSpan(record + 8));
+        int length = (int)BinaryPrimitives.ReadUInt32BigEndian(font.AsSpan(record + 12));
+        return font.AsSpan(offset, length);
     }
 }

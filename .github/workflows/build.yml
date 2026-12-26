@@ -45,21 +45,29 @@ jobs:
       - name: Install the .NET WebAssembly workload and the Native AOT toolchain
         run: |
           dotnet workload install wasm-tools
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends clang zlib1g-dev
+          if ! command -v clang >/dev/null || ! pkg-config --exists zlib; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends clang zlib1g-dev
+          fi
 
       - name: Build
         run: dotnet build Tryanks.Fuju.Web.slnx
 
       - name: Unit tests (JIT)
-        run: dotnet test --project tests/Tryanks.Fuju.Web.Tests/Tryanks.Fuju.Web.Tests.csproj
+        shell: bash
+        run: |
+          dotnet test --project tests/Tryanks.Fuju.Web.Tests/Tryanks.Fuju.Web.Tests.csproj --no-build --no-ansi 2>&1 | tee "$RUNNER_TEMP/test.log"
+          grep -Eq '^[[:space:]]*skipped:[[:space:]]*0[[:space:]]*$' "$RUNNER_TEMP/test.log" || { echo "::error::Skipped tests are forbidden on CI"; exit 1; }
 
       - name: The page's frame reader against the frames the tests wrote
         run: node tools/verify/check_frame_reader.mjs
 
       - name: Unit tests (Native AOT)
+        shell: bash
         run: |
           dotnet publish tests/Tryanks.Fuju.Web.Tests/Tryanks.Fuju.Web.Tests.csproj -c Release -r linux-x64
-          artifacts/publish/Tryanks.Fuju.Web.Tests/release_linux-x64/Tryanks.Fuju.Web.Tests
+          artifacts/publish/Tryanks.Fuju.Web.Tests/release_linux-x64/Tryanks.Fuju.Web.Tests --no-ansi 2>&1 | tee "$RUNNER_TEMP/aot.log"
+          grep -Eq '^[[:space:]]*skipped:[[:space:]]*0[[:space:]]*$' "$RUNNER_TEMP/aot.log" || { echo "::error::Skipped tests are forbidden on CI"; exit 1; }
 
   publish:
     name: Publish the Showcase
@@ -142,15 +150,25 @@ jobs:
         env:
           BROWSER: ${{ matrix.browser }}
         run: |
+          # Each check starts its own browser and serves the same read-only site on a free port.
+          # Run both full tours alongside the focused checks and report failures from either group.
           site=artifacts/publish/Showcase/release/wwwroot
-          for check in verify_all verify_text verify_textfields verify_frames verify_accessibility; do
+          (
+            python tools/verify/verify_all.py "$site" --browser "$BROWSER" &&
+            python tools/verify/verify_all.py "$site" --browser "$BROWSER" --content-hint verify
+          ) > "$RUNNER_TEMP/tours.log" 2>&1 &
+          tours=$!
+          result=0
+          for check in verify_text verify_textfields verify_frames verify_accessibility; do
             echo "::group::$check in $BROWSER"
-            python tools/verify/$check.py "$site" --browser "$BROWSER"
+            python tools/verify/$check.py "$site" --browser "$BROWSER" || result=1
             echo "::endgroup::"
           done
-          echo "::group::verify_all in $BROWSER, the sinks verifying what they keep"
-          python tools/verify/verify_all.py "$site" --browser "$BROWSER" --content-hint verify
+          wait "$tours" || result=1
+          echo "::group::verify_all in $BROWSER, with and without content verification"
+          cat "$RUNNER_TEMP/tours.log"
           echo "::endgroup::"
+          exit "$result"
 
   served:
     name: Browser checks on a served page in ${{ matrix.browser }}
@@ -212,8 +230,12 @@ jobs:
         with:
           global-json-file: global.json
 
-      - name: Install the Native AOT toolchain
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang zlib1g-dev
+      - name: Check the Native AOT toolchain
+        run: |
+          if ! command -v clang >/dev/null || ! pkg-config --exists zlib; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends clang zlib1g-dev
+          fi
 
       - name: Publish the served Showcase for linux-x64
         run: |
