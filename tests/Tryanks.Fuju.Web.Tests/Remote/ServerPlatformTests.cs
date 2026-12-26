@@ -57,6 +57,8 @@ public sealed class ServerPlatformTests
         try
         {
             Assert.IsTrue(ran.WaitOne(s_wait));
+            // The ready callback can signal before the loop starts waiting for work.
+            Assert.IsTrue(SpinWait.SpinUntil(() => (thread.ThreadState & ThreadState.WaitSleepJoin) != 0, s_wait));
             // Leave the server idle long enough to catch a loop that polls for frames.
             Thread.Sleep(500);
             Assert.AreEqual(0, platform.Wakeups);
