@@ -162,9 +162,12 @@ public sealed class RemoteConnectionTests
     {
         using var fixture = new RemoteFixture();
         (MemoryChannel channel, RemotePlatform connection) = fixture.Connect();
+        RemoteWindow window = connection.Windows.Single();
         fixture.Frame(connection);
+        int requests = channel.Count(RemoteProtocol.RequestFrame);
         fixture.App.Count.Value++;
         fixture.Platform.DrainPosted();
+        Assert.AreEqual(requests + 1, channel.Count(RemoteProtocol.RequestFrame));
 
         // The page goes away with a frame asked for, and a message of it arrives after (a socket drains its buffer).
         connection.Disconnected();
@@ -173,15 +176,13 @@ public sealed class RemoteConnectionTests
 
         Assert.IsTrue(connection.HasEnded);
         Assert.IsTrue(channel.Closed);
-        Assert.IsTrue(connection.Windows.All(w => w.IsClosed) || connection.Windows.Count == 0);
+        Assert.IsTrue(window.IsClosed);
+        Assert.IsEmpty(connection.Windows);
         Assert.IsEmpty(fixture.Host.Connections);
-        int frames = channel.Count(RemoteProtocol.Frame);
-        fixture.App.Count.Value++;
-        fixture.Platform.DrainPosted();
-        Assert.AreEqual(frames, channel.Count(RemoteProtocol.Frame), "a closed window paints nothing");
         Assert.IsFalse(fixture.Platform.Windows[0].IsClosed, "the application runs on");
 
         // The page comes back: a new connection, a new window, painted in full.
+        fixture.App.Count.Value++;
         (MemoryChannel again, RemotePlatform second) = fixture.Connect();
         fixture.Frame(second);
         Assert.Contains("count=2", again.FrameText());

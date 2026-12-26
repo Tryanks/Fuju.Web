@@ -246,14 +246,7 @@ public sealed class RemoteServicesTests
             RemoteWindow window = server.Host.Connections[0].Windows.Single();
 
             server.Dispose();
-            string? bye = null;
-            for (byte[]? message; bye is null && (message = ReadServerMessage(stream)) is not null;)
-            {
-                if (message[0] == RemoteProtocol.Bye)
-                    bye = ByeReason(message);
-            }
-
-            Assert.AreEqual("The application stopped serving this page.", bye);
+            Assert.AreEqual("The application stopped serving this page.", ReadBye(stream));
             RemoteBrowserServerTests.Pump(fixture, () => window.IsClosed);
             Assert.AreEqual(0, server.ConnectionCount);
         }

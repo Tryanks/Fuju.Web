@@ -18,7 +18,7 @@ public sealed class WebFontCatalogTests
         catalog.AddFaceForTest(new FontFaceInfo(0, "Roboto", "Roboto", 400, Italic: true, IsVariable: false), "mem://roboto-italic.ttf");
         catalog.AddFaceForTest(new FontFaceInfo(0, "Georgia", "Georgia", 400, Italic: false, IsVariable: false), "mem://georgia.ttf");
         catalog.AddFaceForTest(new FontFaceInfo(0, "JetBrains Mono", "JetBrains Mono", 400, Italic: false, IsVariable: false), "mem://jbmono.ttf", isMonospace: true);
-        catalog.AddFaceForTest(new FontFaceInfo(0, "Emoji", "Emoji", 400, Italic: false, IsVariable: false), "mem://emoji.ttf", hasColourGlyphs: true);
+        catalog.AddFaceForTest(new FontFaceInfo(0, "Twemoji", "Twemoji", 400, Italic: false, IsVariable: false), "mem://emoji.ttf", hasColourGlyphs: true);
 
         Assert.IsTrue(catalog.Match("Roboto", 700, italic: false, out FaceMatch bold));
         Assert.AreEqual("mem://roboto-bold.ttf", bold.Path);
@@ -28,23 +28,18 @@ public sealed class WebFontCatalogTests
         Assert.AreEqual("mem://roboto-italic.ttf", italic.Path);
         Assert.IsTrue(italic.Italic);
 
-        Assert.IsTrue(catalog.Match("sans-serif", 400, italic: false, out FaceMatch sans));
-        Assert.AreEqual("Roboto", sans.Family);
+        string Family(string? name)
+        {
+            Assert.IsTrue(catalog.Match(name, 400, italic: false, out FaceMatch face), name ?? "default");
+            return face.Family;
+        }
 
-        Assert.IsTrue(catalog.Match("system-ui", 400, italic: false, out FaceMatch sys));
-        Assert.AreEqual("Roboto", sys.Family);
-
-        Assert.IsTrue(catalog.Match("serif", 400, italic: false, out FaceMatch serif));
-        Assert.AreEqual("Georgia", serif.Family);
-
-        Assert.IsTrue(catalog.Match("monospace", 400, italic: false, out FaceMatch mono));
-        Assert.AreEqual("JetBrains Mono", mono.Family);
-
-        Assert.IsTrue(catalog.Match("emoji", 400, italic: false, out FaceMatch emoji));
-        Assert.AreEqual("Emoji", emoji.Family);
-
+        Assert.AreEqual("Roboto", Family("sans-serif"));
+        Assert.AreEqual("Roboto", Family("system-ui"));
+        Assert.AreEqual("Georgia", Family("serif"));
+        Assert.AreEqual("JetBrains Mono", Family("monospace"));
+        Assert.AreEqual("Twemoji", Family("emoji"));
+        Assert.AreEqual("Roboto", Family(null));
         Assert.IsFalse(catalog.Match("MissingFontFamily", 400, italic: false, out _));
-        Assert.IsTrue(catalog.Match(null, 400, italic: false, out FaceMatch fallback));
-        Assert.AreEqual("Roboto", fallback.Family);
     }
 }

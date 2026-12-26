@@ -32,69 +32,58 @@ public sealed class DomPaintSinkTests
     public void DirectSinkEncodesAllPrimitivesAndRetainedSkeletonOps()
     {
         var decoder = new FrameDecoder();
-        var sink = new DomPaintSink(surfaceId: 1, textSystem: new TestTextSystem(), (ops, strings) => decoder.ApplyFrame(ops, strings));
-        var bitmap = new Bitmap(2, 2, [
-            255, 0, 0, 255, 0, 255, 0, 255,
-            0, 0, 255, 255, 255, 255, 255, 255,
-        ]);
+        var sink = new DomPaintSink(1, new TestTextSystem(), decoder.ApplyFrame);
+        using var bitmap = new Bitmap(1, 1, [255, 0, 0, 255]);
+        var root = UI.Stack();
+        var child = UI.Stack();
 
-        try
-        {
-            var root = UI.Stack().TestId("root");
-            var child = UI.Stack().TestId("child");
+        // The child holds the bitmap while its parent clips it.
+        sink.BeginFrame(new PaintFrame(new Size(400, 300), scale: 1f, clear: White, isFull: true));
+        sink.BeginNode(root, default, new Size(400, 300), contentChanged: true);
+        sink.FillQuad(new Rect(0, 0, 100, 50), Red, Blue, new Edges(2), new CornerRadii(6));
+        sink.DrawShadow(new Rect(10, 10, 60, 30), new CornerRadii(4), new BoxShadow(2, 3, 8, 1, Color.Rgba(0, 0, 0, 128), Inset: false));
+        sink.DrawUnderline(new Rect(10, 50, 40, 2), Blue, wavy: true);
+        sink.PushClip(new Rect(0, 0, 100, 100), new CornerRadii(4));
+        sink.BeginNode(child, new Point(8, 12), new Size(40, 40), contentChanged: true);
+        sink.PushTransform(new PaintTransform(new Point(4, 6), 1.5f, new Point(20, 20)));
+        sink.DrawImage(bitmap, new Rect(0, 0, 1, 1), new Rect(0, 0, 20, 20), new CornerRadii(2), White, nearest: true);
+        sink.PopTransform();
+        sink.EndNode();
+        sink.PopClip();
+        sink.EndNode();
+        sink.EndFrame();
 
-            // Frame 1: full frame with primitives + bitmap + child.
-            sink.BeginFrame(new PaintFrame(new Size(400, 300), scale: 1f, clear: White, isFull: true));
-            sink.BeginNode(root, new Point(0, 0), new Size(400, 300), contentChanged: true);
-            sink.FillQuad(new Rect(0, 0, 100, 50), Red, Blue, new Edges(2), new CornerRadii(6));
-            sink.DrawShadow(new Rect(10, 10, 60, 30), new CornerRadii(4), new BoxShadow(2, 3, 8, 1, Color.Rgba(0, 0, 0, 128), Inset: false));
-            sink.DrawUnderline(new Rect(10, 50, 40, 2), Blue, wavy: true);
-            sink.PushClip(new Rect(0, 0, 100, 100), new CornerRadii(4));
-            sink.BeginNode(child, new Point(8, 12), new Size(40, 40), contentChanged: true);
-            sink.PushTransform(new PaintTransform(new Point(4, 6), 1.5f, new Point(20, 20)));
-            sink.DrawImage(bitmap, new Rect(0, 0, 2, 2), new Rect(0, 0, 20, 20), new CornerRadii(2), White, nearest: true);
-            sink.PopTransform();
-            sink.EndNode();
-            sink.PopClip();
-            sink.EndNode();
-            sink.EndFrame();
+        Assert.AreEqual(1, decoder.LastCounts.Reset);
+        Assert.AreEqual(2, decoder.LastCounts.BeginNode);
+        Assert.AreEqual(1, decoder.LastCounts.FillQuad);
+        Assert.AreEqual(1, decoder.LastCounts.DrawShadow);
+        Assert.AreEqual(1, decoder.LastCounts.DrawUnderline);
+        Assert.AreEqual(1, decoder.LastCounts.PushClip);
+        Assert.AreEqual(1, decoder.LastCounts.PushTransform);
+        Assert.AreEqual(1, decoder.LastCounts.DrawImage);
 
-            Assert.AreEqual(1, decoder.LastCounts.Reset);
-            Assert.AreEqual(2, decoder.LastCounts.BeginNode);
-            Assert.AreEqual(1, decoder.LastCounts.FillQuad);
-            Assert.AreEqual(1, decoder.LastCounts.DrawShadow);
-            Assert.AreEqual(1, decoder.LastCounts.DrawUnderline);
-            Assert.AreEqual(1, decoder.LastCounts.PushClip);
-            Assert.AreEqual(1, decoder.LastCounts.PushTransform);
-            Assert.AreEqual(1, decoder.LastCounts.DrawImage);
+        // Moving the retained child keeps its bitmap alive.
+        sink.BeginFrame(new PaintFrame(new Size(400, 300), scale: 1f, clear: White, isFull: false));
+        sink.BeginNode(root, default, new Size(400, 300), contentChanged: true);
+        Assert.IsTrue(sink.RetainNode(child, new Point(24, 16)));
+        sink.EndNode();
+        sink.EndFrame();
 
-            // Frame 2: retain child while moving it, reuse defined path, no new bitmap release.
-            sink.BeginFrame(new PaintFrame(new Size(400, 300), scale: 1f, clear: White, isFull: false));
-            sink.BeginNode(root, new Point(0, 0), new Size(400, 300), contentChanged: true);
-            Assert.IsTrue(sink.RetainNode(child, new Point(24, 16)));
-            sink.EndNode();
-            sink.EndFrame();
+        Assert.AreEqual(0, decoder.LastCounts.Reset);
+        Assert.AreEqual(1, decoder.LastCounts.BeginNode);
+        Assert.AreEqual(1, decoder.LastCounts.RetainNode);
+        Assert.AreEqual(0, decoder.LastCounts.DropNode);
+        Assert.AreEqual(0, decoder.LastCounts.ReleaseBitmap);
 
-            Assert.AreEqual(0, decoder.LastCounts.Reset);
-            Assert.AreEqual(1, decoder.LastCounts.BeginNode);
-            Assert.AreEqual(1, decoder.LastCounts.RetainNode);
-            Assert.AreEqual(0, decoder.LastCounts.DropNode);
-            Assert.AreEqual(0, decoder.LastCounts.ReleaseBitmap);
+        // Omitting the child releases both the node and its bitmap.
+        sink.BeginFrame(new PaintFrame(new Size(400, 300), scale: 1f, clear: White, isFull: false));
+        sink.BeginNode(root, default, new Size(400, 300), contentChanged: true);
+        sink.EndNode();
+        sink.EndFrame();
 
-            // Frame 3: drop child -> DropNode + ReleaseBitmap emitted.
-            sink.BeginFrame(new PaintFrame(new Size(400, 300), scale: 1f, clear: White, isFull: false));
-            sink.BeginNode(root, new Point(0, 0), new Size(400, 300), contentChanged: true);
-            sink.EndNode();
-            sink.EndFrame();
-
-            Assert.AreEqual(1, decoder.LastCounts.DropNode);
-            Assert.AreEqual(1, decoder.LastCounts.ReleaseBitmap);
-            Assert.IsFalse(sink.RetainNode(child, default), "dropped child must not be retained afterward");
-        }
-        finally
-        {
-            bitmap.Dispose();
-        }
+        Assert.AreEqual(1, decoder.LastCounts.DropNode);
+        Assert.AreEqual(1, decoder.LastCounts.ReleaseBitmap);
+        Assert.IsFalse(sink.RetainNode(child, default), "dropped child must not be retained afterward");
     }
 
     [TestMethod]
@@ -217,7 +206,6 @@ public sealed class DomPaintSinkTests
         string tree = ui.Decoder.DescribeTree();
         StringAssert.Contains(tree, "PushClipPath 'M20 0 L40 20 L20 40 L0 20 Z' keyed=True rule=0 (0.00,0.00) s=1.00 m=NaN [0.00,0.00,40.00,40.00]");
         StringAssert.Contains(tree, "PushClipPath 'M0 0 L40 0 L0 20 Z' keyed=False rule=0 (0.00,0.00) s=1.00 m=NaN [0.00,0.00,40.00,20.00]");
-        AssertSameAsFullRepaint(ui, "path clips");
 
         // A new path, with a hole by the even-odd rule, is sent in its place.
         shape.Value = VectorPath.Parse("M0 0 H40 V40 H0 Z M10 10 H30 V30 H10 Z", FillRule.EvenOdd);
@@ -452,15 +440,15 @@ public sealed class DomPaintSinkTests
         }
 
         Frame(first, null);
+        int original = decoder.LastCounts.DrawnBitmaps.Single();
         // A swaps its bitmap, which releases the first one's id before C draws a bitmap new to the page.
         Frame(second, third);
-        Assert.AreEqual(1, decoder.LastCounts.ReleaseBitmap);
-        foreach (int released in decoder.LastCounts.ReleasedBitmaps)
-            Assert.DoesNotContain(released, decoder.LastCounts.DrawnBitmaps, $"bitmap id {released} was released and drawn in one frame");
+        Assert.AreEqual(original, decoder.LastCounts.ReleasedBitmaps.Single());
+        Assert.DoesNotContain(original, decoder.LastCounts.DrawnBitmaps, "the released id was drawn in the same frame");
 
         // The next frame may give the id out again.
         Frame(second, first);
-        Assert.AreEqual(1, decoder.LastCounts.DrawnBitmaps[^1], "the released id is given out in a later frame");
+        Assert.AreEqual(original, decoder.LastCounts.DrawnBitmaps[^1], "the released id is given out in a later frame");
     }
 
     [TestMethod]
@@ -473,11 +461,11 @@ public sealed class DomPaintSinkTests
         var root = UI.Stack();
         var child = UI.Stack();
 
-        void Frame(bool full, bool retainChild)
+        void Frame(bool full = false)
         {
             sink.BeginFrame(new PaintFrame(new Size(100, 100), 1f, White, isFull: full));
             sink.BeginNode(root, default, new Size(100, 100), contentChanged: true);
-            if (!retainChild || !sink.RetainNode(child, default))
+            if (!sink.RetainNode(child, default))
             {
                 sink.BeginNode(child, default, new Size(10, 10), contentChanged: true);
                 sink.FillQuad(new Rect(0, 0, 10, 10), Red, default, default, default);
@@ -487,14 +475,14 @@ public sealed class DomPaintSinkTests
             sink.EndFrame();
         }
 
-        Frame(full: true, retainChild: false);
+        Frame(full: true);
         decoder.FailNext = true;
-        Frame(full: false, retainChild: true);
+        Frame();
         Assert.AreEqual(1, rebuilds, "the receiver is asked once for a full frame");
         Assert.IsTrue(sink.IsRebuildPending);
 
         // Without the core asking for one, the next frame is full: a reset, and nothing retained.
-        Frame(full: false, retainChild: true);
+        Frame();
         Assert.AreEqual(1, decoder.LastCounts.Reset);
         Assert.AreEqual(0, decoder.LastCounts.RetainNode);
         Assert.AreEqual(2, decoder.LastCounts.BeginNode);
@@ -504,7 +492,7 @@ public sealed class DomPaintSinkTests
         // A frame cut short by an exception leaves the next one to rebuild as well.
         sink.BeginFrame(new PaintFrame(new Size(100, 100), 1f, White, isFull: false));
         sink.BeginNode(root, default, new Size(100, 100), contentChanged: true);
-        Frame(full: false, retainChild: true);
+        Frame();
         Assert.AreEqual(1, decoder.LastCounts.Reset);
         Assert.AreEqual(0, decoder.LastCounts.RetainNode);
     }

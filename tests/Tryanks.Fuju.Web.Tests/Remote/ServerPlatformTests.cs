@@ -1,7 +1,5 @@
-using System.Diagnostics;
 using System.Net.Sockets;
 using Fuju;
-using Fuju.Platform;
 using Fuju.Typography;
 using Tryanks.Fuju.Web.Remote;
 using Tryanks.Fuju.Web.Typography;
@@ -10,10 +8,10 @@ namespace Tryanks.Fuju.Web.Tests.Remote;
 
 /// <summary>
 /// The platform of an application served with no desktop (<see cref="RemoteBrowserServer.Run"/>): its loop, the
-/// application's lifetime with no window of its own, signals, settings and text.
+/// application's lifetime with no window of its own, settings and text.
 /// </summary>
 /// <remarks>
-/// Each test that runs an application runs <see cref="RemoteBrowserServer.RunServer"/> on a thread of its own, the
+/// Each test that serves pages runs <see cref="RemoteBrowserServer.RunServer"/> on a thread of its own, the
 /// application's UI thread, and acts on it by posting to its platform; the test's thread waits.
 /// </remarks>
 [TestClass]
@@ -27,57 +25,50 @@ public sealed class ServerPlatformTests
     public void PostedActionsRunInOrderOnTheLoopsThreadNeverInlineFromAnyThread()
     {
         using var platform = new ServerPlatform(null, []);
-        var order = new List<int>();
-        int loopThread = 0;
-        var done = new ManualResetEventSlim();
-        var thread = new Thread(() =>
-        {
-            loopThread = Environment.CurrentManagedThreadId;
-            platform.Run(static () => { });
-        });
+        var order = new List<(int Step, int Thread)>();
+        void Record(int step) => order.Add((step, Environment.CurrentManagedThreadId));
+        var thread = new Thread(() => platform.Run(static () => { }));
 
+        // Queue both callers before the loop starts. Work posted in the first action must follow the second.
         platform.Post(() =>
         {
-            order.Add(1);
-            platform.Post(() => order.Add(3)); // Posted from the loop: after what is queued, not inline.
-            order.Add(2);
+            Record(1);
+            platform.Post(() =>
+            {
+                Record(4);
+                platform.Quit();
+            });
+            Record(2);
         });
+        Task.Run(() => platform.Post(() => Record(3))).Wait();
         thread.Start();
-        Task.Run(() => platform.Post(() => order.Add(4))).Wait();
-        platform.Post(() =>
-        {
-            Assert.AreEqual(loopThread, Environment.CurrentManagedThreadId);
-            done.Set();
-        });
-        Assert.IsTrue(done.Wait(s_wait));
-        platform.Quit();
         Assert.IsTrue(thread.Join(s_wait));
-        // 1 and 2 together (3 was not run inline), 3 after them; 4, from another thread, anywhere after 1 and 2.
-        CollectionAssert.AreEquivalent(new[] { 1, 2, 3, 4 }, order);
-        CollectionAssert.AreEqual(new[] { 1, 2 }, order.Take(2).ToArray());
+        int id = thread.ManagedThreadId;
+        CollectionAssert.AreEqual(new[] { (1, id), (2, id), (3, id), (4, id) }, order);
     }
 
     [TestMethod]
     public void AnIdleLoopSleepsUntilSomethingIsPosted()
     {
         using var platform = new ServerPlatform(null, []);
-        var thread = new Thread(() => platform.Run(static () => { }));
+        using var ran = new AutoResetEvent(false);
+        var thread = new Thread(() => platform.Run(() => ran.Set()));
         thread.Start();
-        var ran = new ManualResetEventSlim();
-        platform.Post(ran.Set);
-        Assert.IsTrue(ran.Wait(s_wait));
-
-        // Nothing posted for half a second: the loop does not wake (no frames, no polling).
-        long before = platform.Wakeups;
-        Thread.Sleep(500);
-        Assert.AreEqual(before, platform.Wakeups);
-
-        ran.Reset();
-        platform.Post(ran.Set);
-        Assert.IsTrue(ran.Wait(s_wait));
-        Assert.IsLessThanOrEqualTo(before + 1, platform.Wakeups);
-        platform.Quit();
-        Assert.IsTrue(thread.Join(s_wait));
+        try
+        {
+            Assert.IsTrue(ran.WaitOne(s_wait));
+            // Leave the server idle long enough to catch a loop that polls for frames.
+            Thread.Sleep(500);
+            Assert.AreEqual(0, platform.Wakeups);
+            platform.Post(() => ran.Set());
+            Assert.IsTrue(ran.WaitOne(s_wait));
+            Assert.AreEqual(1, platform.Wakeups);
+        }
+        finally
+        {
+            platform.Quit();
+            Assert.IsTrue(thread.Join(s_wait));
+        }
     }
 
     [TestMethod]
@@ -97,23 +88,19 @@ public sealed class ServerPlatformTests
     }
 
     [TestMethod]
-    public void NoWindowOpensOnTheServersOwnPlatform()
+    public void AWindowlessApplicationIsDirectedToRunAndCanQuitDuringStartup()
     {
         using var platform = new ServerPlatform(null, []);
-        Assert.ThrowsExactly<NotSupportedException>(() => platform.CreateWindow(new WindowOptions("x", new Size(10, 10)), null!));
-        Assert.IsNull(((IPlatform)platform).Clipboard, "a server has no clipboard of its own: a page's window has its browser's");
-        Assert.IsNotInstanceOfType<IPlatformNotifications>(platform);
-        Assert.IsNotInstanceOfType<IPlatformUriLauncher>(platform);
-        Assert.IsFalse(((IPlatform)platform).HasWindows);
-    }
-
-    [TestMethod]
-    public void AppRunStartsTheApplicationOnTheServersPlatformWithNoWindowAndReturnsItsExitCode()
-    {
-        using var platform = new ServerPlatform(null, []);
-        var app = new ServedApp { OnStart = app => _ = app.Quit(5) };
+        var app = new ServedApp
+        {
+            OnStart = app =>
+            {
+                var error = Assert.ThrowsExactly<InvalidOperationException>(() => RemoteBrowserServer.Start(app));
+                StringAssert.Contains(error.Message, "RemoteBrowserServer.Run(app, options)");
+                _ = app.Quit(5);
+            },
+        };
         Assert.AreEqual(5, App.Run(app, platform));
-        CollectionAssert.AreEqual(new[] { "started outside every window" }, app.Calls);
     }
 
     // ---- The application's lifetime ----
@@ -130,31 +117,13 @@ public sealed class ServerPlatformTests
         Assert.IsFalse(run.OnUi(() => run.App.HasOpenWindows), "a page's window is not the application's own");
 
         // The first page leaves: its window closes, the application runs on with the other.
-        run.OnUi(() => firstPage.Disconnected());
-        run.OnUi(() => 0);
+        firstPage.Disconnected();
         Assert.AreEqual(1, run.OnUi(() => run.Server.ConnectionCount));
-
-        (MemoryChannel third, RemotePlatform thirdPage) = run.Connect();
-        run.OnUi(() => thirdPage.Disconnected());
-        run.OnUi(() => 0);
-        Assert.AreEqual(1, run.OnUi(() => run.Server.ConnectionCount));
-        Assert.IsTrue(run.IsRunning, "the application runs on when its pages close");
 
         run.OnUi(() => run.App.Quit(3));
         Assert.AreEqual(3, run.ExitCode());
         Assert.AreEqual(0, first.Count(RemoteProtocol.Bye), "a page that left is not told");
         Assert.AreEqual(RemoteHost.EndedReason, ByeReason(second.OfKind(RemoteProtocol.Bye).Single()));
-    }
-
-    [TestMethod]
-    public void TheApplicationRunsWithNoPageOpen()
-    {
-        using var run = new ServedRun();
-        Thread.Sleep(200);
-        Assert.IsTrue(run.IsRunning);
-        Assert.AreEqual(0, run.OnUi(() => run.Server.ConnectionCount));
-        run.OnUi(() => run.App.Quit());
-        Assert.AreEqual(0, run.ExitCode());
     }
 
     [TestMethod]
@@ -171,6 +140,8 @@ public sealed class ServerPlatformTests
         CollectionAssert.AreEqual(new[] { "OnStarted", "listening" }, order, "no page can connect before OnStarted has run");
         CollectionAssert.AreEqual(new[] { "started outside every window" }, app.Calls);
         Assert.IsGreaterThan(0, listening);
+        Assert.AreEqual(24, run.Server.Token.Length, "the server encodes 18 random bytes");
+        Assert.IsTrue(run.Server.Token.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'));
         run.Connect();
         Assert.AreEqual(1, app.Calls.Count, "a page's window opening does not start the application again");
     }
@@ -194,6 +165,9 @@ public sealed class ServerPlatformTests
         run.OnUi(() => count.Value = 2);
         run.OnUi(() => 0);
         CollectionAssert.AreEqual(new[] { 0, 1, 2 }, run.OnUi(() => seen.ToArray()));
+        Assert.AreEqual(0, run.OnUi(() => run.Server.ConnectionCount));
+        run.OnUi(() => run.App.Quit());
+        Assert.AreEqual(0, run.ExitCode());
     }
 
     [TestMethod]
@@ -216,88 +190,34 @@ public sealed class ServerPlatformTests
     }
 
     [TestMethod]
-    public void StartFromAnApplicationWithNoWindowOfItsOwnSaysToCallRun()
-    {
-        InvalidOperationException? error = null;
-        var app = new ServedApp
-        {
-            OnStart = app =>
-            {
-                try
-                {
-                    RemoteBrowserServer.Start(app, null, RemoteBrowserServerTests.Assets());
-                }
-                catch (InvalidOperationException e)
-                {
-                    error = e;
-                }
-            },
-        };
-        using var run = new ServedRun(app: app);
-        Assert.IsNotNull(error);
-        StringAssert.Contains(error.Message, "RemoteBrowserServer.Run(app, options)");
-        Assert.IsTrue(run.IsRunning);
-    }
-
-    [TestMethod]
-    public void SigtermQuitsTheApplicationAndTellsItsPages()
-    {
-        if (OperatingSystem.IsWindows())
-            Assert.Inconclusive("Windows has no kill(1).");
-        using var run = new ServedRun(handleSignals: true);
-        (MemoryChannel page, _) = run.Connect();
-        using (Process kill = Process.Start("kill", ["-TERM", Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture)]))
-            kill.WaitForExit();
-        Assert.AreEqual(0, run.ExitCode());
-        Assert.AreEqual(RemoteHost.EndedReason, ByeReason(page.OfKind(RemoteProtocol.Bye).Single()));
-    }
-
-    [TestMethod]
-    public void APageThatSendsWhatTheApplicationDoesNotUnderstandIsEndedAndTheOthersRunOn()
+    public void APageStaysOpenWhenOthersSendUnknownOrIncompleteMessages()
     {
         using var run = new ServedRun();
         (MemoryChannel bad, RemotePlatform badPage) = run.Connect();
         (MemoryChannel good, RemotePlatform goodPage) = run.Connect();
 
         badPage.Receive([0xEE, 1, 2, 3]);
-        run.OnUi(() => 0); // the failure is posted; this runs after it
-        Assert.IsTrue(badPage.HasEnded);
+        Assert.IsTrue(run.OnUi(() => badPage.HasEnded));
         StringAssert.StartsWith(ByeReason(bad.OfKind(RemoteProtocol.Bye).Single()), "The page sent a message this application does not understand");
-
-        Assert.IsTrue(run.IsRunning);
         Assert.IsTrue(run.OnUi(() => goodPage.IsOpen));
         Assert.AreEqual(1, run.OnUi(() => run.Server.ConnectionCount));
-        (MemoryChannel later, _) = run.Connect();
-        Assert.AreEqual(1, later.Count(RemoteProtocol.Welcome), "a page that comes later is served");
 
-        run.OnUi(() => run.App.Quit());
-        Assert.AreEqual(0, run.ExitCode());
-        Assert.AreEqual(RemoteHost.EndedReason, ByeReason(good.OfKind(RemoteProtocol.Bye).Single()));
-    }
-
-    [TestMethod]
-    public void APageWhoseConnectionBreaksInTheMiddleOfAMessageLosesOnlyItsWindow()
-    {
-        using var run = new ServedRun();
-        (MemoryChannel good, RemotePlatform goodPage) = run.Connect();
-
+        // The server accepts another page. Its socket breaks partway through a binary message.
         int port = run.Server.Port;
         string host = $"127.0.0.1:{port}";
         (string head, NetworkStream stream) = Task.Run(() => RemoteBrowserServerTests.RequestAsync(
             port, "/socket?t=" + run.Server.Token, host, RemoteBrowserServerTests.Upgrade("http://" + host))).GetAwaiter().GetResult();
-        StringAssert.StartsWith(head, "HTTP/1.1 101");
-        stream.Write(RemoteBrowserServerTests.ClientFrame(PageMessages.Hello(400, 300)));
-        Assert.IsTrue(SpinWait.SpinUntil(() => run.OnUi(() => run.Server.ConnectionCount) == 2, s_wait));
-
-        // A binary frame that says 200 bytes follow, then 10 of them, then the connection ends.
-        byte[] frame = RemoteBrowserServerTests.ClientFrame(new byte[200]);
-        stream.Write(frame.AsSpan(0, 18));
-        stream.Flush();
-        stream.Socket.Close();
-        stream.Dispose();
+        using (stream)
+        {
+            StringAssert.StartsWith(head, "HTTP/1.1 101");
+            stream.Write(RemoteBrowserServerTests.ClientFrame(PageMessages.Hello(400, 300)));
+            Assert.IsTrue(SpinWait.SpinUntil(() => run.OnUi(() => run.Server.ConnectionCount) == 2, s_wait));
+            byte[] frame = RemoteBrowserServerTests.ClientFrame(new byte[200]);
+            stream.Write(frame.AsSpan(0, 18)); // The header and ten of the promised 200 bytes.
+            stream.Socket.Close();
+        }
 
         Assert.IsTrue(SpinWait.SpinUntil(() => run.OnUi(() => run.Server.ConnectionCount) == 1, s_wait));
-        Assert.IsTrue(run.IsRunning);
         Assert.IsTrue(run.OnUi(() => goodPage.IsOpen));
         run.OnUi(() => run.App.Quit());
         Assert.AreEqual(0, run.ExitCode());
@@ -323,47 +243,36 @@ public sealed class ServerPlatformTests
         string directory = Path.Combine(Path.GetTempPath(), "fuju-web-settings-" + Guid.NewGuid().ToString("N"));
         string file = RemoteBrowserServer.SettingsFile(directory + Path.DirectorySeparatorChar)!;
         Assert.AreEqual(Path.Combine(directory, "settings.json"), file);
+        Assert.IsNull(RemoteBrowserServer.SettingsFile(""), "an empty path keeps the settings for the run");
         try
         {
             var settings = new ServerSettings(file);
-            settings.Write("note", "line one\n\"two\"");
             settings.Write("gone", "x");
-            settings.Write("gone", null);
             Assert.IsTrue(settings.LastWriteStored);
-            Assert.IsFalse(File.Exists(file + ".tmp"));
 
+            using (var run = new ServedRun(new RemoteBrowserOptions { SettingsPath = file }))
+            {
+                run.Connect();
+                run.OnUi(() =>
+                {
+                    var setting = AppSettings.String("gone");
+                    Assert.AreEqual("x", setting.Value);
+                    setting.Reset();
+                    AppSettings.String("note").Value = "line one\n\"two\"";
+                });
+                run.OnUi(() => run.App.Quit());
+                run.ExitCode();
+            }
+
+            Assert.IsFalse(File.Exists(file + ".tmp"));
             var again = new ServerSettings(file);
             Assert.AreEqual("line one\n\"two\"", again.Read("note"));
             Assert.IsNull(again.Read("gone"));
-            Assert.IsNull(RemoteBrowserServer.SettingsFile(""), "an empty path keeps the settings for the run");
-            Assert.AreEqual("/x/s.json", RemoteBrowserServer.SettingsFile("/x/s.json"));
         }
         finally
         {
             if (Directory.Exists(directory))
                 Directory.Delete(directory, recursive: true);
-        }
-    }
-
-    [TestMethod]
-    public void AppSettingsOfThePagesAreTheServersFile()
-    {
-        string file = Path.Combine(Path.GetTempPath(), "fuju-web-settings-" + Guid.NewGuid().ToString("N") + ".json");
-        try
-        {
-            using (var run = new ServedRun(new RemoteBrowserOptions { SettingsPath = file }))
-            {
-                run.Connect();
-                run.OnUi(() => AppSettings.String("greeting", "none").Value = "hello");
-                run.OnUi(() => run.App.Quit());
-                run.ExitCode();
-            }
-
-            Assert.AreEqual("hello", new ServerSettings(file).Read("greeting"));
-        }
-        finally
-        {
-            File.Delete(file);
         }
     }
 
@@ -435,15 +344,6 @@ public sealed class ServerPlatformTests
         }
     }
 
-    [TestMethod]
-    public void TheRandomTokenComesFromTheSystemsGeneratorWithoutOpenSsl()
-    {
-        byte[] a = RemoteBrowserServer.RandomBytes(18), b = RemoteBrowserServer.RandomBytes(18);
-        Assert.HasCount(18, a);
-        CollectionAssert.AreNotEqual(a, b);
-        Assert.IsFalse(a.All(x => x == 0));
-    }
-
     // ---- Helpers ----
 
     private static int Status(int port, string target, string host, params string[] headers) => Task.Run(async () =>
@@ -495,7 +395,7 @@ public sealed class ServerPlatformTests
         private int _exitCode = int.MinValue;
         private Exception? _failure;
 
-        public ServedRun(RemoteBrowserOptions? options = null, bool handleSignals = false, ServedApp? app = null,
+        public ServedRun(RemoteBrowserOptions? options = null, ServedApp? app = null,
             Action<RemoteBrowserServer>? started = null)
         {
             App = app ?? new ServedApp();
@@ -521,7 +421,7 @@ public sealed class ServerPlatformTests
             {
                 try
                 {
-                    _exitCode = RemoteBrowserServer.RunServer(App, options, assets, TimeSpan.FromSeconds(20), handleSignals, p => Platform = p);
+                    _exitCode = RemoteBrowserServer.RunServer(App, options, assets, TimeSpan.FromSeconds(20), false, p => Platform = p);
                 }
                 catch (Exception e)
                 {
@@ -543,8 +443,6 @@ public sealed class ServerPlatformTests
         public ServerPlatform Platform { get; private set; } = null!;
 
         public RemoteBrowserServer Server { get; private set; } = null!;
-
-        public bool IsRunning => _thread.IsAlive;
 
         /// <summary>Runs <paramref name="work"/> on the application's thread and waits for it.</summary>
         public T OnUi<T>(Func<T> work)

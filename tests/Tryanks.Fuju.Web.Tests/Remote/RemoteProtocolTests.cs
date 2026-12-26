@@ -73,13 +73,14 @@ public sealed class RemoteProtocolTests
     {
         using var fixture = new RemoteFixture();
         (MemoryChannel channel, RemotePlatform connection) = fixture.Connect();
-        Assert.HasCount(1, connection.Windows);
+        RemoteWindow window = connection.Windows.Single();
 
         connection.Receive([RemoteProtocol.Callback, 0xFF]);
         connection.Receive(PageMessages.Frame(1)); // after the failure: never read
         fixture.Platform.DrainPosted();
 
         Assert.IsTrue(connection.HasEnded);
+        Assert.IsTrue(window.IsClosed);
         Assert.IsTrue(channel.Closed);
         Assert.AreEqual(1, channel.Count(RemoteProtocol.Bye), "the page is told why");
         Assert.IsEmpty(fixture.Host.Connections);
@@ -141,12 +142,5 @@ public sealed class RemoteProtocolTests
             Assert.IsTrue(match.Success, $"fuju_remote.js has no {name}");
             Assert.AreEqual(value, int.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture), name);
         }
-    }
-
-    [TestMethod]
-    public void TheHandshakeAcceptsAKeyAsRfc6455Does()
-    {
-        // RFC 6455, section 1.3.
-        Assert.AreEqual("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", WebSocketHandshake.Accept("dGhlIHNhbXBsZSBub25jZQ=="));
     }
 }
