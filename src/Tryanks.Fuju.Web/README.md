@@ -21,7 +21,7 @@ Import `Fuju.Sdk` around `<RuntimeIdentifier>browser-wasm</RuntimeIdentifier>` a
 
   <PropertyGroup Condition="'$(RuntimeIdentifier)' == 'browser-wasm'">
     <FujuPlatformPackage>Tryanks.Fuju.Web</FujuPlatformPackage>
-    <FujuPlatformPackageVersion>0.1.0-preview.29</FujuPlatformPackageVersion>
+    <FujuPlatformPackageVersion>0.1.0-preview.38</FujuPlatformPackageVersion>
   </PropertyGroup>
 
   <Import Project="Sdk.targets" Sdk="Fuju.Sdk" />
