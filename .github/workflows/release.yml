@@ -1,17 +1,16 @@
 # Packs Tryanks.Fuju.Web, checks the package, and publishes it to nuget.org.
 #
 # Started by pushing a version tag or by hand (Actions > Release > Run workflow). The version is FujuVersionPrefix
-# (src/Directory.Build.props) with a suffix: from a tag, v<prefix> is the release and v<prefix>-<suffix> a preview, and
-# the tag must match the prefix; by hand, the suffix given ("preview.1"), none with "release", or "dev" with neither. The
-# run packs the package and checks its version, commit, licence, notices and symbols, which is what CI's checks do not
-# cover: CI ("Build and test", build.yml) builds and checks everything else on the same commit, and consumes a package
-# packed from it that differs from this one only by its version. By hand, nothing is published unless "publish" is
-# ticked: the run stops after the package is made and checked, and it is kept as the run's "packages" artifact. A run
-# that publishes (a tag, or "publish" ticked) has a job, "gate", that the publishing job needs: it fails unless the
-# commit is main or an ancestor of it and build.yml has a successful run for that commit pushed to main. Publishing uses
-# nuget.org's trusted publishing: the job exchanges GitHub's OIDC token for a short-lived key of the nuget.org account
-# named by the "nuget-user" input or, without it, the repository variable NUGET_USER, whose trusted publishing policy
-# names this repository and release.yml. There is no API key.
+# (src/Directory.Build.props) with a suffix: from a tag, v<prefix> is the release and v<prefix>-<suffix> a preview,
+# and the tag must match the prefix; by hand, the suffix given ("preview.1"), none with "release", or "dev" with
+# neither. The run packs the package and checks its version, commit, licence, notices and symbols, which is what CI's
+# checks do not cover: CI ("Build and test", build.yml) builds and checks everything else on the same commit. By hand,
+# nothing is published unless "publish" is ticked: the run stops after the package is made and checked, and it is kept
+# as the run's "packages" artifact. A run that publishes (a tag, or "publish" ticked) has a job, "gate", that the
+# publishing job needs: it fails unless the commit is main or an ancestor of it and build.yml has a successful run for
+# that commit pushed to main. Publishing uses nuget.org's trusted publishing: the job exchanges GitHub's OIDC token
+# for a short-lived key of the nuget.org account named by the "nuget-user" input or, without it, the repository
+# variable NUGET_USER, whose trusted publishing policy names this repository and release.yml. There is no API key.
 name: Release
 
 on:

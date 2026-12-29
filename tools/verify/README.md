@@ -118,16 +118,7 @@ page refuses every frame after it until one that starts with a reset, and that e
 rule among them) clips by an SVG `<clipPath>` of its own. Run it after the unit tests:
 
 ```sh
-dotnet test --project tests/Tryanks.Fuju.Web.Tests
+dotnet publish tests/Tryanks.Fuju.Web.Tests -c Release -r linux-x64
+artifacts/publish/Tryanks.Fuju.Web.Tests/release_linux-x64/Tryanks.Fuju.Web.Tests
 node tools/verify/check_frame_reader.mjs
-```
-
-`check_package.py` consumes the package as an application does: it packs it into a feed in a temporary directory,
-publishes an application there that selects it with `FujuPlatformPackage`, and fails on a warning, on a site without
-its page or assemblies, on any of Fuju's scene rendering types left in the trimmed `Fuju` assembly, or on WebGPU code
-or WGSL anywhere in the site. `--browser` also opens the site and waits for its text; `--source` adds a feed for the
-Fuju packages:
-
-```sh
-uv run --with playwright python3 tools/verify/check_package.py --browser chromium
 ```

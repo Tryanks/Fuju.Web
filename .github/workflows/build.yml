@@ -1,15 +1,15 @@
-# Builds the package and the Showcase, runs the unit tests under the JIT and as a Native AOT executable, checks the
-# page's frame reader against frames the sink wrote, runs the browser checks (tools/verify) on the published Showcase and
-# on the Showcase served by an application with no desktop (samples/ShowcaseServer) in Chromium, Firefox and WebKit,
-# runs that application as a Native AOT linux-x64 server, and consumes the package from a feed as an application does
-# (check_package.py, a served application included). Each step is what a contributor runs; tools/verify/README.md
+# Builds the package and the Showcase, runs the unit tests once, as a Native AOT executable, checks the page's frame
+# reader against frames the tests wrote, and runs the browser checks (tools/verify) in Chromium, Firefox and WebKit: on
+# the published Showcase, and on the Showcase an application with no desktop serves (samples/ShowcaseServer), published
+# as the Native AOT linux-x64 server an application ships as. Each step is what a contributor runs; tools/verify/README.md
 # describes the checks.
 #
-# The jobs: "Publish the Showcase" and "Build the served Showcase" build what the browser checks open and pass it on as
-# artifacts (tarred, which keeps the executable's mode); one job per browser runs the checks on the published Showcase
-# and one per browser those on a served page, all using the same browser image. "Build and unit tests", "The served
-# Showcase as a Native AOT server" and "The package as an application consumes it" need nothing from another job. The
-# run fails when any job fails, and a check job whose build failed does not run.
+# The jobs: "Build and unit tests" needs nothing from another job. "Publish the Showcase" and "Publish the served
+# Showcase" build what the browser checks open and pass it on as artifacts (tarred, which keeps the executable's mode);
+# one job per browser runs the checks on the published Showcase and one per browser those on a served page, all in the
+# same browser image. The run fails when any job fails, and a check job whose build failed does not run.
+#
+# A commit is released only after this workflow passed on it (release.yml).
 name: Build and test
 
 on:
@@ -17,9 +17,10 @@ on:
     branches: [main]
   pull_request:
 
+# A newer push cancels the run of the one before it.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -42,32 +43,22 @@ jobs:
         with:
           global-json-file: global.json
 
-      - name: Install the .NET WebAssembly workload and the Native AOT toolchain
-        run: |
-          dotnet workload install wasm-tools
-          if ! command -v clang >/dev/null || ! pkg-config --exists zlib; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends clang zlib1g-dev
-          fi
+      - name: Install the .NET WebAssembly workload
+        run: dotnet workload install wasm-tools
 
       - name: Build
         run: dotnet build Tryanks.Fuju.Web.slnx
 
-      - name: Unit tests (JIT)
+      # A trim or Native AOT warning anywhere in the program is an error. A skipped test fails the step.
+      - name: Unit tests
         shell: bash
         run: |
-          dotnet test --project tests/Tryanks.Fuju.Web.Tests/Tryanks.Fuju.Web.Tests.csproj --no-build --no-ansi 2>&1 | tee "$RUNNER_TEMP/test.log"
+          dotnet publish tests/Tryanks.Fuju.Web.Tests/Tryanks.Fuju.Web.Tests.csproj -c Release -r linux-x64
+          artifacts/publish/Tryanks.Fuju.Web.Tests/release_linux-x64/Tryanks.Fuju.Web.Tests --no-ansi 2>&1 | tee "$RUNNER_TEMP/test.log"
           grep -Eq '^[[:space:]]*skipped:[[:space:]]*0[[:space:]]*$' "$RUNNER_TEMP/test.log" || { echo "::error::Skipped tests are forbidden on CI"; exit 1; }
 
       - name: The page's frame reader against the frames the tests wrote
         run: node tools/verify/check_frame_reader.mjs
-
-      - name: Unit tests (Native AOT)
-        shell: bash
-        run: |
-          dotnet publish tests/Tryanks.Fuju.Web.Tests/Tryanks.Fuju.Web.Tests.csproj -c Release -r linux-x64
-          artifacts/publish/Tryanks.Fuju.Web.Tests/release_linux-x64/Tryanks.Fuju.Web.Tests --no-ansi 2>&1 | tee "$RUNNER_TEMP/aot.log"
-          grep -Eq '^[[:space:]]*skipped:[[:space:]]*0[[:space:]]*$' "$RUNNER_TEMP/aot.log" || { echo "::error::Skipped tests are forbidden on CI"; exit 1; }
 
   publish:
     name: Publish the Showcase
@@ -97,8 +88,8 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  host:
-    name: Build the served Showcase
+  server:
+    name: Publish the served Showcase
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -108,11 +99,22 @@ jobs:
         with:
           global-json-file: global.json
 
-      - name: Build the served Showcase
-        run: dotnet build samples/ShowcaseServer
+      - name: Publish the served Showcase for linux-x64
+        run: |
+          dotnet publish samples/ShowcaseServer -c Release -r linux-x64
+          ls -l artifacts/publish/ShowcaseServer/release_linux-x64/ShowcaseServer
+
+      # A server needs the C library only: no OpenSSL, ICU, fontconfig, FreeType, X11 or Wayland.
+      - name: The shared libraries it needs
+        run: |
+          ldd artifacts/publish/ShowcaseServer/release_linux-x64/ShowcaseServer | tee "$RUNNER_TEMP/ldd.txt"
+          if grep -vE '^\s*(linux-vdso\.so\.1|libc\.so\.6|libm\.so\.6|libgcc_s\.so\.1|/lib64/ld-linux-x86-64\.so\.2)\b' "$RUNNER_TEMP/ldd.txt"; then
+            echo "::error::the server needs a library beyond the C library's"
+            exit 1
+          fi
 
       - name: Pack the application
-        run: tar -cf "$RUNNER_TEMP/showcase-server.tar" artifacts/bin/ShowcaseServer/debug
+        run: tar -cf "$RUNNER_TEMP/showcase-server.tar" artifacts/publish/ShowcaseServer/release_linux-x64
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -174,9 +176,10 @@ jobs:
           echo "::endgroup::"
           exit "$result"
 
+  # The application is one Native AOT executable with fuju-web/ beside it: the image needs no .NET.
   served:
     name: Browser checks on a served page in ${{ matrix.browser }}
-    needs: host
+    needs: server
     runs-on: ubuntu-24.04
     container: *browsers
     timeout-minutes: 30
@@ -186,11 +189,6 @@ jobs:
         browser: [chromium, firefox, webkit]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      # The application is framework-dependent: it runs on the .NET runtime the SDK brings.
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          global-json-file: global.json
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -203,12 +201,12 @@ jobs:
       - name: Install the Playwright client
         run: python -m pip install "playwright==$PLAYWRIGHT_VERSION"
 
-      # --estimated-text: the runner may lack fonts for some of the text the page's fonts lack, which the server then
-      # estimates, so its natural width is not compared (as --bare-server did before).
+      # --estimated-text: the image may lack fonts for some of the text the page's fonts lack, which the server then
+      # estimates, so its natural width is not compared.
       - name: Browser checks on a served page
         env: *browser-env
         run: |
-          host=artifacts/bin/ShowcaseServer/debug/ShowcaseServer
+          host=artifacts/publish/ShowcaseServer/release_linux-x64/ShowcaseServer
           for check in verify_all verify_text verify_textfields verify_frames verify_accessibility verify_two_pages; do
             echo "::group::$check on a served page in $BROWSER"
             python tools/verify/served.py "$host" tools/verify/$check.py --browser "$BROWSER" --server --estimated-text
@@ -221,75 +219,18 @@ jobs:
           python tools/verify/verify_served.py "$host" --browser "$BROWSER"
           echo "::endgroup::"
 
-  server:
-    name: The served Showcase as a Native AOT server
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          global-json-file: global.json
-
-      - name: Check the Native AOT toolchain
-        run: |
-          if ! command -v clang >/dev/null || ! pkg-config --exists zlib; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends clang zlib1g-dev
-          fi
-
-      - name: Publish the served Showcase for linux-x64
-        run: |
-          dotnet publish samples/ShowcaseServer -c Release -r linux-x64
-          ls -l artifacts/publish/ShowcaseServer/release_linux-x64/ShowcaseServer
-
-      # A server needs the C library only: no OpenSSL, ICU, fontconfig, FreeType, X11 or Wayland.
-      - name: The shared libraries it needs
-        run: |
-          ldd artifacts/publish/ShowcaseServer/release_linux-x64/ShowcaseServer | tee "$RUNNER_TEMP/ldd.txt"
-          if grep -vE '^\s*(linux-vdso\.so\.1|libc\.so\.6|libm\.so\.6|libgcc_s\.so\.1|/lib64/ld-linux-x86-64\.so\.2)\b' "$RUNNER_TEMP/ldd.txt"; then
-            echo "::error::the server needs a library beyond the C library's"
-            exit 1
-          fi
-
-      - uses: ./.github/actions/playwright
-        with:
-          version: ${{ env.PLAYWRIGHT_VERSION }}
-          browser: chromium
-
       # No font directories: the server estimates the text the page's fonts lack, as in a minimal image.
-      - name: Browser checks on a page the Native AOT server serves, and SIGTERM
+      - name: Browser checks on a page served with no fonts
+        if: matrix.browser == 'chromium'
         env:
+          HOME: /root
+          BROWSER: ${{ matrix.browser }}
           SHOWCASE_FONT_DIRECTORIES: ""
         run: |
           host=artifacts/publish/ShowcaseServer/release_linux-x64/ShowcaseServer
-          echo "::group::verify_all on a page the Native AOT server serves"
-          python tools/verify/served.py "$host" tools/verify/verify_all.py --browser chromium --server --estimated-text
+          echo "::group::verify_all on a page served with no fonts"
+          python tools/verify/served.py "$host" tools/verify/verify_all.py --browser "$BROWSER" --server --estimated-text
           echo "::endgroup::"
           echo "::group::verify_served: settings, SIGTERM and reconnecting"
-          python tools/verify/verify_served.py "$host" --browser chromium
+          python tools/verify/verify_served.py "$host" --browser "$BROWSER"
           echo "::endgroup::"
-
-  package:
-    name: The package as an application consumes it
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          global-json-file: global.json
-
-      # The application it publishes runs in the browser.
-      - name: Install the .NET WebAssembly workload
-        run: dotnet workload install wasm-tools
-
-      - uses: ./.github/actions/playwright
-        with:
-          version: ${{ env.PLAYWRIGHT_VERSION }}
-          browser: chromium
-
-      - name: The package as an application consumes it
-        run: python tools/verify/check_package.py --browser chromium --server

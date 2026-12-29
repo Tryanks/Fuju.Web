@@ -7,10 +7,9 @@ message is one imperative line.
 
 Two GitHub Actions workflows build, verify and release the package; what runs there is what you run here.
 `.github/workflows/build.yml` runs on every push to `main` and every pull request; `.github/workflows/release.yml` packs,
-checks and publishes. CI runs in jobs: one publishes the Showcase and one builds `samples/ShowcaseServer`, each browser
-runs the browser checks in a job of its own on the published Showcase and in another on a served page, and the build
-with the unit tests, the served Showcase as a Native AOT linux-x64 server and the package's consumption by an
-application run beside them.
+checks and publishes. CI runs in jobs: one builds the solution and runs the unit tests, one publishes the Showcase and
+one publishes `samples/ShowcaseServer` as the Native AOT linux-x64 server an application ships as, and each browser runs
+the browser checks in a job of its own on the published Showcase and in another on a page that server serves.
 
 ## What you need
 
@@ -28,14 +27,15 @@ from nuget.org only, so the pinned version must be one published there.
 
 ```sh
 dotnet build Tryanks.Fuju.Web.slnx
-dotnet test --project tests/Tryanks.Fuju.Web.Tests/Tryanks.Fuju.Web.Tests.csproj
-node tools/verify/check_frame_reader.mjs
 dotnet publish tests/Tryanks.Fuju.Web.Tests/Tryanks.Fuju.Web.Tests.csproj -c Release -r linux-x64
 artifacts/publish/Tryanks.Fuju.Web.Tests/release_linux-x64/Tryanks.Fuju.Web.Tests
+node tools/verify/check_frame_reader.mjs
 ```
 
-The second and last lines run the unit tests under the JIT and as a Native AOT executable (use your system's RID). The
-frame reader check reads the frames the unit tests wrote with the page's own JavaScript, so it runs after them.
+The unit tests run once, as a Native AOT executable (use your system's RID): the form the package's code ships in.
+`dotnet test --project tests/Tryanks.Fuju.Web.Tests` runs them under the JIT, which is quicker while working on one;
+CI does not. The frame reader check reads the frames the unit tests wrote with the page's own JavaScript, so it runs
+after them.
 
 The unit tests shape and draw text with HarfRust through Fuju's native library, which carries HarfRust on macOS,
 Windows and Linux.
@@ -58,43 +58,32 @@ each in all three. `tools/verify/README.md` describes what each one checks.
 
 The same scripts check the Showcase served by an application, each against an application started afresh by
 `served.py`. CI serves it from `samples/ShowcaseServer`, the application served with no desktop
-(`RemoteBrowserServer.Run`) that users copy: `--server` says the page's images are decoded by Fuju's own decoders, so
-the BMP sample is not checked, and `--estimated-text` (on a machine without the fonts the text the page's fonts lack is
-measured in) that its natural width is not compared. `samples/ShowcaseDesktop` is the same with a desktop window, whose
-system's text system and decoder the checks then also cover (`tools/verify/README.md`):
+(`RemoteBrowserServer.Run`) that users copy, published as a Native AOT executable (use your system's RID): `--server`
+says the page's images are decoded by Fuju's own decoders, so the BMP sample is not checked, and `--estimated-text` (on
+a machine without the fonts the text the page's fonts lack is measured in) that its natural width is not compared.
+`samples/ShowcaseDesktop` is the same with a desktop window, whose system's text system and decoder the checks then
+also cover (`tools/verify/README.md`):
 
 ```sh
-dotnet build samples/ShowcaseServer
-python3 tools/verify/served.py artifacts/bin/ShowcaseServer/debug/ShowcaseServer tools/verify/verify_all.py --browser chromium --server
-python3 tools/verify/served.py artifacts/bin/ShowcaseServer/debug/ShowcaseServer tools/verify/verify_text.py --browser chromium
-python3 tools/verify/served.py artifacts/bin/ShowcaseServer/debug/ShowcaseServer tools/verify/verify_two_pages.py --browser chromium
-python3 tools/verify/verify_served.py artifacts/bin/ShowcaseServer/debug/ShowcaseServer --browser chromium
+dotnet publish samples/ShowcaseServer -c Release -r linux-x64
+host=artifacts/publish/ShowcaseServer/release_linux-x64/ShowcaseServer
+python3 tools/verify/served.py $host tools/verify/verify_all.py --browser chromium --server --estimated-text
+python3 tools/verify/served.py $host tools/verify/verify_text.py --browser chromium --server --estimated-text
+python3 tools/verify/served.py $host tools/verify/verify_two_pages.py --browser chromium --server --estimated-text
+python3 tools/verify/verify_served.py $host --browser chromium
 ```
 
 `verify_served.py` starts the application itself, quits it (SIGTERM; `--quit stdin` for `samples/ShowcaseDesktop`),
 kills it and starts it again.
 
-CI also publishes the served Showcase as a Native AOT linux-x64 executable on an x64 runner, refuses it if `ldd` lists a
-library beyond the C library's, and serves the checks from it with no font directories:
+CI refuses the executable if `ldd` lists a library beyond the C library's, and in Chromium also serves the checks from
+it with no font directories, as a minimal image has none:
 
 ```sh
-dotnet publish samples/ShowcaseServer -c Release -r linux-x64
-ldd artifacts/publish/ShowcaseServer/release_linux-x64/ShowcaseServer
-SHOWCASE_FONT_DIRECTORIES= python3 tools/verify/served.py artifacts/publish/ShowcaseServer/release_linux-x64/ShowcaseServer tools/verify/verify_all.py --browser chromium --server --estimated-text
-SHOWCASE_FONT_DIRECTORIES= python3 tools/verify/verify_served.py artifacts/publish/ShowcaseServer/release_linux-x64/ShowcaseServer --browser chromium
+ldd $host
+SHOWCASE_FONT_DIRECTORIES= python3 tools/verify/served.py $host tools/verify/verify_all.py --browser chromium --server --estimated-text
+SHOWCASE_FONT_DIRECTORIES= python3 tools/verify/verify_served.py $host --browser chromium
 ```
-
-## The package as an application consumes it
-
-```sh
-python3 tools/verify/check_package.py --browser chromium --server
-```
-
-packs the package into a temporary feed and publishes an application outside the repository that selects it as the
-README says, then checks that the site trims Fuju's scene rendering away, carries no WebGPU code, and starts. `--source`
-adds a feed for the Fuju packages. `--desktop` also builds a desktop application that references the package plainly and serves its
-interface to browsers, and opens its page (it shows a window while it runs). `--server` also builds an application
-that serves browsers with no desktop as the README's project file has it, opens its page and ends it with SIGTERM.
 
 ## Releasing
 
@@ -109,10 +98,9 @@ pin one, or the pack stops (NU5104).
 2. Push the tag `v<version>`, such as `v0.1.0-preview.1`, on that commit. The run packs the package and checks its
    version, commit, licence, notices and symbols, and publishes it once its job `gate` has found the commit on `main`
    (or an ancestor of it) and a successful CI run of a push of that commit; a gate that fails before CI has passed is
-   run again with Re-run failed jobs. The run does not consume the package as an application again: CI did that on the
-   same commit, with a package that differs only by its version, which the run checks. Publishing uses nuget.org's
-   trusted publishing; there is no API key. The nuget.org account is the repository variable `NUGET_USER`; its trusted
-   publishing policy must name this repository and `release.yml`.
+   run again with Re-run failed jobs. Publishing uses nuget.org's trusted publishing; there is no API key. The
+   nuget.org account is the repository variable `NUGET_USER`; its trusted publishing policy must name this repository
+   and `release.yml`.
 3. Raise `FujuVersionPrefix` after a release.
 
 Actions > Release > Run workflow packs and checks the package of any commit, with the suffix (`preview.1`) or `release`

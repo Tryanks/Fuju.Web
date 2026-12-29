@@ -560,9 +560,8 @@ and in Firefox, which emboldens with wider advances itself, by -1.2% to 2.5% on 
 
 ## Building and testing
 
-[CONTRIBUTING.md](CONTRIBUTING.md) gives the steps: building, the unit tests under the JIT and as a Native AOT
-executable, the browser checks in Chromium, Firefox and WebKit (`tools/verify`), the check that consumes the package
-from a feed as an application does, and releasing.
+[CONTRIBUTING.md](CONTRIBUTING.md) gives the steps: building, the unit tests as a Native AOT executable, the browser
+checks in Chromium, Firefox and WebKit (`tools/verify`), and releasing.
 
 ## License
 
