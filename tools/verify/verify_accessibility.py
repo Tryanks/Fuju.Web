@@ -307,6 +307,8 @@ def main():
             page.keyboard.press("ArrowDown")
             settled(f"() => ({selected})() !== {before!r} && ({selected})().split(',').length === 1", "ArrowDown to select the next option once")
             check_focus("ArrowDown in the list box")
+            current = f"() => document.getElementById({mirror('a11y-fruits')}.getAttribute('aria-activedescendant'))?.textContent"
+            settled(f"() => ({current})() === ({selected})()", "the list box to name the selected option as its current one")
             assert focused_test_id() == "a11y-fruits" or page.evaluate("() => document.activeElement.getAttribute('role')") == "option", \
                 "the focus left the list box"
             scroll = "() => [document.scrollingElement.scrollTop, document.querySelector('.fuju-a11y').scrollTop]"

@@ -259,6 +259,9 @@ internal sealed unsafe class WebAccessibility : IPlatformAccessibility
         "spinbutton" or "textbox" or "searchbox" or "switch" or "grid" or "listbox" or "menu" or "menubar" or "radiogroup" or "tablist" or "tree" or
         "treegrid" or "row" or "toolbar" or "columnheader" or "rowheader" or "treeitem";
 
+    private static bool SupportsActiveDescendant(string? role) => role is "application" or "combobox" or "grid" or "group" or "listbox" or "menu" or "menubar" or
+        "radiogroup" or "row" or "searchbox" or "spinbutton" or "tablist" or "textbox" or "toolbar" or "tree" or "treegrid";
+
     // The roles whose name comes from their content (WAI-ARIA 1.2, "Name From: contents").
     private static bool NamedByContent(string? role) => role is "button" or "cell" or "checkbox" or "columnheader" or "gridcell" or "heading" or "link" or
         "menuitem" or "menuitemcheckbox" or "menuitemradio" or "option" or "radio" or "row" or "rowheader" or "switch" or "tab" or "tooltip" or "treeitem";
@@ -290,7 +293,10 @@ internal sealed unsafe class WebAccessibility : IPlatformAccessibility
         /// <summary>The element written for the one <see cref="AccessibleElement.Controls"/> names, or null.</summary>
         public Mirror? Controls;
 
-        /// <summary>Whether another element names this one (aria-controls), so that it is written with an id.</summary>
+        /// <summary>The element written for the item that is current while this one has the focus, or null.</summary>
+        public Mirror? ActiveDescendant;
+
+        /// <summary>Whether another element names this one (aria-controls, aria-activedescendant), so that it is written with an id.</summary>
         public bool Referenced;
 
         /// <summary>Whether it is a text field written as a plain element (no native field took its place).</summary>
@@ -538,17 +544,21 @@ internal sealed unsafe class WebAccessibility : IPlatformAccessibility
     private static void Relate(Mirror root, Mirror mirror, ref Dictionary<ulong, Mirror>? written)
     {
         if (mirror.Element.Controls is { } controlled)
-        {
-            written ??= Index(root, new Dictionary<ulong, Mirror>());
-            if (FirstWritten(controlled, written) is { } target && target != mirror)
-            {
-                mirror.Controls = target;
-                target.Referenced = true;
-            }
-        }
+            mirror.Controls = Refer(root, mirror, controlled, ref written);
+        if (SupportsActiveDescendant(mirror.Role) && mirror.Element.Related(SemanticRelation.ActiveDescendant) is [var active, ..])
+            mirror.ActiveDescendant = Refer(root, mirror, active, ref written);
 
         foreach (Mirror child in mirror.Children)
             Relate(root, child, ref written);
+    }
+
+    private static Mirror? Refer(Mirror root, Mirror mirror, AccessibleElement related, ref Dictionary<ulong, Mirror>? written)
+    {
+        written ??= Index(root, new Dictionary<ulong, Mirror>());
+        if (FirstWritten(related, written) is not { } target || target == mirror)
+            return null;
+        target.Referenced = true;
+        return target;
     }
 
     private static Dictionary<ulong, Mirror> Index(Mirror mirror, Dictionary<ulong, Mirror> written)
@@ -695,6 +705,8 @@ internal sealed unsafe class WebAccessibility : IPlatformAccessibility
             writer.WriteString("id", IdOf(mirror, windowId));
         if (mirror.Controls is { } controls)
             writer.WriteString("aria-controls", IdOf(controls, windowId));
+        if (mirror.ActiveDescendant is { } active)
+            writer.WriteString("aria-activedescendant", IdOf(active, windowId));
 
         // The name: the element's text where its role takes the name from its content (and nothing else is inside it)
         // or cannot be named (generic text, a paragraph), and a live region's (whose changes are announced from its

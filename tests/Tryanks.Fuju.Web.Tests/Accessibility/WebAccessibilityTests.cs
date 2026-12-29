@@ -396,6 +396,25 @@ public sealed class WebAccessibilityTests
     }
 
     [TestMethod]
+    public void NamesTheCurrentItemOfAListThatKeepsTheFocus()
+    {
+        // The list has the focus and its rows do not: aria-activedescendant names the current one, which need not be a
+        // selected one. A plain list has no such attribute (WAI-ARIA 1.2).
+        Node current = UI.Text("B").Role(SemanticRole.ListBoxOption).TestId("current");
+        Node item = UI.Text("C").Role(SemanticRole.ListItem).TestId("item");
+        JsonElement root = Serialize(() => UI.Column(
+            UI.Column(UI.Text("A").Role(SemanticRole.ListBoxOption), current)
+                .Role(SemanticRole.ListBox).Semantics(s => s.ActiveDescendant(current)).TestId("listbox"),
+            UI.Column(item).Role(SemanticRole.List).Semantics(s => s.ActiveDescendant(item)).TestId("list")));
+
+        string? active = Attr(ByTestId(root, "listbox"), "aria-activedescendant");
+        Assert.IsNotNull(active);
+        Assert.AreEqual(active, Attr(ByTestId(root, "current"), "id"));
+        Assert.IsNull(Attr(ByTestId(root, "list"), "aria-activedescendant"));
+        Assert.IsNull(Attr(ByTestId(root, "item"), "id"));
+    }
+
+    [TestMethod]
     public void PutsNavigationItemsInTheirListBoxTreeOrTabListAndASwitchSaysItsStateOnce()
     {
         NavigationEntry[] flat = [FluentUI.NavigationViewItem("home", "Home"), FluentUI.NavigationViewItem("music", "Music")];
