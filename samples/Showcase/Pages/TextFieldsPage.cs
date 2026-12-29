@@ -1,5 +1,6 @@
 using Fuju;
 using Fuju.Fluent;
+using Fuju.Platform;
 using static Fuju.UI;
 
 namespace Showcase;
@@ -23,6 +24,7 @@ public sealed partial class TextFieldsPage : Component
     [State] public partial int UserEditCount { get; set; }
     [State] public partial string PrimarySelection { get; set; } = "";
     [State] public partial int SelectionReads { get; set; }
+    [State] public partial TextInputPurpose PrimaryPurpose { get; set; } = TextInputPurpose.Text;
 
     protected override Node Build() =>
         Column(
@@ -34,7 +36,8 @@ public sealed partial class TextFieldsPage : Component
                         {
                             PrimaryText = v;
                             UserEditCount++;
-                        }).Header("Primary Input").AccessibleName("Primary Input").Placeholder("Type here").Width(220).TestId("tf-primary"),
+                        }).Header("Primary Input").AccessibleName("Primary Input").Placeholder("Type here").Width(220)
+                            .InputPurpose(() => PrimaryPurpose).TestId("tf-primary"),
                         _second = TextField(() => SecondText, v => SecondText = v)
                             .Header("Second Input").AccessibleName("Second Input").Placeholder("Tab target").Width(180).TestId("tf-second"),
                         PasswordBox(() => PasswordText, v => PasswordText = v)
@@ -48,7 +51,8 @@ public sealed partial class TextFieldsPage : Component
                         Button("Toggle Second", ToggleSecond).TestId("tf-toggle-second"),
                         Button("Read Selection", ReadSelection).TestId("tf-read-selection"),
                         Button("Save Note", () => SavedNote.Value = PrimaryText).TestId("tf-save-note"),
-                        Text(() => $"Selection={PrimarySelection}; Reads={SelectionReads}; Saved=[{SavedNote.Value}]")
+                        Button("Purpose", NextPurpose).TestId("tf-purpose"),
+                        Text(() => $"Selection={PrimarySelection}; Reads={SelectionReads}; Purpose={PrimaryPurpose}; Saved=[{SavedNote.Value}]")
                             .TextStyle(FluentTextStyles.Caption)
                             .TestId("tf-state")
                     ).Gap(12).AlignItems(Align.Center),
@@ -92,6 +96,14 @@ public sealed partial class TextFieldsPage : Component
                 .AccessibleName("Remove " + item.Token.AlternativeText).Enabled(() => item.CanRemove).TestId("tf-remove"))
             .AccessibleName("Message").Placeholder("Message").Width(280).TestId("tf-message");
     }
+
+    // The primary field's purpose: text, then an email address, then a number, then text again.
+    private void NextPurpose() => PrimaryPurpose = PrimaryPurpose switch
+    {
+        TextInputPurpose.Text => TextInputPurpose.Email,
+        TextInputPurpose.Email => TextInputPurpose.Number,
+        _ => TextInputPurpose.Text,
+    };
 
     private void ReadSelection()
     {

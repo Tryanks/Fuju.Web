@@ -18,7 +18,7 @@ public sealed class RemoteConnectionTests
         var desktop = new TestPlatform { Locale = new UiLocale("ja") };
         using var fixture = new RemoteFixture(content: () =>
         {
-            Node root = UI.Text(() => ControlStrings.Current.Paste);
+            Node root = UI.Text(() => UiLocale.Current.Language);
             roots.Add(root);
             return root;
         }, platform: desktop);
@@ -26,8 +26,8 @@ public sealed class RemoteConnectionTests
         (MemoryChannel second, RemotePlatform other) = fixture.Connect(locale: "en-US,24,en-US");
         fixture.Frame(connection);
         fixture.Frame(other);
-        Assert.Contains("Coller", first.FrameText());
-        Assert.Contains("Paste", second.FrameText());
+        Assert.Contains("fr-FR", first.FrameText());
+        Assert.Contains("en-US", second.FrameText());
         Assert.IsFalse(UiLocale.At(roots[1]).Use24HourClock);
         Assert.AreEqual("en-GB", UiLocale.At(roots[1]).Region);
         int sent = first.Sent.Count;
@@ -36,7 +36,7 @@ public sealed class RemoteConnectionTests
         connection.Receive([RemoteProtocol.Locale, .. Encoding.Unicode.GetBytes("de-DE,24,es-ES,fr")]);
         fixture.Platform.DrainPosted();
         fixture.Frame(connection);
-        Assert.Contains("Pegar", first.FrameText(sent));
+        Assert.Contains("es-ES", first.FrameText(sent));
         Assert.IsTrue(UiLocale.At(roots[1]).Use24HourClock);
         Assert.AreEqual("de-DE", UiLocale.At(roots[1]).Region);
         Assert.AreEqual("en-US", UiLocale.At(roots[2]).Language);

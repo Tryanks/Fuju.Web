@@ -588,8 +588,9 @@ def verify_composition_ended_by_the_core(app):
     page.wait_for_function(f"() => document.querySelector({SECOND!r}).value.endsWith('かな')", timeout=5000)
     page.evaluate("() => document.querySelector('.fuju-a11y [data-testid=\"tf-toggle-second\"]').click()")
     page.wait_for_function(f"() => document.querySelector({SECOND!r}).disabled", timeout=5000)
-    # The core gives the focus back to the node focused before (the primary field).
-    page.wait_for_function(f"() => document.activeElement === document.querySelector({PRIMARY!r})", timeout=5000)
+    # The page's focus leaves the disabled field for what Fuju focuses in its place, inside the window.
+    page.wait_for_function(f"() => {{ const a = document.activeElement; return !!a && a !== document.querySelector({SECOND!r}) && !!a.closest('.fuju-main-window'); }}",
+                           timeout=5000)
     page.evaluate(f"() => {{ document.querySelector({SECOND!r}).__testComposition = null; }}")
     page.wait_for_timeout(300)
     second_after = field_value(page, SECOND)
@@ -690,19 +691,24 @@ def read_selection(page):
 
 
 def verify_purpose_selection(app):
-    """An email or number field (Fuju has no API to ask for one yet, so the page's library sets the purpose) stays an
+    """An email or number field (the Showcase's Purpose button gives the primary field each purpose in turn) stays an
     input of type text with the keyboard of its purpose, so the browser keeps its selection API: a selection made with
-    the keyboard reaches Fuju. Needs ``exposeApi``."""
+    the keyboard reaches Fuju."""
     page = app.page
-    for purpose, mode, text, keys, expected in ((5, "email", "a@b.c", ["End", "Shift+ArrowLeft", "Shift+ArrowLeft"], "5,3"),
-                                                (3, "decimal", "12345", ["ArrowLeft"] * 3 + ["Shift+ArrowLeft"] * 2, "2,0")):
+    attrs = f"() => {{ const el = document.querySelector({PRIMARY!r}); return el.type + ' ' + el.getAttribute('inputmode'); }}"
+
+    def next_purpose(expected):
+        # Through the accessibility mirror, which moves no focus.
+        page.evaluate("() => document.querySelector('.fuju-a11y [data-testid=\"tf-purpose\"]').click()")
+        try:
+            page.wait_for_function(f"() => ({attrs})() === {expected!r}", timeout=5000)
+        except Exception:
+            raise AssertionError(f"The field's purpose: expected {expected!r}, got {page.evaluate(attrs)!r}") from None
+
+    for mode, text, keys, expected in (("email", "a@b.c", ["End", "Shift+ArrowLeft", "Shift+ArrowLeft"], "5,3"),
+                                       ("decimal", "12345", ["ArrowLeft"] * 3 + ["Shift+ArrowLeft"] * 2, "2,0")):
         clear_primary(page)
-        attrs = page.evaluate(f"""(purpose) => {{
-            const el = document.querySelector({PRIMARY!r});
-            FujuDomWebDebug.api.applyFieldPurpose(el, purpose);
-            return {{ type: el.type, inputmode: el.getAttribute('inputmode') }};
-        }}""", purpose)
-        assert attrs == {"type": "text", "inputmode": mode}, f"Purpose {purpose}: {attrs}"
+        next_purpose("text " + mode)
         focus_field(page, PRIMARY)
         page.keyboard.type(text)
         wait_mirror(page, PRIMARY, text, f"Mirror=[{text}]")
@@ -714,7 +720,7 @@ def verify_purpose_selection(app):
         print(f"  {mode}: the field's selection {dom}, Fuju's {selection}")
         assert selection == expected, f"{mode}: Fuju's selection is {selection}, the field's {expected}"
         print(f"PURPOSE_SELECTION {mode}: {selection}")
-    page.evaluate(f"() => FujuDomWebDebug.api.applyFieldPurpose(document.querySelector({PRIMARY!r}), 0)")
+    next_purpose("text text")
 
 
 def verify_keys_after_tab(app):

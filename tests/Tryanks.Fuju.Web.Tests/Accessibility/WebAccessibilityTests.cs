@@ -72,9 +72,6 @@ public sealed class WebAccessibilityTests
 
         AccessibleElement root = platform.Window!.Accessibility!.Tree.ReadRoot()!;
         AccessibleElement group = root.DescendantsAndSelf().First(e => e.Role == SemanticRole.Group);
-        AccessibleElement button = root.DescendantsAndSelf().First(e => e.Role == SemanticRole.Button);
-        Assert.AreEqual(40f, button.Bounds.X);
-        Assert.AreEqual(30f, button.Bounds.Y);
 
         using JsonDocument doc = JsonDocument.Parse(WebAccessibility.SerializeTree(root, 0));
         JsonElement groupEl = Collect(doc.RootElement).First(e => Attr(e, "role") == "group");

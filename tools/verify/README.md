@@ -50,10 +50,11 @@ it. Served by `samples/ShowcaseDesktop`, both are checked: the widths against th
 macOS) and the BMP decoded by its decoder.
 
 - `verify_all.py <wwwroot> [--screenshots-dir <dir>] [--content-hint verify]`: every Showcase tab: start-up without
-  presentation canvases, DOM text width and baseline, hover changing elements in place, buttons and toggles, native
-  text fields, the virtualized list under the wheel, menus, tooltips, a native text field in a flyout (typed into,
-  owned by its place in the mirror, and the focus back in the window when Escape closes it), dialogs, a secondary
-  window, vector and bitmap graphics, path clips (an even-odd ring, placed and scaled, its corners cut by a rounded clip inside it: the fill
+  presentation canvases, DOM text width and baseline, a change of the browser's language reaching Fuju, hover
+  changing elements in place, buttons, native text fields, the virtualized list under the wheel (the rows that leave
+  are gone from the page), menus, tooltips, a native text field in a flyout (typed into, owned by its place in the
+  mirror, and the focus back in the window when Escape closes it), a secondary window,
+  vector and bitmap graphics, path clips (an even-odd ring, placed and scaled, its corners cut by a rounded clip inside it: the fill
   shows on the ring only; a triangle mirrored in right-to-left layout; read from a screenshot), the Graphics tab's
   brushes, strokes, blending and transforms (read from a screenshot and the elements' styles), and the switch to the
   dark theme. With `--content-hint verify` the sinks also encode the content of every
@@ -74,8 +75,9 @@ macOS) and the BMP decoded by its decoder.
   text stays out of the bound value until committed, each commit is one edit (and, in Chromium, one undo step), Escape
   and Tab act as usual after one, a composition ended by the loss of focus leaves the field and the value agreeing,
   text the application sets during one ends it without the end being reported, and a field disabled during one agrees
-  with its value. Also: an email and a number field (their purpose set through the page's debug hook) report a
-  keyboard selection to Fuju; typing fast into a field whose binding rewrites every edit (upper case) keeps every
+  with its value. Also: an email and a number field (the primary field, given each purpose by the Showcase's Purpose
+  button) stay inputs of type text with their purpose's keyboard and report a keyboard selection to Fuju;
+  typing fast into a field whose binding rewrites every edit (upper case) keeps every
   letter in its place and ends with the rewritten text, on a served page with what the application sends held back 250
   ms meanwhile, and there letters typed after a click that empties a field stay in it; two letters typed inside
   "hello" as the application replaces it with "Programmatic 42", before the new text reaches the field, stay together
@@ -89,8 +91,9 @@ macOS) and the BMP decoded by its decoder.
   tree (Chromium's through the DevTools Protocol `Accessibility.getFullAXTree`) and from the mirror's DOM (in every
   browser): a toggle button is pressed, a check box checked, a selectable list a list box of options with one
   selected and a multiple-selection one `aria-multiselectable`; an announcement reaches a live region; a menu's
-  headers name its groups, with nothing but generic elements between; a calendar is a grid with row and column indexes
-  and its days as column headers; an open date picker names its popup with `aria-controls`, which resolves in the
+  headers name its groups, with nothing but generic elements between; a calendar is a grid whose rows and cells
+  are numbered from one within its row and column counts, each cell in its row, with a named column header for each
+  column; an open date picker names its popup with `aria-controls`, which resolves in the
   mirror and goes when it closes; no node is exposed twice (no painted element outside `aria-hidden`, no mirror element
   repeating a native field, each field owned by its place) and no text field is unlabelled; a named number box's field
   is a spin button with the number box's name, focused or not; on every Tab the page's
