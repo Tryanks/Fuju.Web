@@ -996,16 +996,63 @@ def verify_pasted_file(app):
 
 
 def verify_full_screen(app):
-    """A full-screen area puts the page in the browser's full screen, and is back in its place when the browser leaves."""
+    """A full-screen area puts the page in the browser's full screen, and is back in its place when the browser leaves:
+    after the entry is over, and in the middle of it, as soon as the page has its full-screen element and before the
+    browser's event says so. An area left before the browser has entered takes the browser out again."""
     page = app.page
-    shows = lambda text: page.wait_for_function(
-        "(text) => document.querySelector('[data-fuju-testid=\"fullscreen-state\"]')?.textContent === text", arg=text, timeout=5000)
-    click_center(page, '[data-fuju-testid="fullscreen-toggle"]')
-    shows("The area fills the screen")
-    page.wait_for_function("() => (document.fullscreenElement || document.webkitFullscreenElement)?.id === 'fuju'", timeout=5000)
-    page.evaluate("() => (document.exitFullscreen || document.webkitExitFullscreen).call(document)")
-    shows("The area is in its place")
-    print("FULL_SCREEN_PASS: the area filled the browser's screen and left with it")
+    toggle, state = '[data-fuju-testid="fullscreen-toggle"]', '[data-fuju-testid="fullscreen-state"]'
+    element = "(document.fullscreenElement || document.webkitFullscreenElement)"
+    page.evaluate("""() => {
+        const element = () => document.fullscreenElement || document.webkitFullscreenElement;
+        const leave = () => (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+        window.__leaveFullScreen = (atOnce) => {
+            window.__leftFullScreen = false;
+            const left = () => { window.__leftFullScreen = true; };
+            if (!atOnce) {
+                const entered = () => {
+                    if (!element()) return; // The event of a full screen left before.
+                    document.removeEventListener('fullscreenchange', entered);
+                    setTimeout(() => leave().then(left));
+                };
+                document.addEventListener('fullscreenchange', entered);
+                return;
+            }
+            // Tasks of a channel come between the browser's frames, where the event is sent.
+            const channel = new MessageChannel();
+            channel.port1.onmessage = () => { if (element()) leave().then(left); else channel.port2.postMessage(0); };
+            channel.port2.postMessage(0);
+        };
+    }""")
+
+    def in_its_place(what):
+        try:
+            page.wait_for_function(f"([state, text]) => !{element} && document.querySelector(state)?.textContent === text",
+                                   arg=[state, "The area is in its place"], timeout=5000)
+        except Exception:
+            seen = page.evaluate(f"(state) => [document.querySelector(state)?.textContent, {element}?.id]", state)
+            raise AssertionError(f"{what}: the area is not back in its place: {seen}") from None
+
+    for at_once in (False, True):
+        page.evaluate("(atOnce) => window.__leaveFullScreen(atOnce)", at_once)
+        click_center(page, toggle)
+        page.wait_for_function("() => window.__leftFullScreen", timeout=5000)
+        in_its_place("left at once" if at_once else "left after the entry")
+    # The area's own button, as the page asks the browser: the entry goes on to its end, and is then undone.
+    page.evaluate("""() => {
+        const host = document.getElementById('fuju'), request = host.requestFullscreen;
+        window.__entryEnded = false;
+        host.requestFullscreen = function (...args) {
+            delete host.requestFullscreen;
+            const entry = request.apply(host, args);
+            setTimeout(() => document.querySelector('.fuju-a11y [data-testid="fullscreen-toggle"]').click());
+            entry.finally(() => { window.__entryEnded = true; });
+            return entry;
+        };
+    }""")
+    click_center(page, toggle)
+    page.wait_for_function("() => window.__entryEnded", timeout=5000)
+    in_its_place("left by the area before the entry")
+    print("FULL_SCREEN_PASS: the area filled the browser's screen and left with it, also in the middle of the entry")
 
 
 def verify_settings(app, settings_prefix):

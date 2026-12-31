@@ -316,9 +316,8 @@ addToLibrary({
       return FujuDomWeb.isFullScreen() ? FujuDomWeb.hostElement() : document.body;
     },
 
-    reportState(w) {
+    reportState(w, state = w && w.main && FujuDomWeb.isFullScreen() ? 3 : 0) {
       if (!w || w.closed) return;
-      const state = w.main && FujuDomWeb.isFullScreen() ? 3 : 0;
       FujuDomWeb.deliver(() => FujuDomWeb.call(FujuDomWeb.STATE, w.id, state));
     },
 
@@ -327,25 +326,38 @@ addToLibrary({
     setState(id, state) {
       const w = FujuDomWeb.windows.get(id);
       if (!w || w.closed) return;
+      w.wantsFullScreen = w.main && state === 3;
+      if (w.enteringFullScreen) return; // Answered once the browser has entered, and left again if not wanted then.
       const host = FujuDomWeb.hostElement();
       const full = FujuDomWeb.isFullScreen();
-      let change = null;
-      if (w.main && state === 3 && !full) {
-        change = host.requestFullscreen ? () => host.requestFullscreen()
-          : host.webkitRequestFullscreen ? () => host.webkitRequestFullscreen() : null;
-      } else if (w.main && state !== 3 && full) {
-        change = document.exitFullscreen ? () => document.exitFullscreen()
-          : document.webkitExitFullscreen ? () => document.webkitExitFullscreen() : null;
-      }
-      if (!change) {
+      const refused = () => {
+        w.enteringFullScreen = false;
         FujuDomWeb.reportState(w);
-        return;
-      }
+      };
       try {
-        const done = change();
-        if (done && done.catch) done.catch(() => FujuDomWeb.reportState(w));
+        if (w.wantsFullScreen && !full && (host.requestFullscreen || host.webkitRequestFullscreen)) {
+          const entered = (host.requestFullscreen || host.webkitRequestFullscreen).call(host);
+          if (!entered || !entered.then) return;
+          w.enteringFullScreen = true;
+          entered.then(() => {
+            w.enteringFullScreen = false;
+            if (!w.wantsFullScreen) {
+              FujuDomWeb.setState(id, 0);
+              return;
+            }
+            // A person who leaves at once can be out before the first fullscreenchange, whose events then only say that
+            // the page is not in full screen, as a refusal does: the entry is reported from here.
+            FujuDomWeb.reportState(w, 3);
+            if (w.wantsFullScreen && !FujuDomWeb.isFullScreen()) FujuDomWeb.reportState(w);
+          }, refused);
+        } else if (!w.wantsFullScreen && full && (document.exitFullscreen || document.webkitExitFullscreen)) {
+          const left = (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+          if (left && left.catch) left.catch(refused);
+        } else {
+          FujuDomWeb.reportState(w);
+        }
       } catch {
-        FujuDomWeb.reportState(w);
+        refused();
       }
     },
 
