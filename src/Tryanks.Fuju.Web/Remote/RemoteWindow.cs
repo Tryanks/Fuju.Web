@@ -22,6 +22,7 @@ internal sealed partial class RemoteWindow : IPlatformWindow, IPlatformNativeTex
     private readonly long _opened = Stopwatch.GetTimestamp();
     private PagePointer _pointer;
     private TextInputState _textInput;
+    private WindowState _state;
     private Size _size;
     private float _scale;
     private PixelSize _pixelSize;
@@ -123,6 +124,23 @@ internal sealed partial class RemoteWindow : IPlatformWindow, IPlatformNativeTex
         if (_closed)
             return;
         _writer.Start(RemoteProtocol.Title).I32(Id).String(title);
+        _platform.Send(_writer.Written);
+    }
+
+    /// <inheritdoc/>
+    public WindowState State => _state;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Full screen is the browser's, asked for a round trip after the user's click or key: the browser allows it for some
+    /// time after either. The page answers with the state it is in, whether it changed or the browser refused; the other
+    /// states do not exist in a page and leave full screen.
+    /// </remarks>
+    public void SetState(WindowState state)
+    {
+        if (_closed)
+            return;
+        _writer.Start(RemoteProtocol.WindowState).I32(Id).U8((int)state);
         _platform.Send(_writer.Written);
     }
 
@@ -270,6 +288,10 @@ internal sealed partial class RemoteWindow : IPlatformWindow, IPlatformNativeTex
 
                 break;
             }
+            case Browser.Callbacks.State:
+                _state = callback.Int(1) == (int)WindowState.FullScreen ? WindowState.FullScreen : WindowState.Normal;
+                _events.OnStateChanged(_state);
+                break;
             case Browser.Callbacks.CloseRequested:
                 _events.OnCloseRequested();
                 break;

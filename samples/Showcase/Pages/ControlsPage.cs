@@ -24,6 +24,7 @@ public sealed partial class ControlsPage : Component
     public int RadioIndex { get => s_radioIndex.Value; set => s_radioIndex.Value = value; }
     public double Level { get => s_level.Value; set => s_level.Value = value; }
     [State] public partial int InnerTab { get; set; }
+    [State] public partial bool Presenting { get; set; }
     [State] public partial string FilesState { get; set; } = "Open=none; Save=none; Link=none";
 
     protected override Node Build() =>
@@ -69,7 +70,16 @@ public sealed partial class ControlsPage : Component
                         TabViewItem("Overview", () => Text("Overview tab inside TabView renders cleanly.").Padding(8)),
                         TabViewItem("Metrics", () => Text(() => $"Live slider={Level:0}, count={Count}").Padding(8))
                     ).Height(110).TestId("controls-tabview"),
-                    "controls-tabview-card")
+                    "controls-tabview-card"),
+                ShowcaseShell.Card(
+                    "Full Screen",
+                    FullScreenArea(() => Presenting, v => Presenting = v,
+                        Row(
+                            Text(() => Presenting ? "The area fills the screen" : "The area is in its place").TestId("fullscreen-state"),
+                            Spacer(),
+                            Button(() => Presenting ? "Leave" : "Full Screen", () => Presenting = !Presenting).TestId("fullscreen-toggle")
+                        ).Padding(8).Gap(8).AlignItems(Align.Center)),
+                    "controls-fullscreen-card")
             ).Gap(14).Grow().AlignItems(Align.Stretch),
             Column(
                 ShowcaseShell.Card(

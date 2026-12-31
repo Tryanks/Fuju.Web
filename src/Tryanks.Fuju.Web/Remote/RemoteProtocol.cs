@@ -83,6 +83,9 @@ internal static class RemoteProtocol
     /// <summary>u8 level (0 information, 1 warning, 3 error), text: a line for the page's console.</summary>
     public const byte Log = 12;
 
+    /// <summary>i32 window, u8 state (a <c>WindowState</c>). The page answers with the <c>State</c> callback, whether it took the state or not.</summary>
+    public const byte WindowState = 13;
+
     // ---- Native text fields (RemoteTextFields); see there for the counts the page and the application keep ----
 
     /// <summary>i32 field, i32 surface, i32 window the field's keys go to.</summary>

@@ -322,6 +322,33 @@ addToLibrary({
       FujuDomWeb.deliver(() => FujuDomWeb.call(FujuDomWeb.STATE, w.id, state));
     },
 
+    // Only the main window has a full screen, the browser's own; the browser allows it for a while after the user's click
+    // or key. A state the page does not take is answered with the state it is in.
+    setState(id, state) {
+      const w = FujuDomWeb.windows.get(id);
+      if (!w || w.closed) return;
+      const host = FujuDomWeb.hostElement();
+      const full = FujuDomWeb.isFullScreen();
+      let change = null;
+      if (w.main && state === 3 && !full) {
+        change = host.requestFullscreen ? () => host.requestFullscreen()
+          : host.webkitRequestFullscreen ? () => host.webkitRequestFullscreen() : null;
+      } else if (w.main && state !== 3 && full) {
+        change = document.exitFullscreen ? () => document.exitFullscreen()
+          : document.webkitExitFullscreen ? () => document.webkitExitFullscreen() : null;
+      }
+      if (!change) {
+        FujuDomWeb.reportState(w);
+        return;
+      }
+      try {
+        const done = change();
+        if (done && done.catch) done.catch(() => FujuDomWeb.reportState(w));
+      } catch {
+        FujuDomWeb.reportState(w);
+      }
+    },
+
     onFullScreenChange() {
       const layer = FujuDomWeb.layer();
       for (const w of FujuDomWeb.windows.values()) {

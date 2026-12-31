@@ -117,7 +117,7 @@ public sealed class RemoteProtocolTests
             ("WINDOW_DESTROY", RemoteProtocol.WindowDestroy), ("REQUEST_FRAME", RemoteProtocol.RequestFrame),
             ("FRAME", RemoteProtocol.Frame), ("BITMAP", RemoteProtocol.Bitmap), ("TITLE", RemoteProtocol.Title),
             ("CURSOR", RemoteProtocol.Cursor), ("TEXT_INPUT", RemoteProtocol.TextInput), ("FONT", RemoteProtocol.Font),
-            ("BYE", RemoteProtocol.Bye), ("LOG", RemoteProtocol.Log),
+            ("BYE", RemoteProtocol.Bye), ("LOG", RemoteProtocol.Log), ("WINDOW_STATE", RemoteProtocol.WindowState),
             ("FRAME_HEADER", RemoteProtocol.FrameHeader), ("BITMAP_HEADER", RemoteProtocol.BitmapHeader),
             ("HELLO", RemoteProtocol.Hello), ("CALLBACK", RemoteProtocol.Callback), ("FRAME_REFUSED", RemoteProtocol.FrameRefused),
             ("LOCALE", RemoteProtocol.Locale), ("MAX_STRING", RemoteProtocol.MaxPageString),

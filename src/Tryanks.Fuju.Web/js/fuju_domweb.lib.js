@@ -182,30 +182,7 @@ addToLibrary({
   fuju_domweb_window_set_title: (id, title, titleLength) => FujuDomWeb.setTitle(id, FujuDomWebHeap.text(title, titleLength)),
 
   fuju_domweb_window_set_state__deps: ['$FujuDomWeb', '$FujuDomWebHeap'],
-  fuju_domweb_window_set_state: (id, state) => FujuDomWeb.guard(() => {
-    const w = FujuDomWeb.windows.get(id);
-    if (!w || w.closed) return;
-    const host = FujuDomWeb.hostElement();
-    const full = FujuDomWeb.isFullScreen();
-    let change = null;
-    if (w.main && state === 3 && !full) {
-      change = host.requestFullscreen ? () => host.requestFullscreen()
-        : host.webkitRequestFullscreen ? () => host.webkitRequestFullscreen() : null;
-    } else if (w.main && state !== 3 && full) {
-      change = document.exitFullscreen ? () => document.exitFullscreen()
-        : document.webkitExitFullscreen ? () => document.webkitExitFullscreen() : null;
-    }
-    if (!change) {
-      FujuDomWeb.reportState(w);
-      return;
-    }
-    try {
-      const done = change();
-      if (done && done.catch) done.catch(() => FujuDomWeb.reportState(w));
-    } catch {
-      FujuDomWeb.reportState(w);
-    }
-  }),
+  fuju_domweb_window_set_state: (id, state) => FujuDomWeb.guard(() => FujuDomWeb.setState(id, state)),
 
   fuju_domweb_window_set_cursor__deps: ['$FujuDomWeb', '$FujuDomWebHeap'],
   fuju_domweb_window_set_cursor: (id, shape) => FujuDomWeb.setCursor(id, shape),

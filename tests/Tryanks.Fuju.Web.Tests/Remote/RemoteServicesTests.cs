@@ -136,6 +136,43 @@ public sealed class RemoteServicesTests
     }
 
     [TestMethod]
+    public void AFullScreenAreaPutsThePageInTheBrowsersFullScreenAndLeavesWithIt()
+    {
+        Signal<bool> presenting = null!; // The page's window's: each window builds the content anew.
+        AppWindow? shown = null;
+        using var fixture = new RemoteFixture(content: () =>
+        {
+            shown = AppWindow.Current;
+            var own = presenting = new Signal<bool>(false);
+            return UI.FullScreenArea(() => own.Value, v => own.Value = v, UI.Text("slide"));
+        });
+        (LockedChannel channel, RemotePlatform connection) = Connect(fixture);
+        RemoteWindow window = connection.Windows.Single();
+        void Report(WindowState state)
+        {
+            connection.Receive(PageMessages.Callback(Browser.Callbacks.State, [window.Id, (int)state]));
+            fixture.Platform.DrainPosted();
+        }
+
+        fixture.Frame(connection, window.Id);
+        presenting.Value = true;
+        fixture.Platform.DrainPosted();
+        fixture.Frame(connection, window.Id);
+        byte[] asked = channel.Of(RemoteProtocol.WindowState).Single();
+        Assert.AreEqual((window.Id, (byte)WindowState.FullScreen), (Request(asked), asked[5]));
+
+        // The browser refuses: the content fills the window all the same.
+        Report(WindowState.Normal);
+        Assert.IsTrue(presenting.Value);
+
+        // The browser is in full screen, and the person at it leaves with the browser's own Esc.
+        Report(WindowState.FullScreen);
+        Assert.AreEqual(WindowState.FullScreen, shown!.State);
+        Report(WindowState.Normal);
+        Assert.IsFalse(presenting.Value);
+    }
+
+    [TestMethod]
     public void FileBytesGoInChunksTheReceiverAsksForOrAcknowledgesAndACancelledChunkIsDropped()
     {
         using var fixture = new RemoteFixture();

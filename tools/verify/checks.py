@@ -995,6 +995,19 @@ def verify_pasted_file(app):
     print("PASTED_FILE_PASS: the paste key gave the application the file's name and its bytes")
 
 
+def verify_full_screen(app):
+    """A full-screen area puts the page in the browser's full screen, and is back in its place when the browser leaves."""
+    page = app.page
+    shows = lambda text: page.wait_for_function(
+        "(text) => document.querySelector('[data-fuju-testid=\"fullscreen-state\"]')?.textContent === text", arg=text, timeout=5000)
+    click_center(page, '[data-fuju-testid="fullscreen-toggle"]')
+    shows("The area fills the screen")
+    page.wait_for_function("() => (document.fullscreenElement || document.webkitFullscreenElement)?.id === 'fuju'", timeout=5000)
+    page.evaluate("() => (document.exitFullscreen || document.webkitExitFullscreen).call(document)")
+    shows("The area is in its place")
+    print("FULL_SCREEN_PASS: the area filled the browser's screen and left with it")
+
+
 def verify_settings(app, settings_prefix):
     """A setting is written to the page's storage under the application's id and read back after a reload. On a served
     page the setting is the application's: the page's storage has none of it, and the page reloaded (a new window of the

@@ -14,7 +14,7 @@
 
   // From the application.
   const WELCOME = 1, WINDOW_CREATE = 2, WINDOW_DESTROY = 3, REQUEST_FRAME = 4, FRAME = 5, BITMAP = 6, TITLE = 7, CURSOR = 8,
-    TEXT_INPUT = 9, FONT = 10, BYE = 11, LOG = 12;
+    TEXT_INPUT = 9, FONT = 10, BYE = 11, LOG = 12, WINDOW_STATE = 13;
   const FRAME_HEADER = 16, BITMAP_HEADER = 20;
 
   // From the page.
@@ -498,6 +498,9 @@
     }
     case TITLE:
       core.setTitle(dv.getInt32(1, true), readString(dv, 5)[0]);
+      return null;
+    case WINDOW_STATE:
+      core.guard(() => core.setState(dv.getInt32(1, true), dv.getUint8(5)));
       return null;
     case CURSOR:
       core.setCursor(dv.getInt32(1, true), dv.getUint8(5));

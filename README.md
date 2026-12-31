@@ -167,6 +167,8 @@ menu's item alike, succeeds, and asking later is refused, as the request's resul
   made there: the page keeps the files for five seconds, or until the next key or click, and at other times the result
   is null. The files are read-only. A served page sends their names when asked and their bytes as they are read. No
   browser lets a page copy files, so `SetFilesAsync` returns `false`.
+- *Full screen.* `UI.FullScreenArea` and `AppWindow.State` use the browser's full screen for the main window, in both
+  hosting modes. Where the browser refuses it, the area fills the page.
 - *Gestures.* Windows and popups receive a Safari trackpad's pinch and rotation. The scale and angle are relative
   to the start of the gesture. Touchscreen pinches come from the touch pointers on every browser.
 - *File drops.* A window or popup with a drop target accepts files from the browser in both hosting modes.
@@ -529,6 +531,8 @@ Known limits:
   only; in Firefox and WebKit the checks see that each field is owned, not how the browser orders it.
 - Only the rows of a virtualized list or table that are shown are elements; `aria-rowindex` and `aria-rowcount` say
   where they are among all of them.
+- `AppWindow.HasAssistiveTechnology` is always `false`: a browser does not tell a page whether a screen reader reads
+  it. The mirror is there for everyone.
 
 ## Measured text fidelity
 

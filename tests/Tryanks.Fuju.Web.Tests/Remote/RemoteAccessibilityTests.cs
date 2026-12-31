@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Text.Json;
+using Fuju;
 using Tryanks.Fuju.Web.Interop;
 using Tryanks.Fuju.Web.Remote;
 
@@ -33,6 +34,22 @@ public sealed class RemoteAccessibilityTests
         int syncs = channel.Count(RemoteProtocol.AccessibilitySync);
         fixture.Frame(connection);
         Assert.AreEqual(syncs, channel.Count(RemoteProtocol.AccessibilitySync), "nothing is sent when nothing changed");
+    }
+
+    [TestMethod]
+    public void AMirrorIsKeptForEveryPageAndSaysNothingOfAnAssistiveTechnology()
+    {
+        AppWindow? shown = null;
+        using var fixture = new RemoteFixture(content: () =>
+        {
+            shown = AppWindow.Current;
+            return UI.Text("shown");
+        });
+        (MemoryChannel channel, RemotePlatform connection) = fixture.Connect();
+        fixture.Frame(connection);
+        fixture.Frame(connection);
+        Assert.AreNotEqual(0, channel.Count(RemoteProtocol.AccessibilitySync));
+        Assert.IsFalse(shown!.HasAssistiveTechnology);
     }
 
     private static JsonElement LastTree(MemoryChannel channel, out int window)
