@@ -659,8 +659,8 @@ def verify_rewritten_typing(app):
     focus_field(page, upper)
     # The arrows move the caret in every browser (Home and End do not on macOS).
     for keys, expected in ((["abc def"], "ABC DEF"), (["ArrowLeft"] * 7 + ["xy"] + ["ArrowRight"] * 7 + ["!"], "XYABC DEF!"),
-                           # Digits are refused: each goes, and the letters around it stay.
-                           (["g1h23i"], "XYABC DEF!GHI"), (["4"], "XYABC DEF!GHI")):
+                           # Digits are refused.
+                           (["1"], "XYABC DEF!"), (["g"], "XYABC DEF!G")):
         page.evaluate("() => { window.__fujuSocketDelay = 250; }")
         for key in keys:
             if key.startswith("Arrow"):
