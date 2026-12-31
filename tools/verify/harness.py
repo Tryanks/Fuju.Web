@@ -151,15 +151,21 @@ def open_app(site_dir, browser_name="chromium", viewport=(960, 680), debug=None)
 
 
 # A served page's socket hands on what it receives window.__fujuSocketDelay milliseconds late, in order: the checks'
-# stand-in for a slow network.
+# stand-in for a slow network. window.__fujuReceive(bytes) hands on a message of the check's own, and window.__fujuSent is
+# the last message the page sent.
 _SOCKET_DELAY = """(() => {
     const Socket = window.WebSocket;
     window.__fujuSocketDelay = 0;
     window.WebSocket = class extends Socket {
+        send(data) {
+            window.__fujuSent = data;
+            super.send(data);
+        }
         get onmessage() { return super.onmessage; }
         set onmessage(handle) {
             const held = [];
             let timer = 0;
+            window.__fujuReceive = (bytes) => handle.call(this, { data: bytes.buffer });
             const release = () => {
                 timer = 0;
                 while (held.length > 0 && held[0].due <= performance.now()) handle.call(this, held.shift().event);

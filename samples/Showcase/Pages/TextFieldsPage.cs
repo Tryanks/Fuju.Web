@@ -59,9 +59,10 @@ public sealed partial class TextFieldsPage : Component
                     Text(() => $"Mirror=[{PrimaryText}]; Edits={UserEditCount}; Second=[{SecondText}]; Multi=[{MultilineText.Replace("\n", "\\n")}]")
                         .TextStyle(FluentTextStyles.Body)
                         .TestId("tf-mirror"),
-                    // A binding that rewrites what is typed: the field is given the rewritten text after each edit.
+                    // A binding that rewrites what is typed and refuses digits: the field is given the rewritten text after
+                    // each edit, and the text it had after a refused one.
                     Row(
-                        TextField(() => UpperText, v => UpperText = v.ToUpperInvariant())
+                        TextField(() => UpperText, v => UpperText = v.Any(char.IsAsciiDigit) ? UpperText : v.ToUpperInvariant())
                             .AccessibleName("Upper Case").Placeholder("Typed in capitals").Width(220).TestId("tf-upper"),
                         Text(() => $"Upper=[{UpperText}]").TextStyle(FluentTextStyles.Caption).TestId("tf-upper-value"),
                         MessageField()

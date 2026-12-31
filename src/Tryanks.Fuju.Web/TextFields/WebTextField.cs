@@ -109,29 +109,15 @@ internal sealed unsafe class WebTextField : IDomTextField
         Browser.fuju_domweb_textfield_set_focused(Id, focused ? 1 : 0);
     }
 
-    internal void DeliverTextReplaced(int start, int length, ReadOnlySpan<char> text)
-    {
-        if (!_disposed)
-            _client.OnTextReplaced(start, length, text);
-    }
+    // Each answers whether the core took what the page reports: the page undoes an edit and gives back a focus it did not.
+    internal bool DeliverTextReplaced(int start, int length, ReadOnlySpan<char> text) =>
+        _disposed || _client.OnTextReplaced(start, length, text);
 
-    internal void DeliverSelectionChanged(int anchor, int caret)
-    {
-        if (!_disposed)
-            _client.OnSelectionChanged(anchor, caret);
-    }
+    internal bool DeliverSelectionChanged(int anchor, int caret) => _disposed || _client.OnSelectionChanged(anchor, caret);
 
-    internal void DeliverFocusChanged(bool focused)
-    {
-        if (!_disposed)
-            _client.OnFocusChanged(focused);
-    }
+    internal bool DeliverFocusChanged(bool focused) => _disposed || _client.OnFocusChanged(focused);
 
-    internal void DeliverCompositionChanged(bool composing)
-    {
-        if (!_disposed)
-            _client.OnCompositionChanged(composing);
-    }
+    internal bool DeliverCompositionChanged(bool composing) => _disposed || _client.OnCompositionChanged(composing);
 
     public void Dispose()
     {

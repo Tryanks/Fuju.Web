@@ -604,9 +604,53 @@ def verify_composition_ended_by_the_core(app):
     assert second_after == second_before + "かな", f"What was composed was not committed: {second_before!r} -> {second_after!r}"
 
 
+def verify_refused_edit(app):
+    """An edit the application did not take, setting no text, is undone with the caret it moved. The core sets the
+    field's text itself where it refuses an edit, so the answer is made here: in WebAssembly the call's result, on a served
+    page the message that undoes the last edit, after which the field and the application no longer count alike, so
+    nothing else of the page's uses it. Needs ``exposeApi``."""
+    page = app.page
+    second = '[data-fuju-testid="tf-second"] input[data-fuju-field]'
+    focus_field(page, second)
+    page.keyboard.press("ControlOrMeta+a")
+    page.keyboard.type("kept")
+    page.wait_for_function(f"() => document.querySelector({second!r}).value === 'kept'")
+    if app.remote:
+        page.evaluate("""() => {
+            window.__fujuRefuse = () => {
+                const sent = new DataView(window.__fujuSent), api = FujuDomWebDebug.api;
+                const at = (i) => sent.getFloat64(3 + 8 * i, true);
+                if (sent.getUint8(0) !== 2 || sent.getUint8(1) !== api.TEXT_FIELD || at(1) !== 0) return false;
+                const refused = new DataView(new ArrayBuffer(13));
+                refused.setUint8(0, 27);
+                refused.setInt32(1, at(0), true);
+                refused.setInt32(5, at(6) + 1, true);
+                refused.setInt32(9, at(5), true);
+                window.__fujuReceive(new Uint8Array(refused.buffer));
+                return true;
+            };
+            document.addEventListener('input', () => { window.__fujuRefused = window.__fujuRefuse(); }, { once: true });
+        }""")
+    else:
+        page.evaluate("""() => {
+            const api = FujuDomWebDebug.api, call = api.port.call;
+            api.port.call = (slot, ...args) => {
+                if (slot !== api.TEXT_FIELD || args[1] !== 0) return call(slot, ...args);
+                api.port.call = call;
+                window.__fujuRefused = true;
+                return 0;
+            };
+        }""")
+    page.keyboard.type("x")
+    assert page.evaluate("() => window.__fujuRefused"), "no edit was refused"
+    held, caret = page.evaluate("(s) => { const e = document.querySelector(s); return [e.value, e.selectionStart]; }", second)
+    assert (held, caret) == ("kept", 4), f"after a refused edit the field holds {held!r} with the caret at {caret}"
+    print("REFUSED_EDIT_PASS")
+
+
 def verify_rewritten_typing(app):
     """Typing fast into a field whose binding rewrites every edit (the Showcase's upper-case field) keeps every letter in
-    its place and ends with the rewritten text. On a served page what the application sends is held back meanwhile, so
+    its place, leaves out the ones the binding refuses, and ends with the rewritten text. On a served page what the application sends is held back meanwhile, so
     each rewritten text reaches the field after more was typed: it applies to what the application had read and does
     not overwrite what was typed since; so does a field the application empties as the user types on."""
     page = app.page
@@ -614,7 +658,9 @@ def verify_rewritten_typing(app):
     value = "() => document.querySelector('[data-fuju-testid=\"tf-upper-value\"]').textContent"
     focus_field(page, upper)
     # The arrows move the caret in every browser (Home and End do not on macOS).
-    for keys, expected in ((["abc def"], "ABC DEF"), (["ArrowLeft"] * 7 + ["xy"] + ["ArrowRight"] * 7 + ["!"], "XYABC DEF!")):
+    for keys, expected in ((["abc def"], "ABC DEF"), (["ArrowLeft"] * 7 + ["xy"] + ["ArrowRight"] * 7 + ["!"], "XYABC DEF!"),
+                           # Digits are refused: each goes, and the letters around it stay.
+                           (["g1h23i"], "XYABC DEF!GHI"), (["4"], "XYABC DEF!GHI")):
         page.evaluate("() => { window.__fujuSocketDelay = 250; }")
         for key in keys:
             if key.startswith("Arrow"):

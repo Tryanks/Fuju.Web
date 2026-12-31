@@ -1422,7 +1422,9 @@ addToLibrary({
         if (owner && !owner.closed) FujuDomWeb.setFocus(owner, document.hasFocus());
         if (!f.suppressFocus) {
           f.focused = true;
-          FujuDomWeb.deliver(() => FujuDomWeb.call(FujuDomWeb.TEXT_FIELD, f.id, 2, 1, 0, 0));
+          FujuDomWeb.deliver(() => {
+            if (!FujuDomWeb.call(FujuDomWeb.TEXT_FIELD, f.id, 2, 1, 0, 0)) FujuDomWeb.setFieldFocused(f.id, false);
+          });
         }
       });
       on('blur', () => {
@@ -1452,6 +1454,8 @@ addToLibrary({
       FujuDomWeb.deliver(() => FujuDomWeb.call(FujuDomWeb.TEXT_FIELD, f.id, 3, 0, 0, 0));
     },
 
+    // The call answers whether the application took the edit. Where it changed or refused it, it has set the field's text
+    // during the call; an edit it refused without doing so is undone here, unless the field has been edited since.
     reportFieldDiff(f) {
       if (f.disposed || f.suppressSelection) return;
       const el = f.el;
@@ -1468,16 +1472,22 @@ addToLibrary({
         const inserted = newVal.slice(prefix, newVal.length - suffix);
         f.value = newVal;
         const [anchor, caret] = FujuDomWeb.getFieldSelection(el);
+        const oldStart = f.selStart, oldEnd = f.selEnd;
         f.selStart = anchor;
         f.selEnd = caret;
         // The text is written to the scratch buffer when the call is made: a call queued behind another must not find
         // it overwritten.
         FujuDomWeb.deliver(() => {
-          if (FujuDomWeb.writeStrings(inserted)) FujuDomWeb.call(FujuDomWeb.TEXT_FIELD, f.id, 0, prefix, removedLen, inserted.length);
+          if (!FujuDomWeb.writeStrings(inserted)) return;
+          if (!FujuDomWeb.call(FujuDomWeb.TEXT_FIELD, f.id, 0, prefix, removedLen, inserted.length) && f.value === newVal) {
+            FujuDomWeb.setFieldText(f.id, oldVal);
+            FujuDomWeb.setFieldSelection(f.id, oldStart, oldEnd);
+          }
         });
         const expectedCaret = prefix + inserted.length;
         if (!f.composing && (anchor !== expectedCaret || caret !== expectedCaret)) {
-          FujuDomWeb.deliver(() => FujuDomWeb.call(FujuDomWeb.TEXT_FIELD, f.id, 1, anchor, caret, 0));
+          // A selection of a text the application has replaced since says nothing of the new one.
+          FujuDomWeb.deliver(() => { if (f.value === newVal) FujuDomWeb.call(FujuDomWeb.TEXT_FIELD, f.id, 1, anchor, caret, 0); });
         }
       } else {
         FujuDomWeb.reportFieldSelection(f);

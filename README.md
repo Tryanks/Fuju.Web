@@ -473,7 +473,9 @@ instruction sets".)
   scrolls itself. Focus moves between them and the rest of the window without the window losing it, and the page's
   loss of focus reaches Fuju before the field's: when the page has the focus back, Fuju focuses the field again. A composition is reported to Fuju as it starts and ends, so
   composed text reaches the bound value as one edit and one undo step when it is committed; a composition Fuju ends
-  (by setting the text or taking the focus) is ended in the browser without being reported back.
+  (by setting the text or taking the focus) is ended in the browser without being reported back. An edit Fuju refuses or
+  changes (a read-only field, a length limit, a binding that keeps or rewrites its text) leaves the field with Fuju's text;
+  on a served page the answer comes a round trip later, and what was typed meanwhile stays.
 - **Host conventions.** Fuju's `LayoutPass` stays the only layout; pointer and wheel input go through Fuju's dispatch;
   controls that are not native fields are exposed through an accessibility mirror (see below); `#fuju`,
   `data-fuju-window-id`, `data-fuju-popup-id`, `fuju:first-frame` and `fuju:error` are the DOM conventions

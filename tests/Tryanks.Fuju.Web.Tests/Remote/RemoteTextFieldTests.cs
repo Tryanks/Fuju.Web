@@ -96,6 +96,52 @@ public sealed class RemoteTextFieldTests
     }
 
     [TestMethod]
+    public void AnEditTheApplicationRefusesGoesFromThePage()
+    {
+        // A binding that keeps its text: the core gives the field that text, stamped as having read the edit.
+        var text = new Signal<string>("kept");
+        using var fixture = new RemoteFixture(content: () => TextField(() => text.Value, _ => { }).Width(200));
+        (MemoryChannel channel, RemotePlatform connection) = fixture.Connect();
+        fixture.Frame(connection);
+        int field = BinaryPrimitives.ReadInt32LittleEndian(channel.OfKind(RemoteProtocol.FieldCreate).Single().AsSpan(1));
+        Edit(fixture, connection, field, 4, 0, "x", number: 1, texts: 1);
+        Assert.AreEqual((2, 1, "kept"), LastText(channel));
+        Assert.AreEqual(0, channel.Count(RemoteProtocol.FieldRefused), "the text says it");
+
+        // A client that refuses and gives no text, or takes no focus: the page is told to undo the edit, which counts as a
+        // text set, and hands the focus back.
+        var client = new RefusingClient();
+        RemoteTextField refusing = connection.Fields.Create(1, 1, client)!;
+        Edit(fixture, connection, refusing.Id, 0, 0, "x", number: 2, texts: 0);
+        byte[] refused = channel.OfKind(RemoteProtocol.FieldRefused).Single();
+        Assert.AreEqual((refusing.Id, 1, 2), (BinaryPrimitives.ReadInt32LittleEndian(refused.AsSpan(1)),
+            BinaryPrimitives.ReadInt32LittleEndian(refused.AsSpan(5)), BinaryPrimitives.ReadInt32LittleEndian(refused.AsSpan(9))));
+        Edit(fixture, connection, refusing.Id, 0, 0, "y", number: 3, texts: 0);
+        Assert.AreEqual(1, client.Edits, "an edit made on the refused text is left out: the page makes it again");
+        connection.Receive(PageMessages.Callback(Browser.Callbacks.TextField, [refusing.Id, 2, 1, 0, 0, 4, 1]));
+        fixture.Platform.DrainPosted();
+        byte[] focus = channel.OfKind(RemoteProtocol.FieldFocus).Last();
+        Assert.AreEqual((refusing.Id, (byte)0), (BinaryPrimitives.ReadInt32LittleEndian(focus.AsSpan(1)), focus[9]));
+    }
+
+    private sealed class RefusingClient : INativeTextFieldClient
+    {
+        public int Edits { get; private set; }
+
+        public bool OnTextReplaced(int start, int length, ReadOnlySpan<char> text)
+        {
+            Edits++;
+            return false;
+        }
+
+        public bool OnSelectionChanged(int anchor, int caret) => false;
+
+        public bool OnFocusChanged(bool focused) => false;
+
+        public bool OnCompositionChanged(bool composing) => false;
+    }
+
+    [TestMethod]
     public void ASyncAfterTabIsAnsweredOnceTheFocusTabMovedHasBeenSent()
     {
         Node? first = null;

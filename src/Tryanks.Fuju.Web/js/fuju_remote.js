@@ -10,7 +10,7 @@
 (() => {
   'use strict';
 
-  const VERSION = 3;
+  const VERSION = 4;
 
   // From the application.
   const WELCOME = 1, WINDOW_CREATE = 2, WINDOW_DESTROY = 3, REQUEST_FRAME = 4, FRAME = 5, BITMAP = 6, TITLE = 7, CURSOR = 8,
@@ -101,7 +101,7 @@
   // ==== Native text fields (Remote/RemoteTextFields.cs, which says what the counts are for) ====
 
   const FIELD_CREATE = 20, FIELD_UPDATE = 21, FIELD_TEXT = 22, FIELD_SELECTION = 23, FIELD_FOCUS = 24, FIELD_DESTROY = 25,
-    SYNCED = 26;
+    SYNCED = 26, FIELD_REFUSED = 27;
   const SYNC = 20; // from the page
   // The most edits of a field kept for the application to read; a text set on older ones keeps what the page holds.
   const FIELD_LOG = 512;
@@ -129,6 +129,7 @@
 
   // A field's callback from the core: numbered and stamped with the texts set, each edit kept until the application
   // has read it; an insertion longer than a callback's string goes as several edits, never splitting a surrogate pair.
+  // Answers 1, taken: an application that gives a report up says so later (FIELD_REFUSED).
   function reportField(args, strings) {
     const [id, kind, a, b] = args;
     const s = fieldState(id);
@@ -141,7 +142,7 @@
     };
     if (kind !== 0) {
       send(a, b, 0, null);
-      return 0;
+      return 1;
     }
     const inserted = strings[0] || '';
     let removed = s.text.slice(a, a + b), removedLength = b, at = a, from = 0;
@@ -157,7 +158,7 @@
       removedLength = 0;
       from = to;
     } while (from < inserted.length);
-    return 0;
+    return 1;
   }
 
   // Reports a field's callback the core queued while it was busy, stamped as it was made.
@@ -233,6 +234,21 @@
     else core.reportFieldSelection(f);
   }
 
+  // The application gave up the edit it read last and set no text: its text is the one the edit was made on, found by
+  // undoing the edit and those after it, which are then made again on that text. An edit no longer kept stays.
+  function refuseEdit(id, texts, seen) {
+    flushFieldReports();
+    const s = fieldState(id), f = core.fields.get(id);
+    if (!f || f.disposed || !f.el) return;
+    let base = f.el.value;
+    const at = s.log.findIndex((e) => e.number === seen);
+    for (let i = s.log.length - 1; at >= 0 && i >= at; i--) {
+      const e = s.log[i];
+      base = base.slice(0, e.start) + e.removed + base.slice(e.start + e.inserted.length);
+    }
+    setFieldText(id, texts, seen, base);
+  }
+
   function readField(dv, buffer, kind) {
     const id = dv.getInt32(1, true);
     switch (kind) {
@@ -259,6 +275,9 @@
       setFieldText(id, dv.getInt32(5, true), dv.getInt32(9, true), text);
       return null;
     }
+    case FIELD_REFUSED:
+      refuseEdit(id, dv.getInt32(5, true), dv.getInt32(9, true));
+      return null;
     case FIELD_SELECTION: {
       const s = fieldState(id), seen = dv.getInt32(5, true);
       fieldRead(s, seen);

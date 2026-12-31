@@ -29,7 +29,7 @@ namespace Tryanks.Fuju.Web.Remote;
 internal static class RemoteProtocol
 {
     /// <summary>The version of these messages; the page sends the one it speaks, and a page that speaks another is refused.</summary>
-    public const ushort Version = 3;
+    public const ushort Version = 4;
 
     // ---- From the page ----
 
@@ -112,6 +112,12 @@ internal static class RemoteProtocol
     /// focus a key moved has been sent).
     /// </summary>
     public const byte Synced = 26;
+
+    /// <summary>
+    /// i32 field, i32 text count, i32 the refused report, the last read: the application gave up that edit and set no
+    /// text, so the page undoes it as if the application had set the text it was made on.
+    /// </summary>
+    public const byte FieldRefused = 27;
 
     /// <summary>
     /// From the page: i32 number, answered with <see cref="Synced"/>. The page sends it after a key that moves the focus

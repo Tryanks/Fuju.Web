@@ -39,6 +39,11 @@ namespace Tryanks.Fuju.Web.Remote;
 /// handles the report is held and sent once it has, the last text and selection only, stamped as having read the
 /// report: the field's text after the report, which the page then applies to what the user typed since.
 /// </para>
+/// <para>
+/// The core answers whether it took a report. Where it gave an edit up it has given the field its own text; if it gave
+/// none, the page is told to undo the edit (<see cref="RemoteProtocol.FieldRefused"/>), which counts as a text set. A
+/// focus the editor did not take goes back to the window.
+/// </para>
 /// </remarks>
 internal sealed class RemoteTextFields(RemotePlatform platform)
 {
@@ -152,6 +157,13 @@ internal sealed class RemoteTextField : IDomTextField
         Send();
     }
 
+    private void SendRefused()
+    {
+        _texts++;
+        Writer.Start(RemoteProtocol.FieldRefused).I32(Id).I32(_texts).I32(_fields.Seen);
+        Send();
+    }
+
     public void SetSelection(int anchor, int caret)
     {
         if (_disposed)
@@ -199,18 +211,20 @@ internal sealed class RemoteTextField : IDomTextField
         // The core may give the field the pending work's text and then the report's result: only the last is sent, as one
         // text the page applies to what was typed since; two would each be applied to it.
         _delivering = true;
+        bool refused = false;
         try
         {
             switch (kind)
             {
                 case 0:
-                    _client.OnTextReplaced(Math.Max(0, a), Math.Max(0, b), text);
+                    refused = !_client.OnTextReplaced(Math.Max(0, a), Math.Max(0, b), text);
                     break;
                 case 1:
                     _client.OnSelectionChanged(Math.Max(0, a), Math.Max(0, b));
                     break;
                 case 2:
-                    _client.OnFocusChanged(a != 0);
+                    if (!_client.OnFocusChanged(a != 0) && a != 0)
+                        SetFocused(false);
                     break;
                 case 3:
                     _client.OnCompositionChanged(a != 0);
@@ -228,6 +242,8 @@ internal sealed class RemoteTextField : IDomTextField
             {
                 if (held is not null)
                     SendText(held);
+                else if (refused)
+                    SendRefused();
                 if (selection is { } s)
                     SendSelection(s.Anchor, s.Caret);
             }

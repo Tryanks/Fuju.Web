@@ -664,7 +664,7 @@ public sealed class WebPlatform : IPlatform, IPlatformLocale, IPlatformUriLaunch
         callbacks[Browser.Callbacks.Font] = (delegate* unmanaged<int, int, void>)&OnFont;
         callbacks[Browser.Callbacks.Drop] = (delegate* unmanaged<int, int, double, double, int, int, int, int, int>)&OnDrop;
         callbacks[Browser.Callbacks.Pinch] = (delegate* unmanaged<int, int, double, double, double, double, void>)&OnPinch;
-        callbacks[Browser.Callbacks.TextField] = (delegate* unmanaged<int, int, int, int, int, void>)&OnTextField;
+        callbacks[Browser.Callbacks.TextField] = (delegate* unmanaged<int, int, int, int, int, int>)&OnTextField;
         _page = Browser.fuju_domweb_init(callbacks, Browser.Callbacks.Count, _scratch, _scratchChars);
         _clipboard = new WebClipboard(this);
         if (_appearanceChanged is not null)
@@ -963,32 +963,27 @@ public sealed class WebPlatform : IPlatform, IPlatformLocale, IPlatformUriLaunch
     internal void UnregisterTextField(int id) => _textFields.Remove(id);
 
     [UnmanagedCallersOnly]
-    private static void OnTextField(int fieldId, int kind, int arg0, int arg1, int length)
+    private static int OnTextField(int fieldId, int kind, int arg0, int arg1, int length)
     {
         try
         {
             WebPlatform? platform = s_current;
             if (platform is null || platform._stopped || !platform._textFields.TryGetValue(fieldId, out WebTextField? field))
-                return;
-            switch (kind)
+                return 1;
+            bool taken = kind switch
             {
-                case 0:
-                    field.DeliverTextReplaced(arg0, arg1, length > 0 ? platform.Scratch(0, length) : default);
-                    break;
-                case 1:
-                    field.DeliverSelectionChanged(arg0, arg1);
-                    break;
-                case 2:
-                    field.DeliverFocusChanged(arg0 != 0);
-                    break;
-                case 3:
-                    field.DeliverCompositionChanged(arg0 != 0);
-                    break;
-            }
+                0 => field.DeliverTextReplaced(arg0, arg1, length > 0 ? platform.Scratch(0, length) : default),
+                1 => field.DeliverSelectionChanged(arg0, arg1),
+                2 => field.DeliverFocusChanged(arg0 != 0),
+                3 => field.DeliverCompositionChanged(arg0 != 0),
+                _ => true,
+            };
+            return taken ? 1 : 0;
         }
         catch (Exception e)
         {
             ReportCallbackError(e);
+            return 1;
         }
     }
 
