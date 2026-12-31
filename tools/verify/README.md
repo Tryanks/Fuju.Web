@@ -118,7 +118,7 @@ application starts when they need it: `contentHint` (`verify` or `ignore`), `fra
 frames the unit test `FramesForThePageReaderAreWrittenOut` writes to `artifacts/frame-fixtures`, so a change to the
 frame format on one side only fails it; it also checks that a frame cut short is refused and logged once, and that the
 page refuses every frame after it until one that starts with a reset, and that each path clip (one by the even-odd
-rule among them) clips by an SVG `<clipPath>` of its own. Run it after the unit tests:
+rule and one to the union of two layers among them) clips by an SVG `<clipPath>` of its own. Run it after the unit tests:
 
 ```sh
 dotnet publish tests/Tryanks.Fuju.Web.Tests -c Release -r linux-x64

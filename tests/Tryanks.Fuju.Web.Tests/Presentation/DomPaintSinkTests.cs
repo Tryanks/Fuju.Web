@@ -204,14 +204,98 @@ public sealed class DomPaintSinkTests
         Assert.AreEqual(1, counts.PushClip);
         Assert.AreEqual(counts.PushClip + counts.PushClipPath, counts.PopClip);
         string tree = ui.Decoder.DescribeTree();
-        StringAssert.Contains(tree, "PushClipPath 'M20 0 L40 20 L20 40 L0 20 Z' keyed=True rule=0 (0.00,0.00) s=1.00 m=NaN [0.00,0.00,40.00,40.00]");
-        StringAssert.Contains(tree, "PushClipPath 'M0 0 L40 0 L0 20 Z' keyed=False rule=0 (0.00,0.00) s=1.00 m=NaN [0.00,0.00,40.00,20.00]");
+        StringAssert.Contains(tree, "ClipLayer 'M20 0 L40 20 L20 40 L0 20 Z' keyed=True rule=0 (0.00,0.00) s=1.00 m=NaN");
+        StringAssert.Contains(tree, "PushClipPath [0.00,0.00,40.00,40.00]");
+        StringAssert.Contains(tree, "ClipLayer 'M0 0 L40 0 L0 20 Z' keyed=False rule=0 (0.00,0.00) s=1.00 m=NaN");
+        StringAssert.Contains(tree, "PushClipPath [0.00,0.00,40.00,20.00]");
 
         // A new path, with a hole by the even-odd rule, is sent in its place.
         shape.Value = VectorPath.Parse("M0 0 H40 V40 H0 Z M10 10 H30 V30 H10 Z", FillRule.EvenOdd);
         ui.Settle();
-        StringAssert.Contains(ui.Decoder.DescribeTree(), "PushClipPath 'M0 0 L40 0 L40 40 L0 40 Z M10 10 L30 10 L30 30 L10 30 Z' keyed=True rule=1");
+        StringAssert.Contains(ui.Decoder.DescribeTree(), "ClipLayer 'M0 0 L40 0 L40 40 L0 40 Z M10 10 L30 10 L30 30 L10 30 Z' keyed=True rule=1");
         AssertSameAsFullRepaint(ui, "a changed path clip");
+    }
+
+    [TestMethod]
+    public void AClipToAPathOfSeveralLayersIsSentAsTheLayersThatShow()
+    {
+        // Three squares; the second is invisible. Each of the others is a path of its own under the bounds of all, so that
+        // where they overlap, wound in opposite directions, the clip still shows.
+        using var ui = DomSinkHarness.Open(() => UI.Stack(UI.Stack().Width(40).Height(40).Background(Red)).Width(40).Height(40)
+            .Clip(Shapes.Path(LayeredSquares())).TestId("layered"));
+
+        string[] clip = [.. ui.Decoder.CommandsOf("layered").Where(c => c.StartsWith("PushClipPath", StringComparison.Ordinal) ||
+            c.StartsWith("ClipLayer", StringComparison.Ordinal))];
+        Assert.HasCount(3, clip);
+        Assert.AreEqual("PushClipPath [0.00,0.00,40.00,40.00]", clip[0]);
+        Assert.StartsWith("ClipLayer 'M0 0 L20 0 L20 20 L0 20 Z' keyed=False rule=0", clip[1]);
+        Assert.StartsWith("ClipLayer 'M10 10 L10 30 L30 30 L30 10 Z' keyed=False rule=0", clip[2]);
+        AssertSameAsFullRepaint(ui, "a layered clip");
+    }
+
+    // Squares from 0 to 20 and, wound the other way, from 10 to 30, with an invisible one to 40 between them, in the form
+    // VectorPath.FromEncoded reads.
+    private static VectorPath LayeredSquares()
+    {
+        var data = new List<byte>();
+        void Number(int value)
+        {
+            for (; value > 31; value >>= 5)
+                data.Add((byte)(63 + 32 + (value & 31)));
+            data.Add((byte)(63 + value));
+        }
+
+        Number(1);
+        Number(3);
+        foreach (int alpha in (int[])[255, 0, 128])
+        {
+            Number(alpha);
+            Number(5);
+        }
+
+        for (int i = 0; i < 3; i++)
+            foreach (int verb in (int[])[0, 1, 1, 1, 4])
+                Number(verb);
+        int x = 0, y = 0;
+        foreach ((int px, int py) in ((int, int)[])[(0, 0), (20, 0), (20, 20), (0, 20), (0, 0), (40, 0), (40, 40), (0, 40), (10, 10), (10, 30), (30, 30), (30, 10)])
+        {
+            foreach (int by in (int[])[px - x, py - y])
+                Number(by >= 0 ? 2 * by : (-2 * by) - 1);
+            (x, y) = (px, py);
+        }
+
+        return VectorPath.FromEncoded([.. data], 40);
+    }
+
+    [TestMethod]
+    public void AGlyphImageKeepsTheFractionOfAPixelItsGlyphsAreAtAndTheWeightOfItsColour()
+    {
+        using var textSystem = new WebTextSystem();
+        textSystem.AddFont(File.ReadAllBytes(Path.Combine(Build.RepositoryPaths.FindRepoRoot(), "src/Tryanks.Fuju.Web/fonts/default.ttf")));
+        FontId font = textSystem.ResolveFont(new FontDescriptor());
+        ShapedGlyph[] glyph = [new ShapedGlyph { Font = font, Glyph = 36 }];
+        using var ui = DomSinkHarness.Open(() => new Canvas(context =>
+        {
+            context.DrawGlyphs(glyph, new Point(4, 20), 14, Color.Black);
+            context.DrawGlyphs(glyph, new Point(24, 20), 14, Color.Black);
+            context.DrawGlyphs(glyph, new Point(44.25f, 20.5f), 14, Color.Black);
+            context.DrawGlyphs(glyph, new Point(64, 20), 14, White);
+        }).TestId("glyphs"), textSystem);
+
+        Assert.HasCount(4, ui.Decoder.CommandsOf("glyphs"));
+        List<byte[]> images = ui.Decoder.GlyphImages;
+        Assert.HasCount(3, images, "a run moved by whole pixels is the same image, one moved by a fraction is not");
+        Assert.AreNotEqual(Coverage(images[2]), Coverage(images[0]), "the coverage is corrected for the colour");
+
+        static int Coverage(byte[] rgba) => rgba.Where((_, i) => i % 4 == 3).Sum(a => a);
+    }
+
+    [TestMethod]
+    public void APictureBesideWholePixelsIsSpreadOverThePixelsItCovers()
+    {
+        byte[] pixels = new byte[2 * 2 * 4];
+        DomPaintSink.BlendPicture(pixels, 2, 0, 0, [200, 100, 0, 200], 1, 1, 0.25f, 0.5f);
+        CollectionAssert.AreEqual(new byte[] { 75, 38, 0, 75, 25, 13, 0, 25, 75, 38, 0, 75, 25, 13, 0, 25 }, pixels);
     }
 
     [TestMethod]
@@ -624,6 +708,7 @@ public sealed class DomPaintSinkTests
                 UI.Stack(box).Clip().Width(60).Height(30).Opacity(0.5f),
                 UI.Stack(UI.Stack().Width(30).Height(30).Background(Blue))
                     .Clip(VectorPath.Parse("M15 0 L30 15 L15 30 L0 15 Z M15 8 L22 15 L15 22 L8 15 Z", FillRule.EvenOdd)),
+                UI.Stack(UI.Stack().Width(40).Height(40).Background(Blue)).Clip(Shapes.Path(LayeredSquares())),
                 UI.Text("Stroked").TextStroke(Red, 2).FontFeatures(FontFeatures.Of("liga", 0)),
                 new PaintPainter(),
                 new SteadyPainter()).Gap(4);
@@ -655,6 +740,13 @@ public sealed class DomPaintSinkTests
         Assert.IsGreaterThanOrEqualTo(2, last.PushClipPath, "an immutable path and one built while painting");
         File.WriteAllText(Path.Combine(directory, "expect.json"), string.Create(CultureInfo.InvariantCulture,
             $$"""{"frames":{{frames.Count}},"text":{{last.DrawGlyphSpan}},"glyphImage":{{last.DrawGlyphImage}},"svg":{{last.DrawPath - last.DrawPathCanvas}},"pathCanvas":{{last.DrawPathCanvas}},"transform":{{last.PushTransform}},"image":{{last.DrawImage}},"quad":{{last.FillQuad}},"shadow":{{last.DrawShadow}},"clip":{{last.PushClip}},"clipPath":{{last.PushClipPath}},"layer":{{last.PushLayer}},"node":{{last.BeginNode}}}"""));
+    }
+
+    private sealed class Canvas(Action<PaintContext> paint) : global::Fuju.Layout
+    {
+        protected override Size Arrange(LayoutChildren children, Constraints constraints) => new(100, 40);
+
+        protected override void PaintContent(PaintContext context) => paint(context);
     }
 
     // Paints with each kind of brush, stroke, layer and map that a plain path, quad or glyph run does not have.
@@ -1039,6 +1131,9 @@ public sealed class DomPaintSinkTests
 
         public FrameOpCounts LastCounts { get; private set; } = new();
 
+        /// <summary>The pixels of every glyph image sent, in order.</summary>
+        public List<byte[]> GlyphImages { get; } = [];
+
         /// <summary>The size of the last frame: its ops and its strings, in bytes.</summary>
         public int LastOpBytes { get; private set; }
 
@@ -1237,16 +1332,20 @@ public sealed class DomPaintSinkTests
                     case FrameOp.PushClipPath:
                     {
                         counts.PushClipPath++;
-                        int key = ReadInt32(ops, ref pos);
-                        string d = ReadStringRef(ops, strings, ref pos);
-                        byte fillRule = ops[pos++];
-                        float ox = ReadSingle(ops, ref pos);
-                        float oy = ReadSingle(ops, ref pos);
-                        float scale = ReadSingle(ops, ref pos);
-                        float mirror = ReadSingle(ops, ref pos);
-                        string bounds = ReadRect(ops, ref pos);
-                        current.Commands.Add(string.Create(CultureInfo.InvariantCulture,
-                            $"PushClipPath '{d}' keyed={key != 0} rule={fillRule} ({ox:F2},{oy:F2}) s={scale:F2} m={mirror:F2} {bounds}"));
+                        current.Commands.Add($"PushClipPath {ReadRect(ops, ref pos)}");
+                        for (int layers = ReadInt32(ops, ref pos); layers > 0; layers--)
+                        {
+                            int key = ReadInt32(ops, ref pos);
+                            string d = ReadStringRef(ops, strings, ref pos);
+                            byte fillRule = ops[pos++];
+                            float ox = ReadSingle(ops, ref pos);
+                            float oy = ReadSingle(ops, ref pos);
+                            float scale = ReadSingle(ops, ref pos);
+                            float mirror = ReadSingle(ops, ref pos);
+                            current.Commands.Add(string.Create(CultureInfo.InvariantCulture,
+                                $"ClipLayer '{d}' keyed={key != 0} rule={fillRule} ({ox:F2},{oy:F2}) s={scale:F2} m={mirror:F2}"));
+                        }
+
                         break;
                     }
 
@@ -1322,6 +1421,7 @@ public sealed class DomPaintSinkTests
                         int len = ReadInt32(ops, ref pos);
                         Assert.AreEqual(pxW * pxH * 4, len, "glyph image size");
                         Assert.IsTrue(_glyphImages.Add(id), $"glyph image {id} defined twice");
+                        GlyphImages.Add(ops.Slice(pos, len).ToArray());
                         pos += len;
                         break;
                     }

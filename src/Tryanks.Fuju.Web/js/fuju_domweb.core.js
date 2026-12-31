@@ -2309,22 +2309,15 @@ addToLibrary({
           break;
         }
         // A path clip is an element as large as the path's bounds whose clip-path is an SVG clipPath (userSpaceOnUse:
-        // its units are the element's pixels, from its top-left corner) holding the path, placed as a drawn path is and
-        // filled by its rule. The clipPath's <svg> is the element's first child, before what the clip holds. A clip-path
+        // its units are the element's pixels, from its top-left corner) holding the path's layers, each placed as a drawn
+        // path is and filled by its own rule: it clips to their union, and to nothing without any. The clipPath's <svg> is the element's first child, before what the clip holds. A clip-path
         // makes the element a backdrop root: a backdrop blur inside blurs only what is inside.
         case FujuDomWeb.OP_PUSH_CLIP_PATH: {
-          const pathKey = dv.getInt32(p, true); p += 4;
-          const dOff = dv.getInt32(p, true); p += 4;
-          const dLen = dv.getInt32(p, true); p += 4;
-          const fillRule = bytes[p++] === 1 ? 'evenodd' : 'nonzero';
-          const originX = dv.getFloat32(p, true); p += 4;
-          const originY = dv.getFloat32(p, true); p += 4;
-          const scale = dv.getFloat32(p, true); p += 4;
-          const mirrorAxis = dv.getFloat32(p, true); p += 4;
           const x = dv.getFloat32(p, true); p += 4;
           const y = dv.getFloat32(p, true); p += 4;
           const width = dv.getFloat32(p, true); p += 4;
           const height = dv.getFloat32(p, true); p += 4;
+          const layers = dv.getInt32(p, true); p += 4;
           const el = FujuDomWeb.reconcileElement(top, 'clip-path', 'div', false);
           if (!el.__fujuStyled) {
             const ns = 'http://www.w3.org/2000/svg';
@@ -2337,28 +2330,38 @@ addToLibrary({
             const clipPathEl = document.createElementNS(ns, 'clipPath');
             clipPathEl.setAttribute('id', id);
             clipPathEl.setAttribute('clipPathUnits', 'userSpaceOnUse');
-            const pathEl = document.createElementNS(ns, 'path');
-            clipPathEl.appendChild(pathEl);
             svg.appendChild(clipPathEl);
             el.appendChild(svg);
-            el.__fujuPath = pathEl;
+            el.__fujuClipPath = clipPathEl;
             el.__fujuStyled = true;
           }
           FujuDomWeb.setStyle(el, 'left', (x - top.ox) + 'px');
           FujuDomWeb.setStyle(el, 'top', (y - top.oy) + 'px');
           FujuDomWeb.setStyle(el, 'width', width + 'px');
           FujuDomWeb.setStyle(el, 'height', height + 'px');
-          const pathEl = el.__fujuPath;
-          const dx = originX - x, dy = originY - y;
-          el.__fujuClip = { dx, dy, scale, mirrorAxis, fillRule };
-          FujuDomWeb.setAttr(pathEl, 'transform', Number.isFinite(mirrorAxis)
-            ? 'translate(' + (dx + 2 * mirrorAxis * scale) + ',' + dy + ') scale(' + (-scale) + ',' + scale + ')'
-            : 'translate(' + dx + ',' + dy + ') scale(' + scale + ')');
-          FujuDomWeb.setAttr(pathEl, 'clip-rule', fillRule);
-          if (pathKey === 0 || el.__fujuPathKey !== pathKey) {
-            el.__fujuPathKey = pathKey;
-            FujuDomWeb.setAttr(pathEl, 'd', readString(dOff, dLen));
+          const clipPathEl = el.__fujuClipPath;
+          for (let i = 0; i < layers; i++) {
+            const pathKey = dv.getInt32(p, true); p += 4;
+            const dOff = dv.getInt32(p, true); p += 4;
+            const dLen = dv.getInt32(p, true); p += 4;
+            const fillRule = bytes[p++] === 1 ? 'evenodd' : 'nonzero';
+            const dx = dv.getFloat32(p, true) - x; p += 4;
+            const dy = dv.getFloat32(p, true) - y; p += 4;
+            const scale = dv.getFloat32(p, true); p += 4;
+            const mirrorAxis = dv.getFloat32(p, true); p += 4;
+            const pathEl = clipPathEl.children[i] ||
+              clipPathEl.appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'path'));
+            pathEl.__fujuClip = { dx, dy, scale, mirrorAxis, fillRule };
+            FujuDomWeb.setAttr(pathEl, 'transform', Number.isFinite(mirrorAxis)
+              ? 'translate(' + (dx + 2 * mirrorAxis * scale) + ',' + dy + ') scale(' + (-scale) + ',' + scale + ')'
+              : 'translate(' + dx + ',' + dy + ') scale(' + scale + ')');
+            FujuDomWeb.setAttr(pathEl, 'clip-rule', fillRule);
+            if (pathKey === 0 || pathEl.__fujuPathKey !== pathKey) {
+              pathEl.__fujuPathKey = pathKey;
+              FujuDomWeb.setAttr(pathEl, 'd', readString(dOff, dLen));
+            }
           }
+          while (clipPathEl.children.length > layers) clipPathEl.lastElementChild.remove();
           stack.push({ el, cursor: 1, ox: x, oy: y, kept: false });
           break;
         }
@@ -3009,11 +3012,14 @@ addToLibrary({
           } else if (kind === 'clip') {
             ctx.clip(FujuDomWeb.roundedBox(width, height, s));
           } else if (kind === 'clip-path') {
-            const m = el.__fujuClip, t = ctx.getTransform();
-            ctx.translate(m.dx, m.dy);
-            FujuDomWeb.pathTransform(ctx, m);
-            ctx.clip(new Path2D(el.__fujuPath.getAttribute('d')), m.fillRule);
-            ctx.setTransform(t.a, t.b, t.c, t.d, t.e, t.f);
+            const layers = el.__fujuClipPath.children;
+            if (layers.length > 1) {
+              FujuDomWeb.paintClipUnion(ctx, el, layers, state);
+              ctx.restore();
+              continue;
+            }
+            if (layers.length) FujuDomWeb.withClipLayer(ctx, layers[0], (path, rule) => ctx.clip(path, rule));
+            else ctx.clip(new Path2D());
           }
           FujuDomWeb.paintChildren(ctx, el, state);
         } else {
@@ -3023,6 +3029,40 @@ addToLibrary({
         }
         ctx.restore();
       }
+    },
+
+    // Calls `use` with a path clip's layer and its fill rule, the context in the layer's units meanwhile.
+    withClipLayer(ctx, pathEl, use) {
+      const m = pathEl.__fujuClip, t = ctx.getTransform();
+      ctx.translate(m.dx, m.dy);
+      FujuDomWeb.pathTransform(ctx, m);
+      use(new Path2D(pathEl.getAttribute('d')), m.fillRule);
+      ctx.setTransform(t.a, t.b, t.c, t.d, t.e, t.f);
+    },
+
+    // A canvas clips by one path and one rule, which a union of layers with rules of their own is not. What the clip holds
+    // is painted over the whole canvas, and what was there before is put back outside the layers.
+    paintClipUnion(ctx, el, layers, state) {
+      const t = ctx.getTransform(), width = ctx.canvas.width, height = ctx.canvas.height;
+      const before = FujuDomWeb.beginBuffer(state, width, height);
+      before.drawImage(ctx.canvas, 0, 0);
+      const mask = FujuDomWeb.beginBuffer(state, width, height);
+      mask.save();
+      mask.setTransform(t.a, t.b, t.c, t.d, t.e, t.f);
+      mask.fillStyle = '#000';
+      for (const layer of layers) FujuDomWeb.withClipLayer(mask, layer, (path, rule) => mask.fill(path, rule));
+      mask.restore();
+      before.save();
+      before.globalCompositeOperation = 'destination-out';
+      before.drawImage(mask.canvas, 0, 0);
+      before.restore();
+      FujuDomWeb.paintChildren(ctx, el, state);
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalCompositeOperation = 'destination-in';
+      ctx.drawImage(mask.canvas, 0, 0);
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.drawImage(before.canvas, 0, 0);
+      state.depth -= 2;
     },
 
     pathTransform(ctx, m) {

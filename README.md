@@ -459,8 +459,9 @@ instruction sets".)
   alone).
 - **Clips.** A rounded-rectangle clip is an element with `overflow: clip` and a `border-radius`; a clip to a vector
   path (a node's `.Clip(shape)` with a path, `PaintContext.PushClip` with a path) is an element as large as the path's
-  bounds whose `clip-path` refers to an SVG `<clipPath>` holding the path, with its fill rule as `clip-rule`. What a
-  clip holds is placed inside its element, so clips, layers and transforms nest as they are pushed.
+  bounds whose `clip-path` refers to an SVG `<clipPath>` holding the path, with its fill rule as `clip-rule`. A path of
+  several layers or colours is one `<path>` for each, which clip to their union. What a clip holds is placed inside its
+  element, so clips, layers and transforms nest as they are pushed.
 - **Transforms and layers.** A transform is an element with a CSS `matrix()`, rotations and skews included. A layer is
   an element with its opacity and blur, isolated from what is behind it; its blend mode is `mix-blend-mode`, and
   `LayerOperator.Plus` at full opacity is `plus-lighter`. For a mask or `BlendMode.HardMix`, the page draws the nearest

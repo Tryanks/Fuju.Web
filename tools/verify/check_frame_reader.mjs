@@ -297,15 +297,18 @@ for (const el of surface.querySelectorAll('div.fuju-clip-path')) {
   clipIds.add(id);
   if (clipPath.getAttribute('clipPathUnits') !== 'userSpaceOnUse') fail('clipPath ' + id + ' is not in the element\'s units');
   if (!el.style.cssText.includes('clip-path:url(#' + id + ')')) fail('a path clip does not clip by its clipPath ' + id);
-  const pathEl = clipPath.children[0];
-  if (!pathEl || !pathEl.getAttribute('d') || !/^(nonzero|evenodd)$/.test(pathEl.getAttribute('clip-rule') || '')) {
-    fail('clipPath ' + id + ' has no path data or rule');
+  if (!clipPath.children.length) fail('clipPath ' + id + ' has no path');
+  for (const pathEl of clipPath.children) {
+    if (!pathEl.getAttribute('d') || !/^(nonzero|evenodd)$/.test(pathEl.getAttribute('clip-rule') || '')) {
+      fail('clipPath ' + id + ' has a path without data or rule');
+    }
   }
   if (el.children.length < 2) fail('path clip ' + id + ' holds nothing');
 }
 if (![...clipIds].length || !surface.querySelectorAll('path').some((p) => p.getAttribute('clip-rule') === 'evenodd')) {
   fail('no path clip by the even-odd rule');
 }
+if (!surface.querySelectorAll('clipPath').some((e) => e.children.length === 2)) fail('no path clip to the union of two layers');
 // The paints, strokes, blends and maps of DomPaintSinkTests.PaintPainter, as the page sets them.
 const paths = surface.querySelectorAll('svg.fuju-svg').flatMap((e) => e.querySelectorAll('path'));
 const must = (ok, what) => { if (!ok) fail('no ' + what); };
@@ -335,6 +338,7 @@ const output = surface.__fujuOutput;
 must(output && output.parentNode === surface, 'surface compositor');
 const operations = output.getContext('2d').operations;
 must(operations.includes('source-in') && operations.includes('copy'), 'alpha and hard mix compositing');
+must(operations.includes('destination-in') && operations.includes('lighter'), 'layered path clip on the compositor\'s canvas');
 must(w.composites.hidden.size > 0 && w.composites.depth === 0, 'balanced layer buffers');
 const hidden = [...w.composites.hidden];
 w.operators.clear();

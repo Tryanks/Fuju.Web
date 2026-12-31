@@ -1121,15 +1121,19 @@ internal sealed unsafe class DomPaintSink : IPaintSink
 
     // The page clips with an SVG clipPath on an element as large as the path's bounds (those of its points, curves'
     // control points included, which hold the curves), so that what is inside it is placed as in any other container.
-    // The core ends every clip it starts, so one is written whatever the path: an empty path clips everything away.
+    // The core ends every clip it starts, so one is written whatever the path: an empty path, or none, clips everything
+    // away. A path of several layers clips to their union, each filled by its own rule.
     public void PushClip(in PaintPath path)
     {
         if (_skipOwn)
             return;
 
+        int layers = path.LayerCount;
         _writer.WriteOp(FrameOp.PushClipPath);
-        WritePath(in path);
         _writer.WriteRect(PathBounds(path.Coordinates, path.Origin, path.Scale, path.MirrorAxis));
+        _writer.WriteInt32(layers);
+        for (int i = 0; i < layers; i++)
+            WritePath(path.GetLayer(i));
     }
 
     // The bounds of a path's points in the node's coordinates, placed and mirrored as the page places it; empty, at the
@@ -1615,11 +1619,11 @@ internal static class GlyphImageKey
         key = Mix(key, BitConverter.SingleToUInt32Bits(color.G));
         key = Mix(key, BitConverter.SingleToUInt32Bits(color.B));
         key = Mix(key, BitConverter.SingleToUInt32Bits(color.A));
+        key = Mix(key, BitConverter.SingleToUInt32Bits(tone.R));
         return Mix(key, drawsColorGlyphs ? 1u : 0u);
     }
 
     public static ulong Add(ulong key, int font, ushort glyph, int dx, int dy)
-        key = Mix(key, BitConverter.SingleToUInt32Bits(tone.R));
     {
         key = Mix(key, (uint)font);
         key = Mix(key, glyph);
