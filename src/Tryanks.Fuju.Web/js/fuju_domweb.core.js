@@ -1745,6 +1745,9 @@ addToLibrary({
           f.suppressFocus = false;
         }
       }
+      // The browser has moved the caret, to the end mostly, and says so later: not the user's selection, which would keep
+      // the application's, set right after its text, from the field.
+      [f.selStart, f.selEnd] = FujuDomWeb.getFieldSelection(f.el);
     },
 
     setFieldSelection(id, anchor, caret) {
