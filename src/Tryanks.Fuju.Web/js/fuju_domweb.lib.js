@@ -499,7 +499,8 @@ addToLibrary({
   fuju_domweb_file_release: (id) => {
     const value = FujuDomWeb.files.get(id);
     FujuDomWeb.files.delete(id);
-    if (value && value.stream) value.chain.then(() => value.stream.close()).catch(() => value.stream.abort().catch(() => {}));
+    // An open writer, known by its chain: a File has a stream too, its method.
+    if (value && value.chain) value.chain.then(() => value.stream.close()).catch(() => value.stream.abort().catch(() => {}));
   },
 
   fuju_domweb_file_read__deps: ['$FujuDomWeb', '$FujuDomWebHeap'],
