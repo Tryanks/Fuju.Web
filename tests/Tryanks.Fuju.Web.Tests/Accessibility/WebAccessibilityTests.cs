@@ -208,6 +208,7 @@ public sealed class WebAccessibilityTests
         // field, whose text is its own.
         JsonElement root = Serialize(() => UI.Column(
             UI.Text("Hello").TestId("hello"),
+            UI.Column(UI.Text("Guten Tag").TestId("same")).Language("de").AccessibleName("Deutsch").TestId("german"),
             UI.Row(UI.Text("Report"), UI.Stack().Width(8).Height(8).Clickable(() => { }).AccessibleName("Close tab").TestId("close"))
                 .Clickable(() => { }).Role(SemanticRole.Tab).AccessibleName("Report").AccessibleDescription("Report").TestId("tab"),
             UI.TextField("draft").AccessibleName("Notes").AccessibleDescription("Saved as you type").TestId("notes")),
@@ -217,6 +218,9 @@ public sealed class WebAccessibilityTests
         Assert.AreEqual("span", hello.GetProperty("tag").GetString());
         Assert.AreEqual("Hello", hello.GetProperty("text").GetString());
         Assert.IsNull(Attr(hello, "aria-label"));
+        Assert.IsNull(Attr(hello, "lang"), "none stated");
+        Assert.AreEqual("de", Attr(ByTestId(root, "german"), "lang"));
+        Assert.IsNull(Attr(ByTestId(root, "same"), "lang"), "inherited from the element around it");
 
         JsonElement tab = ByTestId(root, "tab");
         Assert.IsFalse(tab.TryGetProperty("children", out _), "the close button is not inside the tab");

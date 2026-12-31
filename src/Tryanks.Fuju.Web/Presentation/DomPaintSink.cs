@@ -38,6 +38,13 @@ internal sealed unsafe class DomPaintSink : IPaintSink
     /// <summary>Receives a bitmap's pixels in place of the page, in tests.</summary>
     internal delegate void BitmapUploader(int bitmapId, Bitmap bitmap);
 
+    // The positions inside a device pixel a glyph of a run without text is rasterised at, on either axis.
+    private const int SubpixelBits = 2;
+    private const int SubpixelSteps = 1 << SubpixelBits;
+
+    // The grey levels a gradient's brightness is told apart in, to correct its glyphs' coverage.
+    private const int ToneSteps = 4;
+
     private const byte SpanRightToLeft = 1;
     private const byte SpanItalic = 2;
     private const byte SpanSyntheticBold = 4;
@@ -641,6 +648,7 @@ internal sealed unsafe class DomPaintSink : IPaintSink
 
     // A run without text (glyphs drawn by id, such as an icon font's) is rasterised here into one image, kept on the page
     // under a key of everything that decides its pixels: drawn again with the same key, it is not rasterised or sent again.
+    // Each glyph is at the nearest quarter of a device pixel to its place in the node; the image's edges are whole pixels.
     private void DrawRasterizedGlyphRun(in PaintGlyphRun run)
     {
         if (_textSystem is null)
@@ -650,20 +658,29 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         ReadOnlySpan<ShapedGlyph> glyphs = run.Glyphs;
         Color fgColor = run.HasBrush ? Color.White
             : new Color(run.Color.R, run.Color.G, run.Color.B, run.Color.A * run.Opacity);
+        Color tone = run.HasBrush ? BrightnessOf(run.Brush) : fgColor;
         int count = glyphs.Length;
         if (_glyphOrigins.Length < count * 2)
             _glyphOrigins = new int[Math.Max(count * 2, _glyphOrigins.Length * 2)];
         Span<int> origins = _glyphOrigins.AsSpan(0, count * 2);
 
-        ulong key = GlyphImageKey.Start(run.FontSize, scale, fgColor, run.DrawsColorGlyphs);
+        ulong key = GlyphImageKey.Start(run.FontSize, scale, fgColor, tone, run.DrawsColorGlyphs);
+        int firstX = 0, firstY = 0;
         for (int i = 0; i < count; i++)
         {
             ref readonly ShapedGlyph g = ref glyphs[i];
-            int gx = (int)MathF.Round((run.BaselineOrigin.X + g.X) * scale);
-            int gy = (int)MathF.Round((run.BaselineOrigin.Y + g.Y) * scale);
-            origins[i * 2] = gx;
-            origins[i * 2 + 1] = gy;
-            key = GlyphImageKey.Add(key, g.Font.Value, g.Glyph, gx - origins[0], gy - origins[1]);
+            int gx = StepOf((run.BaselineOrigin.X + g.X) * scale);
+            int gy = StepOf((run.BaselineOrigin.Y + g.Y) * scale);
+            if (i == 0)
+            {
+                firstX = gx >> SubpixelBits;
+                firstY = gy >> SubpixelBits;
+            }
+
+            // Relative to the first glyph's whole pixel, so that a run moved by whole pixels is the same image.
+            origins[i * 2] = gx - (firstX << SubpixelBits);
+            origins[i * 2 + 1] = gy - (firstY << SubpixelBits);
+            key = GlyphImageKey.Add(key, g.Font.Value, g.Glyph, origins[i * 2], origins[i * 2 + 1]);
         }
 
         bool kept = _stack[_stackDepth - 1].Kept;
@@ -676,7 +693,7 @@ internal sealed unsafe class DomPaintSink : IPaintSink
                 return;
             }
 
-            slot = RasterizeGlyphImage(in run, origins, fgColor, key);
+            slot = RasterizeGlyphImage(in run, origins, fgColor, tone, key);
             if (slot is null)
                 return;
         }
@@ -685,8 +702,8 @@ internal sealed unsafe class DomPaintSink : IPaintSink
             UseSlot(slot);
         _writer.WriteOp(run.HasBrush ? FrameOp.DrawGradientGlyphImage : FrameOp.DrawGlyphImage);
         _writer.WriteInt32(slot.Id);
-        _writer.WriteSingle((origins[0] + slot.Left) / scale);
-        _writer.WriteSingle((origins[1] + slot.Top) / scale);
+        _writer.WriteSingle((firstX + slot.Left) / scale);
+        _writer.WriteSingle((firstY + slot.Top) / scale);
         _writer.WriteSingle(slot.Width / scale);
         _writer.WriteSingle(slot.Height / scale);
         if (run.HasBrush)
@@ -696,9 +713,31 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         }
     }
 
-    private ResourceSlot? RasterizeGlyphImage(in PaintGlyphRun run, ReadOnlySpan<int> origins, Color fgColor, ulong key)
+    // A position in device pixels, to the nearest step; its whole pixel is this shifted right by SubpixelBits.
+    private static int StepOf(float position) => (int)MathF.Floor(position * SubpixelSteps + 0.5f);
+
+    // The grey a gradient's glyphs are corrected for: the brightness of its stops' mean, in few steps, so that a gradient
+    // that moves or changes a little keeps the glyphs' image.
+    private static Color BrightnessOf(in PaintBrush brush)
+    {
+        ReadOnlySpan<GradientStop> stops = brush.Stops;
+        float sum = 0, weight = 0;
+        for (int i = 0; i < stops.Length; i++)
+        {
+            Color c = stops[i].Color;
+            sum += ((0.30f * c.R) + (0.59f * c.G) + (0.11f * c.B)) * c.A;
+            weight += c.A;
+        }
+
+        float grey = weight > 0 ? MathF.Round(Math.Clamp(sum / weight, 0, 1) * ToneSteps) / ToneSteps : 0;
+        return new Color(grey, grey, grey, 1);
+    }
+
+    // origins: each glyph's position in steps, from the whole pixel the first glyph is in.
+    private ResourceSlot? RasterizeGlyphImage(in PaintGlyphRun run, ReadOnlySpan<int> origins, Color fgColor, Color toneColor, ulong key)
     {
         ITextSystem textSystem = _textSystem!;
+        int tone = textSystem.GetGlyphTone(toneColor);
         float scale = _frameScale;
         ReadOnlySpan<ShapedGlyph> glyphs = run.Glyphs;
         int count = glyphs.Length;
@@ -712,24 +751,26 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         for (int i = 0; i < count; i++)
         {
             ref readonly ShapedGlyph g = ref glyphs[i];
-            int gx = origins[i * 2];
-            int gy = origins[i * 2 + 1];
+            int gx = origins[i * 2] >> SubpixelBits;
+            int gy = origins[i * 2 + 1] >> SubpixelBits;
+            float subpixelX = (origins[i * 2] & (SubpixelSteps - 1)) / (float)SubpixelSteps;
+            float subpixelY = (origins[i * 2 + 1] & (SubpixelSteps - 1)) / (float)SubpixelSteps;
             _masks[i] = default;
             _colorGlyphs[i] = default;
 
-            GlyphBitmap mask = textSystem.RasterizeGlyph(g.Font, g.Glyph, run.FontSize, scale, 0f);
+            GlyphBitmap mask = textSystem.RasterizeGlyph(g.Font, g.Glyph, run.FontSize, scale, subpixelX, subpixelY, tone);
             if (mask.IsColor)
             {
                 if (!run.DrawsColorGlyphs)
                     continue;
-                ColorGlyphBitmap colorBmp = textSystem.RasterizeColorGlyph(g.Font, g.Glyph, run.FontSize, scale, 0f, fgColor);
+                ColorGlyphBitmap colorBmp = textSystem.RasterizeColorGlyph(g.Font, g.Glyph, run.FontSize, scale, subpixelX, subpixelY, fgColor);
                 if (colorBmp.Width <= 0 || colorBmp.Height <= 0)
                     continue;
                 _colorGlyphs[i] = colorBmp;
-                minX = Math.Min(minX, gx + colorBmp.Left);
-                minY = Math.Min(minY, gy + colorBmp.Top);
-                maxX = Math.Max(maxX, gx + colorBmp.Left + colorBmp.Width);
-                maxY = Math.Max(maxY, gy + colorBmp.Top + colorBmp.Height);
+                minX = Math.Min(minX, gx + (int)MathF.Floor(colorBmp.Left));
+                minY = Math.Min(minY, gy + (int)MathF.Floor(colorBmp.Top));
+                maxX = Math.Max(maxX, gx + (int)MathF.Ceiling(colorBmp.Left) + colorBmp.Width);
+                maxY = Math.Max(maxY, gy + (int)MathF.Ceiling(colorBmp.Top) + colorBmp.Height);
             }
             else if (mask.Width > 0 && mask.Height > 0)
             {
@@ -755,6 +796,7 @@ internal sealed unsafe class DomPaintSink : IPaintSink
             _pixels = new byte[Math.Max(byteCount, _pixels.Length * 2)];
         Span<byte> rgba = _pixels.AsSpan(0, byteCount);
         rgba.Clear();
+        GlyphCorrection correction = textSystem.GlyphCorrection;
         byte fgR = ToByte(fgColor.R), fgG = ToByte(fgColor.G), fgB = ToByte(fgColor.B), fgA = ToByte(fgColor.A);
 
         for (int i = 0; i < count; i++)
@@ -762,8 +804,8 @@ internal sealed unsafe class DomPaintSink : IPaintSink
             GlyphBitmap mask = _masks[i];
             if (mask.Width > 0 && mask.Height > 0)
             {
-                int ox = origins[i * 2] + mask.Left - minX;
-                int oy = origins[i * 2 + 1] + mask.Top - minY;
+                int ox = (origins[i * 2] >> SubpixelBits) + mask.Left - minX;
+                int oy = (origins[i * 2 + 1] >> SubpixelBits) + mask.Top - minY;
                 for (int row = 0; row < mask.Height; row++)
                 {
                     int srcRow = row * mask.Width;
@@ -773,6 +815,8 @@ internal sealed unsafe class DomPaintSink : IPaintSink
                         byte cov = mask.Coverage[srcRow + col];
                         if (cov == 0)
                             continue;
+                        if (cov != 255)
+                            cov = ToByte(correction.Apply(cov / 255f, toneColor));
                         int srcA = (cov * fgA + 127) / 255;
                         int srcR = (fgR * srcA + 127) / 255;
                         int srcG = (fgG * srcA + 127) / 255;
@@ -785,18 +829,10 @@ internal sealed unsafe class DomPaintSink : IPaintSink
             ColorGlyphBitmap colBmp = _colorGlyphs[i];
             if (colBmp.Pixels is { } colPixels && colBmp.Width > 0 && colBmp.Height > 0)
             {
-                int ox = origins[i * 2] + colBmp.Left - minX;
-                int oy = origins[i * 2 + 1] + colBmp.Top - minY;
-                for (int row = 0; row < colBmp.Height; row++)
-                {
-                    int srcRow = row * colBmp.Width * 4;
-                    int dstRow = (oy + row) * width;
-                    for (int col = 0; col < colBmp.Width; col++)
-                    {
-                        int sIdx = srcRow + col * 4;
-                        BlendPremul(rgba, (dstRow + ox + col) * 4, colPixels[sIdx], colPixels[sIdx + 1], colPixels[sIdx + 2], colPixels[sIdx + 3]);
-                    }
-                }
+                int left = (int)MathF.Floor(colBmp.Left), top = (int)MathF.Floor(colBmp.Top);
+                int ox = (origins[i * 2] >> SubpixelBits) + left - minX;
+                int oy = (origins[i * 2 + 1] >> SubpixelBits) + top - minY;
+                BlendPicture(rgba, width, ox, oy, colPixels, colBmp.Width, colBmp.Height, colBmp.Left - left, colBmp.Top - top);
             }
         }
 
@@ -818,8 +854,8 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         var slot = new ResourceSlot(_glyphImageIds.Take(), ResourceKind.GlyphImage)
         {
             Key = key,
-            Left = minX - origins[0],
-            Top = minY - origins[1],
+            Left = minX,
+            Top = minY,
             Width = width,
             Height = height,
         };
@@ -831,6 +867,39 @@ internal sealed unsafe class DomPaintSink : IPaintSink
         _writer.WriteInt32(height);
         _writer.WriteBytes(rgba);
         return slot;
+    }
+
+    // Blends a premultiplied picture whose corner is (dx, dy) into the pixel (ox, oy), a fraction reading between pixels.
+    internal static void BlendPicture(Span<byte> dst, int dstWidth, int ox, int oy, ReadOnlySpan<byte> src, int width, int height, float dx, float dy)
+    {
+        int columns = dx > 0 ? width + 1 : width, rows = dy > 0 ? height + 1 : height;
+        for (int row = 0; row < rows; row++)
+        {
+            int at = ((oy + row) * dstWidth + ox) * 4;
+            for (int col = 0; col < columns; col++, at += 4)
+            {
+                if (dx <= 0 && dy <= 0)
+                {
+                    int s = (row * width + col) * 4;
+                    BlendPremul(dst, at, src[s], src[s + 1], src[s + 2], src[s + 3]);
+                    continue;
+                }
+
+                System.Numerics.Vector4 sum = Texel(src, width, height, col, row) * ((1 - dx) * (1 - dy))
+                    + Texel(src, width, height, col - 1, row) * (dx * (1 - dy))
+                    + Texel(src, width, height, col, row - 1) * ((1 - dx) * dy)
+                    + Texel(src, width, height, col - 1, row - 1) * (dx * dy);
+                BlendPremul(dst, at, (int)(sum.X + 0.5f), (int)(sum.Y + 0.5f), (int)(sum.Z + 0.5f), (int)(sum.W + 0.5f));
+            }
+        }
+
+        static System.Numerics.Vector4 Texel(ReadOnlySpan<byte> src, int width, int height, int x, int y)
+        {
+            if ((uint)x >= (uint)width || (uint)y >= (uint)height)
+                return default;
+            int s = (y * width + x) * 4;
+            return new System.Numerics.Vector4(src[s], src[s + 1], src[s + 2], src[s + 3]);
+        }
     }
 
     private static void BlendPremul(Span<byte> dst, int idx, int srcR, int srcG, int srcB, int srcA)
@@ -1537,7 +1606,7 @@ internal static class GlyphImageKey
     private const ulong Offset = 14695981039346656037UL;
     private const ulong Prime = 1099511628211UL;
 
-    public static ulong Start(float fontSize, float scale, Color color, bool drawsColorGlyphs)
+    public static ulong Start(float fontSize, float scale, Color color, Color tone, bool drawsColorGlyphs)
     {
         ulong key = Offset;
         key = Mix(key, BitConverter.SingleToUInt32Bits(fontSize));
@@ -1550,6 +1619,7 @@ internal static class GlyphImageKey
     }
 
     public static ulong Add(ulong key, int font, ushort glyph, int dx, int dy)
+        key = Mix(key, BitConverter.SingleToUInt32Bits(tone.R));
     {
         key = Mix(key, (uint)font);
         key = Mix(key, glyph);

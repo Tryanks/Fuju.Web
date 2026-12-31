@@ -1,8 +1,10 @@
+using Fuju.Typography;
+
 namespace Tryanks.Fuju.Web.HarfRust;
 
 /// <summary>
-/// The one place that decides how glyphs look on Linux: no hinting, grayscale anti-aliasing with exact area coverage,
-/// subpixel positioning, synthetic styles, and the coverage correction for blending in gamma space.
+/// The one place that decides how glyphs of the HarfRust text system look: no hinting, grayscale anti-aliasing with exact area coverage,
+/// subpixel positioning, synthetic styles, and the correction of the coverage for the text colour.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -12,19 +14,16 @@ namespace Tryanks.Fuju.Web.HarfRust;
 /// sizes on low-resolution screens.
 /// </para>
 /// <para>
-/// <b>Subpixel positioning.</b> Glyphs are rasterised at the exact fractional origin requested; the core's glyph atlas
-/// asks for quarter pixels, as on macOS and Windows. Vertically, baselines are whole device pixels.
+/// <b>Subpixel positioning.</b> Glyphs are rasterised at the exact fractional origin requested, on both axes; the core's
+/// glyph atlas chooses the positions it asks for, as on macOS and Windows.
 /// </para>
 /// <para>
-/// <b>Gamma and contrast.</b> The rasteriser's coverage is linear in area. The framework blends in gamma space
-/// (<c>shaders/metal/PORTING.md</c>), where linear coverage makes dark text on a light background look thin and light.
-/// Direct3D's glyph path corrects the mask, for a black foreground, with DirectWrite's grayscale enhanced contrast and
-/// alpha correction; Core Text darkens with font smoothing, also at the level of a black fill. Linux has no system
-/// rendering parameters to read, so the masks carry the same correction as Windows at Windows' default parameters
-/// (gamma 1.8, enhanced contrast 1.0), which makes black text on Linux match black text on Windows in weight, and lighter
-/// colours come out somewhat thinner than they would be drawn natively. The algorithm is copied from
-/// <c>Fuju.Windows.Typography.GlyphRendering.BuildCorrection</c> (the one published in Windows Terminal's
-/// <c>dwrite_helpers</c>); keep the two in step.
+/// <b>Gamma and contrast.</b> The rasteriser's coverage is linear in area, and the masks hold it as it is. The framework
+/// blends in gamma space (<c>shaders/metal/PORTING.md</c>), where linear coverage gives text a weight that depends on its
+/// colour. The renderer corrects it in the glyph shader, for the colour of each glyph, with DirectWrite's grayscale enhanced
+/// contrast and alpha correction (<see cref="global::Fuju.Typography.GlyphCorrection"/>). These systems have no rendering parameters
+/// to read, so the correction is Windows' at its default parameters (gamma 1.8, enhanced contrast 1.0), and text has the
+/// weight it has on Windows.
 /// </para>
 /// <para>
 /// <b>Synthetic styles</b>, used only when the system has no real face: an oblique slant of 12 degrees
@@ -47,53 +46,36 @@ internal static class GlyphRendering
     /// <summary>How much heavier a synthetic bold's outline is made, across and up, and how much its advance grows, in ems.</summary>
     public const float EmboldenFraction = 1f / 24;
 
-    private static byte[]? s_correction;
+    /// <summary>What the renderer does to the masks' linear coverage for a glyph's colour.</summary>
+    public static GlyphCorrection Correction { get; } = GlyphCorrection.Create(Gamma, EnhancedContrast);
 
-    /// <summary>Maps linear coverage to the coverage the framework should blend in gamma space.</summary>
-    public static ReadOnlySpan<byte> Correction => s_correction ??= BuildCorrection(Gamma, EnhancedContrast);
+    private static byte[]? s_linearOfBlack;
 
-    /// <summary>Applies <see cref="Correction"/> to a mask in place.</summary>
-    public static void Correct(Span<byte> coverage)
+    /// <summary>
+    /// Turns the coverage of black text that the platform drew itself (<see cref="IFallbackGlyphSource"/>), which is what it
+    /// blends, into the coverage <see cref="Correction"/> makes it from, in place: black text is then blended as the platform
+    /// draws it, and text of any other colour has the weight of the text beside it.
+    /// </summary>
+    public static void Uncorrect(Span<byte> coverage)
     {
-        ReadOnlySpan<byte> table = Correction;
+        byte[] table = s_linearOfBlack ??= LinearOfBlack();
         for (int i = 0; i < coverage.Length; i++)
             coverage[i] = table[coverage[i]];
     }
 
-    /// <summary>DirectWrite's grayscale enhanced contrast followed by its alpha correction, for a black foreground.</summary>
-    internal static byte[] BuildCorrection(float gamma, float contrast)
+    private static byte[] LinearOfBlack()
     {
-        // DWrite_GetGammaRatios: the ratios for gamma 1.0 to 2.2 in steps of 0.1, each divided by 4.
-        ReadOnlySpan<float> ratios =
-        [
-            0.0000f, 0.0000f, 0.0000f, 0.0000f,
-            0.0166f, -0.0807f, 0.2227f, -0.0751f,
-            0.0350f, -0.1760f, 0.4325f, -0.1370f,
-            0.0543f, -0.2821f, 0.6302f, -0.1876f,
-            0.0739f, -0.3963f, 0.8167f, -0.2287f,
-            0.0933f, -0.5161f, 0.9926f, -0.2616f,
-            0.1121f, -0.6395f, 1.1588f, -0.2877f,
-            0.1300f, -0.7649f, 1.3159f, -0.3080f,
-            0.1469f, -0.8911f, 1.4644f, -0.3234f,
-            0.1627f, -1.0170f, 1.6051f, -0.3347f,
-            0.1773f, -1.1420f, 1.7385f, -0.3426f,
-            0.1908f, -1.2652f, 1.8650f, -0.3476f,
-            0.2031f, -1.3864f, 1.9851f, -0.3501f,
-        ];
-        int index = Math.Clamp((int)((gamma * 10.0f) + 0.5f), 10, 22) - 10;
-        const float norm24 = (float)(256.0 / 255 * 4);
-        float g1 = norm24 * (ratios[(index * 4) + 1] / 4f);
-        float g3 = norm24 * (ratios[(index * 4) + 3] / 4f);
-        float k = Math.Max(0f, contrast);
         var table = new byte[256];
+        int linear = 0;
         for (int i = 0; i < 256; i++)
         {
-            float a = i / 255f;
-            float contrasted = a * (k + 1f) / ((a * k) + 1f);
-            float corrected = contrasted + (contrasted * (1f - contrasted) * ((g1 * contrasted) + g3));
-            table[i] = (byte)Math.Clamp((int)MathF.Round(corrected * 255f), 0, 255);
+            while (linear < 255 && Blended(linear + 1) - i <= i - Blended(linear))
+                linear++;
+            table[i] = (byte)linear;
         }
 
         return table;
+
+        static float Blended(int linear) => Correction.Apply(linear / 255f, Color.Black) * 255;
     }
 }

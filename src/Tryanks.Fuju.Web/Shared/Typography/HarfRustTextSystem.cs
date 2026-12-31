@@ -221,7 +221,10 @@ internal sealed unsafe class HarfRustTextSystem : ITextSystem, IDisposable
     }
 
     /// <inheritdoc/>
-    public GlyphBitmap RasterizeGlyph(FontId font, ushort glyph, float size, float scale, float subpixelX)
+    public GlyphCorrection GlyphCorrection => GlyphRendering.Correction;
+
+    /// <inheritdoc/>
+    public GlyphBitmap RasterizeGlyph(FontId font, ushort glyph, float size, float scale, float subpixelX, float subpixelY, int tone)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ValidatePositive(size, nameof(size));
@@ -229,14 +232,22 @@ internal sealed unsafe class HarfRustTextSystem : ITextSystem, IDisposable
         FontEntry entry = Entry(font);
         FontFace? face = entry.Face;
         if (entry.Fallback is { } fallback)
-            return glyph < fallback.Glyphs.Count ? _fallbackGlyphs!.Rasterize(fallback.Glyphs[glyph], size, scale, subpixelX) : Empty;
+        {
+            if (glyph >= fallback.Glyphs.Count)
+                return Empty;
+            GlyphBitmap drawn = _fallbackGlyphs!.Rasterize(fallback.Glyphs[glyph], size, scale, subpixelX, subpixelY);
+            GlyphRendering.Uncorrect(drawn.Coverage);
+            return drawn;
+        }
+
         if (face is null || glyph >= face.GlyphCount)
             return Empty;
         if (face.HasColourGlyphs && face.IsDrawnInColour(glyph))
             return GlyphBitmap.ColorGlyph;
         subpixelX = float.IsNaN(subpixelX) ? 0 : Math.Clamp(subpixelX, 0, LargestBelowOne);
+        subpixelY = float.IsNaN(subpixelY) ? 0 : Math.Clamp(subpixelY, 0, LargestBelowOne);
 
-        OutlineTransform transform = OutlineTransform.ForFontUnits(face.UnitsPerEm, size, scale, subpixelX);
+        OutlineTransform transform = OutlineTransform.ForFontUnits(face.UnitsPerEm, size, scale, subpixelX, subpixelY);
         if (entry.SyntheticItalic)
             transform = transform with { M21 = transform.M11 * GlyphRendering.ObliqueSkew };
         _rasterizer.Begin(transform);
@@ -252,25 +263,23 @@ internal sealed unsafe class HarfRustTextSystem : ITextSystem, IDisposable
             return Empty;
         }
 
-        GlyphBitmap bitmap = _rasterizer.Finish();
-        if (bitmap.Width > 0)
-            GlyphRendering.Correct(bitmap.Coverage.AsSpan(0, bitmap.Width * bitmap.Height));
-        return bitmap;
+        return _rasterizer.Finish();
     }
 
     /// <inheritdoc/>
-    public ColorGlyphBitmap RasterizeColorGlyph(FontId font, ushort glyph, float size, float scale, float subpixelX, Color foreground)
+    public ColorGlyphBitmap RasterizeColorGlyph(FontId font, ushort glyph, float size, float scale, float subpixelX, float subpixelY, Color foreground)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ValidatePositive(size, nameof(size));
         ValidatePositive(scale, nameof(scale));
         FontEntry entry = Entry(font);
         if (entry.Fallback is { } fallback)
-            return glyph < fallback.Glyphs.Count ? _fallbackGlyphs!.RasterizeColor(fallback.Glyphs[glyph], size, scale, subpixelX) : default;
+            return glyph < fallback.Glyphs.Count ? _fallbackGlyphs!.RasterizeColor(fallback.Glyphs[glyph], size, scale, subpixelX, subpixelY) : default;
         if (entry.Face is not { } face || glyph >= face.GlyphCount || !face.IsDrawnInColour(glyph))
             return default;
         subpixelX = float.IsNaN(subpixelX) ? 0 : Math.Clamp(subpixelX, 0, LargestBelowOne);
-        return (_colorPainter ??= new ColorGlyphPainter()).Paint(Instance(entry, size).Font, face, glyph, size * scale, subpixelX, foreground);
+        subpixelY = float.IsNaN(subpixelY) ? 0 : Math.Clamp(subpixelY, 0, LargestBelowOne);
+        return (_colorPainter ??= new ColorGlyphPainter()).Paint(Instance(entry, size).Font, face, glyph, size * scale, subpixelX, subpixelY, foreground);
     }
 
     /// <inheritdoc/>

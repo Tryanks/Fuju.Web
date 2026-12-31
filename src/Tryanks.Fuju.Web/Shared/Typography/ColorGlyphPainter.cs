@@ -93,8 +93,9 @@ internal sealed unsafe class ColorGlyphPainter : IDisposable
     /// <param name="glyph">The glyph.</param>
     /// <param name="pixelsPerEm">Device pixels per em: the font size times the scale.</param>
     /// <param name="subpixelX">The origin's offset within its device pixel.</param>
+    /// <param name="subpixelY">The origin's offset within its device pixel.</param>
     /// <param name="foreground">The text colour, opaque.</param>
-    public ColorGlyphBitmap Paint(nint font, FontFace face, ushort glyph, float pixelsPerEm, float subpixelX, Color foreground)
+    public ColorGlyphBitmap Paint(nint font, FontFace face, ushort glyph, float pixelsPerEm, float subpixelX, float subpixelY, Color foreground)
     {
         float s = pixelsPerEm / face.UnitsPerEm;
         uint ppem = (uint)Math.Clamp(MathF.Round(pixelsPerEm), 1, 65535);
@@ -105,7 +106,7 @@ internal sealed unsafe class ColorGlyphPainter : IDisposable
         try
         {
             // Measure, in device coordinates relative to the pixel of the origin.
-            var device = new Affine(s, 0, 0, -s, subpixelX, 0);
+            var device = new Affine(s, 0, 0, -s, subpixelX, subpixelY);
             float advance = Math.Max(HarfRustApi.hr_font_get_glyph_h_advance(font, glyph), face.UnitsPerEm);
             SetEmBox(device, advance, face);
             _bx0 = _by0 = float.MaxValue;

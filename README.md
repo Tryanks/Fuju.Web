@@ -10,7 +10,7 @@ through `IPaintSink`, and hosts plain text inputs as real `<input>` and `<textar
 The package links native code into the WebAssembly runtime, which needs the .NET WebAssembly workload:
 `dotnet workload install wasm-tools`. Start from Fuju's browser template, whose project file already has the shape
 below and whose `global.json` gives the version of `Fuju.Sdk` (`msbuild-sdks`); this version of the package depends on
-Fuju `0.1.0-preview.38`:
+Fuju `0.1.0-preview.39`:
 
 ```sh
 dotnet new install Fuju.Templates
@@ -34,7 +34,7 @@ browser by `FujuPlatformPackagePlatform`, so that the application's other target
 
   <PropertyGroup>
     <FujuPlatformPackage>Tryanks.Fuju.Web</FujuPlatformPackage>
-    <FujuPlatformPackageVersion>0.1.0-preview.38</FujuPlatformPackageVersion>
+    <FujuPlatformPackageVersion>0.1.0-preview.39</FujuPlatformPackageVersion>
     <FujuPlatformPackagePlatform>browser</FujuPlatformPackagePlatform>
   </PropertyGroup>
 
@@ -70,7 +70,7 @@ Reference the package as a plain `PackageReference` (not through `FujuPlatformPa
 application's platform) and start the server from `OnStarted`, in one call:
 
 ```xml
-<PackageReference Include="Tryanks.Fuju.Web" Version="0.1.0-preview.38" />
+<PackageReference Include="Tryanks.Fuju.Web" Version="0.1.0-preview.39" />
 ```
 
 ```csharp
@@ -264,8 +264,8 @@ the pages' text), with no Fuju platform package, `Fuju.Sdk` or desktop library:
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Tryanks.Fuju.Web" Version="0.1.0-preview.38" />
-    <PackageReference Include="Fuju.Native.$(FujuNativeRid)" Version="0.1.0-preview.38" />
+    <PackageReference Include="Tryanks.Fuju.Web" Version="0.1.0-preview.39" />
+    <PackageReference Include="Fuju.Native.$(FujuNativeRid)" Version="0.1.0-preview.39" />
   </ItemGroup>
 </Project>
 ```
@@ -445,9 +445,10 @@ instruction sets".)
   break a ligature apart is drawn a cluster per span at HarfRust's positions, each widened by padding after its glyphs;
   letters that join stay in one span, scaled horizontally (between 0.5 and 2) to HarfRust's width. Text in the
   browser's own fonts is measured by the browser with the kerning and the unhinted widths its spans are drawn with.
-  Runs drawn without text (glyph runs from a canvas) are rasterized once into a 2D `<canvas>`. A linear, radial,
-  focal or sweep gradient fills the run's alpha mask in the node's coordinates. Its stops and placement can change
-  without another glyph upload.
+  Runs drawn without text (glyph runs from a canvas) are rasterized once into a 2D `<canvas>`, each glyph at the
+  nearest quarter of a device pixel to its place in the node, its coverage corrected for its colour as Fuju's renderers
+  correct it. A linear, radial, focal or sweep gradient fills the run's alpha mask in the node's coordinates. Its stops
+  and placement can change without another glyph upload, unless its brightness changes enough for another correction.
   OpenType features and variable font axes are CSS `font-feature-settings` and `font-variation-settings`, on drawn
   text and native fields alike. A text's stroke is spans of its own with a `-webkit-text-stroke`, under or over those
   of its fill; a blurred stroke (a glow) is those spans with a `filter: blur()`.

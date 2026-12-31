@@ -33,9 +33,9 @@ internal sealed unsafe class BrowserFallbackGlyphs : IFallbackGlyphSource
     }
 
     /// <inheritdoc/>
-    public GlyphBitmap Rasterize(in FallbackGlyph glyph, float size, float scale, float subpixelX)
+    public GlyphBitmap Rasterize(in FallbackGlyph glyph, float size, float scale, float subpixelX, float subpixelY)
     {
-        Image image = Draw(glyph, size * scale, subpixelX);
+        Image image = Draw(glyph, size * scale, subpixelX, subpixelY);
         if (image.Width == 0)
             return new GlyphBitmap(0, 0, 0, 0, []);
         return FallbackGlyphImage.IsColoured(image.Pixels)
@@ -44,12 +44,16 @@ internal sealed unsafe class BrowserFallbackGlyphs : IFallbackGlyphSource
     }
 
     /// <inheritdoc/>
-    public ColorGlyphBitmap RasterizeColor(in FallbackGlyph glyph, float size, float scale, float subpixelX)
+    public ColorGlyphBitmap RasterizeColor(in FallbackGlyph glyph, float size, float scale, float subpixelX, float subpixelY)
     {
-        Image image = Draw(glyph, size * scale, subpixelX);
+        Image image = Draw(glyph, size * scale, subpixelX, subpixelY);
         if (image.Width == 0)
             return default;
         FallbackGlyphImage.Premultiply(image.Pixels);
+
+        // Safari draws a coloured glyph where it falls (the slope of fuju_domweb_text_draw sees to it). Chromium draws its
+        // bitmap on whole pixels, up to three quarters of one beside, and measures it in whole pixels too: a page cannot
+        // tell by how much, so the offsets are the ones asked for.
         return new ColorGlyphBitmap(image.Width, image.Height, image.Left, image.Top, image.Pixels);
     }
 
@@ -68,13 +72,13 @@ internal sealed unsafe class BrowserFallbackGlyphs : IFallbackGlyphSource
         return _measured;
     }
 
-    // The text at a size in device pixels, its origin subpixelX into a pixel, on an image that holds all its ink with a
-    // pixel to spare on each side.
-    private Image Draw(in FallbackGlyph glyph, float size, float subpixelX)
+    // The text at a size in device pixels, its origin (subpixelX, subpixelY) into a pixel, on an image that holds all
+    // its ink with a pixel to spare on each side.
+    private Image Draw(in FallbackGlyph glyph, float size, float subpixelX, float subpixelY)
     {
         FallbackFont font = glyph.Font;
         ReadOnlySpan<double> m = Measure(font, glyph.Text, glyph.RightToLeft, size);
-        (int left, int top, int width, int height) = FallbackGlyphImage.Box(m[3], m[4], m[5], m[6], subpixelX);
+        (int left, int top, int width, int height) = FallbackGlyphImage.Box(m[3], m[4], m[5], m[6], subpixelX, subpixelY);
         if (width <= 0 || height <= 0)
             return default;
         byte[] pixels = new byte[width * height * 4];
@@ -85,7 +89,7 @@ internal sealed unsafe class BrowserFallbackGlyphs : IFallbackGlyphSource
         fixed (byte* p = pixels)
         {
             Browser.fuju_domweb_text_draw(t, glyph.Text.Length, f, font.Family.Length, l, language.Length, font.Weight, font.Italic ? 1 : 0,
-                glyph.RightToLeft ? 1 : 0, size, -left + subpixelX, -top, width, height, p);
+                glyph.RightToLeft ? 1 : 0, size, -left + subpixelX, -top + subpixelY, width, height, p);
         }
 
         return new Image(width, height, left, top, pixels);
@@ -107,16 +111,17 @@ internal static class FallbackGlyphImage
     /// <summary>
     /// The image, relative to the origin in device pixels, that holds ink reaching <paramref name="inkLeft"/> left of the
     /// origin, <paramref name="inkRight"/> right of it, <paramref name="inkAscent"/> above the baseline and
-    /// <paramref name="inkDescent"/> below it, with the origin <paramref name="subpixelX"/> into its pixel.
+    /// <paramref name="inkDescent"/> below it, with the origin
+    /// (<paramref name="subpixelX"/>, <paramref name="subpixelY"/>) into its pixel.
     /// </summary>
-    public static (int Left, int Top, int Width, int Height) Box(double inkLeft, double inkRight, double inkAscent, double inkDescent, float subpixelX)
+    public static (int Left, int Top, int Width, int Height) Box(double inkLeft, double inkRight, double inkAscent, double inkDescent, float subpixelX, float subpixelY)
     {
         if (!(inkLeft + inkRight > 0) || !(inkAscent + inkDescent > 0))
             return default;
         int left = -(int)Math.Ceiling(inkLeft - subpixelX) - 1;
         int right = (int)Math.Ceiling(inkRight + subpixelX) + 1;
-        int top = -(int)Math.Ceiling(inkAscent) - 1;
-        int bottom = (int)Math.Ceiling(inkDescent) + 1;
+        int top = -(int)Math.Ceiling(inkAscent - subpixelY) - 1;
+        int bottom = (int)Math.Ceiling(inkDescent + subpixelY) + 1;
         return (left, top, right - left, bottom - top);
     }
 

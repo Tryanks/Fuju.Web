@@ -259,20 +259,17 @@ public sealed class RemotePopupTests
     {
         public string Text { get; private set; } = "";
 
-        public void OnTextReplaced(int start, int length, ReadOnlySpan<char> text) =>
+        public bool OnTextReplaced(int start, int length, ReadOnlySpan<char> text)
+        {
             Text = string.Concat(Text.AsSpan(0, start), text, Text.AsSpan(start + length));
-
-        public void OnSelectionChanged(int anchor, int caret)
-        {
+            return true;
         }
 
-        public void OnFocusChanged(bool focused)
-        {
-        }
+        public bool OnSelectionChanged(int anchor, int caret) => true;
 
-        public void OnCompositionChanged(bool composing)
-        {
-        }
+        public bool OnFocusChanged(bool focused) => true;
+
+        public bool OnCompositionChanged(bool composing) => true;
     }
 
     private sealed class Events : IWindowEvents

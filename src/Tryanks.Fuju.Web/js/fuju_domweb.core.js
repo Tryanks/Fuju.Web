@@ -1131,6 +1131,7 @@ addToLibrary({
         root.appendChild(region);
         w.a11yLive[live] = region;
       }
+      region.lang = announce.lang || '';
       region.textContent = '';
       setTimeout(() => { if (region.isConnected) region.textContent = announce.text || ''; }, 50);
     },

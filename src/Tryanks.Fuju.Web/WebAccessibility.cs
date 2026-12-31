@@ -616,7 +616,7 @@ internal sealed unsafe class WebAccessibility : IPlatformAccessibility
             writer.WriteString("aria-owns", FieldElementId(field.Id));
             writer.WriteEndObject();
             writer.WriteStartObject("fieldAttrs");
-            WriteAttributes(writer, mirror, windowId, out _, out _, out _, out _);
+            WriteAttributes(writer, mirror, parent, windowId, out _, out _, out _, out _);
             writer.WriteEndObject();
         }
         else
@@ -625,7 +625,7 @@ internal sealed unsafe class WebAccessibility : IPlatformAccessibility
             if (mirror.InputType is not null)
                 writer.WriteString("type", mirror.InputType);
             writer.WriteStartObject("attrs");
-            WriteAttributes(writer, mirror, windowId, out text, out nativeValue, out nativeCheck, out isOn);
+            WriteAttributes(writer, mirror, parent, windowId, out text, out nativeValue, out nativeCheck, out isOn);
             writer.WriteEndObject();
         }
 
@@ -668,6 +668,8 @@ internal sealed unsafe class WebAccessibility : IPlatformAccessibility
             writer.WriteNumber("hi", (uint)(announcement.Id >> 32));
             writer.WriteString("live", announcement.Live == LiveRegion.Assertive ? "assertive" : "polite");
             writer.WriteString("text", announcement.Name ?? announcement.Value ?? "");
+            if (announcement.Language is { } spoken)
+                writer.WriteString("lang", spoken);
             writer.WriteEndObject();
         }
 
@@ -686,7 +688,7 @@ internal sealed unsafe class WebAccessibility : IPlatformAccessibility
     // supports. A native field's are its own (the page's field): its value, read-only and disabled states and kind are
     // the field's, and the core paints its placeholder, so neither the value nor `placeholder`, `required`, `readonly`
     // and `disabled`, which would change how the browser shows or validates it, are written.
-    private static void WriteAttributes(Utf8JsonWriter writer, Mirror mirror, int windowId, out string? text, out string? nativeValue, out bool nativeCheck,
+    private static void WriteAttributes(Utf8JsonWriter writer, Mirror mirror, Mirror? parent, int windowId, out string? text, out string? nativeValue, out bool nativeCheck,
         out bool? isOn)
     {
         AccessibleElement element = mirror.Element;
@@ -770,6 +772,10 @@ internal sealed unsafe class WebAccessibility : IPlatformAccessibility
             writer.WriteString("aria-roledescription", element.RoleDescription);
         if (!string.IsNullOrEmpty(element.Placeholder) && (field || mirror.PlainField))
             writer.WriteString("aria-placeholder", element.Placeholder);
+        // On every element that differs from the one around it, whose language it has otherwise, as anything in a page does.
+        // A native field has its own, that of its text.
+        if (!field && !string.Equals(element.Language, parent?.Element.Language, StringComparison.Ordinal))
+            writer.WriteString("lang", element.Language ?? "");
 
         if (element.IsDisabled && SupportsDisabled(role) && !field)
             writer.WriteString("aria-disabled", "true");

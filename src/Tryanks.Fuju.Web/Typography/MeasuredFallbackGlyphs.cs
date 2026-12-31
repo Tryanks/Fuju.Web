@@ -62,10 +62,10 @@ internal sealed class MeasuredFallbackGlyphs : IFallbackGlyphSource
     }
 
     /// <summary>Nothing: the browser draws such text as text.</summary>
-    public GlyphBitmap Rasterize(in FallbackGlyph glyph, float size, float scale, float subpixelX) => new(0, 0, 0, 0, []);
+    public GlyphBitmap Rasterize(in FallbackGlyph glyph, float size, float scale, float subpixelX, float subpixelY) => new(0, 0, 0, 0, []);
 
     /// <summary>Nothing: the browser draws such text as text.</summary>
-    public ColorGlyphBitmap RasterizeColor(in FallbackGlyph glyph, float size, float scale, float subpixelX) => default;
+    public ColorGlyphBitmap RasterizeColor(in FallbackGlyph glyph, float size, float scale, float subpixelX, float subpixelY) => default;
 
     private float? Measure(in FallbackGlyph glyph, float size)
     {

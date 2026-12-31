@@ -62,6 +62,7 @@ STUB_VOID(accesskit_node_set_role_description_with_length, (void* node, const vo
 STUB_VOID(accesskit_node_set_state_description_with_length, (void* node, const void* value, size_t length))
 STUB_VOID(accesskit_node_set_keyboard_shortcut_with_length, (void* node, const void* value, size_t length))
 STUB_VOID(accesskit_node_set_url_with_length, (void* node, const void* value, size_t length))
+STUB_VOID(accesskit_node_set_language_with_length, (void* node, const void* value, size_t length))
 STUB_VOID(accesskit_node_set_author_id_with_length, (void* node, const void* value, size_t length))
 STUB_VOID(accesskit_node_set_numeric_value, (void* node, double value))
 STUB_VOID(accesskit_node_set_min_numeric_value, (void* node, double value))
