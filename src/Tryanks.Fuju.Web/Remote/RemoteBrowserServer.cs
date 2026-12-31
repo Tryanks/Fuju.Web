@@ -358,8 +358,9 @@ public sealed class RemoteBrowserServer : IDisposable
 
     // The process ends without the application having ended, which .NET reports for Environment.Exit called by the
     // application's code: the pages are told that the application has ended all the same. A signal (SIGTERM, SIGINT)
-    // ends a desktop application's process without it, and a page then finds its connection gone and tries the address
-    // again; Run handles both signals itself, quitting the application.
+    // ends the application in order instead, and OnApplicationEnded hears it: Fuju's macOS and Linux platforms take the
+    // signals of a desktop application, Run those of an application with no desktop. Only a process that is killed, or
+    // one on Windows ended by Ctrl+C, says nothing; a page then finds its connection gone and tries the address again.
     private void OnProcessExit(object? sender, EventArgs e) => Stop(RemoteHost.EndedReason);
 
     private void Stop(string reason)

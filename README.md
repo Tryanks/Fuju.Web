@@ -211,9 +211,15 @@ over plain HTTP from another computer is not a secure context, which the browser
 - When the application ends (Cmd+Q, `App.Quit`, its last window closed where that ends it), every page is told so
   before its window closes (`App.Ending`), a page still connecting included, and the application waits up to a second
   for the pages to have been told; `Environment.Exit` tells them as well. A page whose window the application's code
-  closes says so instead. `Dispose` tells each page the application stopped serving it and closes its window. A
-  signal that ends a desktop application's process (SIGTERM, SIGINT) tells no page: each finds its connection gone.
-  (An application served with no desktop handles both signals; see the next section.)
+  closes says so instead. `Dispose` tells each page the application stopped serving it and closes its window.
+- When the system ends a desktop application, the pages are told in the same way wherever Fuju hears of it:
+  - On macOS and Linux, SIGTERM, SIGINT (Ctrl+C) and SIGHUP end the application in order; a second signal ends the
+    process at once. So does the end of the user's session: on macOS a log-out, restart or shutdown, on Linux where
+    the desktop portal announces it (GNOME, KDE Plasma).
+  - On Windows, a log-off, restart or shutdown does. Windows has no such signals: Ctrl+C in the application's console,
+    or ending the process from the Task Manager, tells no page.
+  - A process that is killed (SIGKILL, Force Quit, `TerminateProcess`) tells no page. Each page then finds its
+    connection gone and tries the address again.
 - A page that leaves, a broken connection or a malformed message closes that page's window and nothing else; the
   package's own errors never reach the application's run loop. A page reloaded opens a new window, painted in full. A
   version mismatch between page and application ends the connection with a message.
@@ -549,8 +555,9 @@ and in Firefox, which emboldens with wider advances itself, by -1.2% to 2.5% on 
   differ slightly from Fuju's GPU renderers.
 - **External images.** `Fuju.Web`'s registry of external images (`globalThis.__fujuExternalImages`) is not supported.
 - **Email and number fields** are `<input type="text">` with `inputmode="email"` or `inputmode="decimal"`, since
-  browsers give `type="email"` and `type="number"` no selection API. Fuju's text controls do not ask for these
-  purposes yet; the page supports them (the browser checks set them through the page's debug hook).
+  browsers give `type="email"` and `type="number"` no selection API. A field asks for its keyboard with
+  `.InputPurpose(TextInputPurpose.Email)`, and a number box asks for the decimal one itself; the browser does not check
+  that what was typed is an address or a number.
 - **Publishing through a symbolic link.** The .NET 11.0.100 WebAssembly SDK fails to publish a project reached through
   a symbolic link (on macOS, `/tmp` is one) outside the artifacts layout, with or without Fuju: `Source file
   '<project>/obj/Release/net11.0/_framework/<app>.<hash>.pdb' does not exist for framework asset materialization`.
