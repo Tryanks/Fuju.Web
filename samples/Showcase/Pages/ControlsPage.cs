@@ -1,6 +1,7 @@
 using Fuju;
 using Fuju.Animation;
 using Fuju.Fluent;
+using Fuju.Input;
 using Fuju.Platform;
 using Fuju.Styling;
 using static Fuju.UI;
@@ -97,7 +98,7 @@ public sealed partial class ControlsPage : Component
                     ).Gap(10),
                     "controls-range-card"),
                 ShowcaseShell.Card(
-                    "Files & Links · Drop a text file on the status",
+                    "Files & Links · Drop or paste a text file on the status",
                     Column(
                         Row(
                             Button("Open File", () => _ = OpenFile()).TestId("files-open"),
@@ -114,6 +115,15 @@ public sealed partial class ControlsPage : Component
                             .TextStyle(FluentTextStyles.Caption)
                             .Color(FluentColors.TextFillColorSecondary)
                             .TestId("files-state")
+                            .Focusable()
+                            .OnKeyDown(e =>
+                            {
+                                if (e.Matches(new KeyChord('v', KeyModifiers.Primary)) && e.Window.Clipboard is { SupportsFiles: true } clipboard)
+                                {
+                                    _ = PasteFiles(clipboard);
+                                    e.Handled = true;
+                                }
+                            })
                             .DropTarget(DragEffects.Copy, DataFormat.Files)
                             .OnDrop(async e =>
                             {
@@ -141,6 +151,19 @@ public sealed partial class ControlsPage : Component
         catch (Exception e)
         {
             Report(0, "Open=" + e.GetType().Name);
+        }
+    }
+
+    private async Task PasteFiles(IClipboard clipboard)
+    {
+        if (await clipboard.GetFilesAsync(Unmounted) is [FileItem file, ..])
+        {
+            string text = await file.ReadAllTextAsync(Unmounted);
+            Report(0, $"Paste={file.Name}:{text.Length}");
+        }
+        else
+        {
+            Report(0, "Paste=none");
         }
     }
 

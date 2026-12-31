@@ -51,7 +51,7 @@ public sealed class RemoteServicesTests
     [TestMethod]
     public void APageKeepsDroppedFilesForTheHandlerAndSendsTheirNamesOnlyOnRequest()
     {
-        var received = new List<string>();
+        var received = new List<StorageItem>(); // Held: the page lets go of a file whose item is not.
         using var fixture = new RemoteFixture(content: () => UI.Column(UI.Stack().Width(100).Height(100)
             .DropTarget(DragEffects.Copy, DataFormat.Files)
             .OnDrop(async e =>
@@ -60,7 +60,7 @@ public sealed class RemoteServicesTests
                 var again = e.Data.GetFilesAsync();
                 StorageItem[]? items = await read;
                 Assert.AreSame(items, await again);
-                received.Add(items!.Single().Name);
+                received.Add(items!.Single());
             })));
         (LockedChannel channel, RemotePlatform connection) = Connect(fixture);
         RemoteWindow window = connection.Windows.Single();
@@ -90,9 +90,49 @@ public sealed class RemoteServicesTests
         Assert.HasCount(1, channel.Of(RemoteProtocol.ReadDrop));
         connection.Receive(PageAnswers.File(request, 0, 0, 0, "b10/名.txt"));
         Wait(fixture, () => channel.Of(RemoteProtocol.FileRelease).Count == 2);
-        Assert.AreEqual("名.txt", received.Single());
+        Assert.AreEqual("名.txt", received.Single().Name);
         Assert.AreEqual(8, channel.LastRequest(RemoteProtocol.FileRelease));
         Assert.IsEmpty(channel.Of(RemoteProtocol.FileOpenRead));
+    }
+
+    [TestMethod]
+    public void AFilePastedInThePageIsReadThroughItAndLetGoWithItsItem()
+    {
+        using var fixture = new RemoteFixture();
+        (LockedChannel channel, RemotePlatform connection) = Connect(fixture);
+        IClipboard clipboard = connection.Clipboard!;
+        Assert.IsTrue(clipboard.SupportsFiles);
+        Task<StorageItem[]?> Paste(int status, string text = "")
+        {
+            Task<StorageItem[]?> files = clipboard.GetFilesAsync().AsTask();
+            connection.Receive(PageAnswers.File(channel.LastRequest(RemoteProtocol.ClipboardFiles), status, 0, 0, text));
+            return files;
+        }
+
+        Assert.IsNull(Await(fixture, Paste(1)), "a paste without files");
+        PasteAndRead();
+        Wait(fixture, () =>
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            return channel.Of(RemoteProtocol.FileRelease).Exists(m => Request(m) == 12);
+        });
+        Assert.IsFalse(Await(fixture, clipboard.SetFilesAsync([]).AsTask()), "a browser writes no files");
+
+        connection.Disconnected();
+        fixture.Platform.DrainPosted();
+        Assert.IsNull(Await(fixture, clipboard.GetFilesAsync().AsTask()));
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        void PasteAndRead()
+        {
+            var file = (FileItem)Await(fixture, Paste(0, "b12/image.png"))!.Single();
+            Assert.AreEqual("image.png", file.Name);
+            _ = file.OpenReadAsync();
+            Assert.AreEqual(12, BinaryPrimitives.ReadInt32LittleEndian(channel.Of(RemoteProtocol.FileOpenRead).Single().AsSpan(5)));
+            Assert.IsEmpty(channel.Of(RemoteProtocol.FileRelease));
+            connection.Receive(PageAnswers.File(channel.LastRequest(RemoteProtocol.FileOpenRead), status: 0, handle: 13, number: 0));
+        }
     }
 
     [TestMethod]

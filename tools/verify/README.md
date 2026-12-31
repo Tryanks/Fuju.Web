@@ -51,7 +51,7 @@ macOS) and the BMP decoded by its decoder.
 
 - `verify_all.py <wwwroot> [--screenshots-dir <dir>] [--content-hint verify]`: every Showcase tab: start-up without
   presentation canvases, DOM text width and baseline, a change of the browser's language reaching Fuju, hover
-  changing elements in place, buttons, native text fields, the virtualized list under the wheel (the rows that leave
+  changing elements in place, buttons, a file dropped and one pasted, native text fields, the virtualized list under the wheel (the rows that leave
   are gone from the page), menus, tooltips, a native text field in a flyout (typed into, owned by its place in the
   mirror, and the focus back in the window when Escape closes it), a secondary window,
   vector and bitmap graphics, path clips (an even-odd ring, placed and scaled, its corners cut by a rounded clip inside it: the fill

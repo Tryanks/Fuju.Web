@@ -970,6 +970,31 @@ def verify_scrolled_text_area_keys(app):
     print("SCROLLED_AREA_KEYS:", " ".join(moves))
 
 
+def verify_pasted_file(app):
+    """The paste key gives the application the files of the browser's paste event, in a WebAssembly window and a served
+    one. A page cannot put a file on the clipboard, so the event the key brings is given one on its way."""
+    page = app.page
+    page.evaluate("""() => {
+        const give = (e) => {
+            if (e.fujuGiven) return;
+            e.stopImmediatePropagation();
+            e.preventDefault();
+            window.removeEventListener('paste', give, true);
+            const data = new DataTransfer();
+            data.items.add(new File(['pasted'], '貼.txt', { type: 'text/plain' }));
+            const event = new Event('paste', { bubbles: true, cancelable: true });
+            Object.defineProperties(event, { clipboardData: { value: data }, fujuGiven: { value: true } });
+            e.target.dispatchEvent(event);
+        };
+        window.addEventListener('paste', give, true);
+    }""")
+    click_center(page, '[data-fuju-testid="files-state"]')
+    page.wait_for_timeout(250)
+    page.keyboard.press("ControlOrMeta+v")
+    page.wait_for_function("""() => document.querySelector('[data-fuju-testid="files-state"]')?.textContent.includes('Paste=貼.txt:6')""", timeout=10000)
+    print("PASTED_FILE_PASS: the paste key gave the application the file's name and its bytes")
+
+
 def verify_settings(app, settings_prefix):
     """A setting is written to the page's storage under the application's id and read back after a reload. On a served
     page the setting is the application's: the page's storage has none of it, and the page reloaded (a new window of the

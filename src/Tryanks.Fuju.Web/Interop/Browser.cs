@@ -147,6 +147,9 @@ internal static unsafe class Browser
     public static extern int fuju_domweb_clipboard_read(int request, int kind);
 
     [DllImport(Libraries.Browser)]
+    public static extern void fuju_domweb_clipboard_read_files(int request);
+
+    [DllImport(Libraries.Browser)]
     public static extern int fuju_domweb_open_uri(char* uri, int length);
 
     [DllImport(Libraries.Browser)]

@@ -133,6 +133,7 @@ public sealed class RemoteProtocolTests
             ("FILE_WRITE", RemoteProtocol.FileWrite), ("FILE_CLOSE", RemoteProtocol.FileClose), ("FOLDER_LIST", RemoteProtocol.FolderList),
             ("FOLDER_CREATE_FILE", RemoteProtocol.FolderCreateFile), ("DOWNLOAD_OPEN", RemoteProtocol.DownloadOpen),
             ("ENABLE_DROP", RemoteProtocol.EnableDrop), ("READ_DROP", RemoteProtocol.ReadDrop), ("DROP_EFFECT", RemoteProtocol.DropEffect),
+            ("CLIPBOARD_FILES", RemoteProtocol.ClipboardFiles),
             ("CLIPBOARD_ANSWER", RemoteProtocol.ClipboardAnswer), ("FILE_ANSWER", RemoteProtocol.FileAnswer), ("FILE_DATA", RemoteProtocol.FileData),
             ("URI_ANSWER", RemoteProtocol.UriAnswer), ("PAGE_FEATURES", RemoteProtocol.PageFeatures),
         ];

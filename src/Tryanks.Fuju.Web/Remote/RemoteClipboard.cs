@@ -3,8 +3,8 @@ using Fuju.Platform;
 namespace Tryanks.Fuju.Web.Remote;
 
 /// <summary>
-/// The clipboard of the browser a page is open in, for that page's windows: text, and HTML beside it, as
-/// <see cref="WebClipboard"/> has them in WebAssembly.
+/// The clipboard of the browser a page is open in, for that page's windows: text, HTML beside it, and the
+/// files of a paste, as <see cref="WebClipboard"/> has them in WebAssembly.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -26,6 +26,12 @@ namespace Tryanks.Fuju.Web.Remote;
 /// <see langword="null"/>. The page answers in parts, so text of any length up to
 /// <see cref="RemoteServices.MaxClipboardChars"/> arrives whole.
 /// </para>
+/// <para>
+/// <b>Files.</b> The page keeps the files of a paste for five seconds, or until the next key or click, and sends their
+/// names when the application asks (<see cref="RemoteServices.MaxAnswerChars"/> at most). Their bytes stay in the
+/// browser until the application reads an item, chunk by chunk as from a file picker (<see cref="RemoteFiles"/>), and
+/// the page lets go of a file once the application holds its item no longer. Nothing is stored on the application's side.
+/// </para>
 /// </remarks>
 internal sealed class RemoteClipboard(RemoteServices services) : BrowserClipboard
 {
@@ -33,6 +39,23 @@ internal sealed class RemoteClipboard(RemoteServices services) : BrowserClipboar
     protected override ValueTask<string?> Read(ClipboardRead kind, CancellationToken cancellationToken)
     {
         return services.HasEnded ? ValueTask.FromResult<string?>(null) : new ValueTask<string?>(services.ReadClipboard(kind, cancellationToken));
+    }
+
+    /// <inheritdoc/>
+    protected override async ValueTask<StorageItem[]?> ReadFiles(CancellationToken cancellationToken)
+    {
+        if (services.HasEnded)
+            return null;
+        int request = services.BeginFile(cancellationToken, tellPageOnCancel: true, out Task<WebFiles.Answer> answer);
+        services.Send(w => w.Start(RemoteProtocol.ClipboardFiles).I32(request));
+        try
+        {
+            return await RemoteFiles.ItemsAsync(services, answer).ConfigureAwait(true);
+        }
+        catch (IOException)
+        {
+            return null; // The page went away, or could not list them: there is nothing to paste.
+        }
     }
 
     /// <inheritdoc/>

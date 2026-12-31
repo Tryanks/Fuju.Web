@@ -5,7 +5,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from checks import check_text_spans, click_and_wait, click_center, get_box, sample_pixels, text_center_when_still, verify_text_fields_tab
+from checks import check_text_spans, click_and_wait, click_center, get_box, sample_pixels, text_center_when_still, verify_pasted_file, verify_text_fields_tab
 from harness import argument_parser, open_app
 
 
@@ -145,6 +145,7 @@ def main():
             }
         }""")
         page.wait_for_function("""() => document.querySelector('[data-fuju-testid="files-state"]')?.textContent.includes('Drop=名.txt:5')""", timeout=10000)
+        verify_pasted_file(app)
 
         metrics_tab_box = page.evaluate("""() => {
             const tab = Array.from(document.querySelectorAll('.fuju-a11y [role="tab"]'))

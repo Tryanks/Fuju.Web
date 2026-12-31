@@ -56,6 +56,7 @@ internal sealed partial class RemoteWindow : IPlatformFilePicker
             RemoteServices.LongString(w, options);
             RemoteServices.LongString(w, accept);
         });
+        GC.KeepAlive(request);
         return Picked(services, answer, request.Kind == FilePickerKind.Folder);
     }
 
@@ -124,6 +125,6 @@ internal sealed partial class RemoteWindow : IPlatformFilePicker
         }
 
         await download.DisposeAsync().ConfigureAwait(true);
-        return new RemoteFileItem(services, download.Closed.Handle, name, writable: false);
+        return new RemoteFileItem(services, new RemoteObject(services, download.Closed.Handle), name, writable: false);
     }
 }

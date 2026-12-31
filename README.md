@@ -162,6 +162,11 @@ menu's item alike, succeeds, and asking later is refused, as the request's resul
   the browser's own paste event, without a prompt. `GetFormatAsync("text/html")` reads formatted text. A rich editor
   can fall back to `GetTextAsync()` in the same paste. Reads and format checks at other times use the browser's
   Clipboard API in a secure context and may prompt for permission.
+- *Pasted files.* `GetFilesAsync` gives the files of a paste the user starts, in both hosting modes; an image copied as
+  an image is one, which the browser names `image.png`. Call it in the handler of the paste key, or after another read
+  made there: the page keeps the files for five seconds, or until the next key or click, and at other times the result
+  is null. The files are read-only. A served page sends their names when asked and their bytes as they are read. No
+  browser lets a page copy files, so `SetFilesAsync` returns `false`.
 - *Gestures.* Windows and popups receive a Safari trackpad's pinch and rotation. The scale and angle are relative
   to the start of the gesture. Touchscreen pinches come from the touch pointers on every browser.
 - *File drops.* A window or popup with a drop target accepts files from the browser in both hosting modes.
@@ -171,8 +176,8 @@ menu's item alike, succeeds, and asking later is refused, as the request's resul
   `docs/guide/desktop-integration.md`): the File System Access API's in Chromium (open, save, folders), elsewhere an
   `<input type="file">` to open, and saving offers the content as a download. The files' bytes go over the connection
   in chunks of 60 KB the reader asks for, a few ahead, and are written in chunks the page acknowledges, so neither side
-  holds more than a few chunks; reads seek. The items work for as long as the page stays connected, and fail with an
-  `IOException` once it is gone; none can be remembered for a later run (`Remember` returns null).
+  holds more than a few chunks; reads seek. The page lets go of a file once the application no longer refers to its item.
+  The items work for as long as the page stays connected, and fail with an `IOException` once it is gone; none can be remembered for a later run (`Remember` returns null).
 - *Links.* `UriLauncher.Open` opens a new tab of the browser, without an opener or a referrer; when the browser refuses
   (its popup blocker, a link opened long after the click) the result is `false`.
 - *Notifications* are not shown: the WebAssembly platform shows none either, and the application's computer shows none
@@ -192,7 +197,7 @@ over plain HTTP from another computer is not a secure context, which the browser
 | | Loopback (`127.0.0.1`, a secure context) | Another computer over plain HTTP |
 |---|---|---|
 | Copy | the Clipboard API, or `execCommand('copy')` where refused | `execCommand('copy')` |
-| Paste the user starts | the paste event | the paste event |
+| Paste the user starts, text and files | the paste event | the paste event |
 | Read at another time | `navigator.clipboard.readText` or `read` (may prompt) | none (`null`) |
 | File pickers | Chromium's File System Access pickers; `<input>` and download elsewhere | `<input>` and download in every browser |
 | Links | a new tab | a new tab |

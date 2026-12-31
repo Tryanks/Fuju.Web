@@ -219,7 +219,7 @@ addToLibrary({
 
   fuju_domweb_clipboard_write__deps: ['$FujuDomWeb', '$FujuDomWebHeap'],
   fuju_domweb_clipboard_write: (request, text, length) => {
-    FujuDomWeb.pasted = null;
+    FujuDomWeb.forgetPaste();
     const value = FujuDomWebHeap.text(text, length);
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(value).then(() => FujuDomWeb.clipboardResult(request, 2, ''), () => FujuDomWeb.clipboardResult(request, 0, ''));
@@ -230,7 +230,7 @@ addToLibrary({
 
   fuju_domweb_clipboard_write_html__deps: ['$FujuDomWeb', '$FujuDomWebHeap'],
   fuju_domweb_clipboard_write_html: (request, text, length, html, htmlLength) => {
-    FujuDomWeb.pasted = null;
+    FujuDomWeb.forgetPaste();
     const value = FujuDomWebHeap.text(text, length);
     const markup = FujuDomWebHeap.text(html, htmlLength);
     if (navigator.clipboard && navigator.clipboard.write && globalThis.ClipboardItem) {
@@ -259,6 +259,17 @@ addToLibrary({
       (text) => FujuDomWeb.clipboardResult(request, text === null ? 0 : 1, text || ''),
       () => FujuDomWeb.clipboardResult(request, 0, ''));
     return 0;
+  },
+
+  // The files of a paste come only with its event: the browser's asynchronous clipboard gives none.
+  fuju_domweb_clipboard_read_files__deps: ['$FujuDomWeb', '$FujuDomWebHeap'],
+  fuju_domweb_clipboard_read_files: (request) => {
+    if (FujuDomWeb.keyDispatching && FujuDomWeb.pasteKey && !FujuDomWeb.isNativeFieldTarget(document.activeElement)) {
+      (FujuDomWeb.pendingReads ||= []).push([request, FujuDomWeb.PASTED_FILES]);
+      FujuDomWeb.keyKeepsDefault = true;
+    } else {
+      FujuDomWeb.readPastedFiles(request);
+    }
   },
 
   fuju_domweb_open_uri__deps: ['$FujuDomWeb', '$FujuDomWebHeap'],

@@ -1,8 +1,9 @@
 namespace Tryanks.Fuju.Web.Remote;
 
 /// <summary>
-/// The files a page's pickers give: each is a handle the page keeps (a <c>File</c>, or a File System Access handle) for
-/// as long as the connection lasts, and the application reads and writes it through the page, in chunks.
+/// The files a page's pickers, drops and pastes give: each is a handle the page keeps (a <c>File</c>, or a File System
+/// Access handle) while the application holds the item and the connection lasts, and the application reads and writes it
+/// through the page, in chunks.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -40,11 +41,12 @@ internal static class RemoteFiles
             if (entry.Length < 3 || slash < 2 || !int.TryParse(entry[1..slash], out int id))
                 continue;
             string name = entry[(slash + 1)..] is { Length: > 0 } n ? new string(n) : "file";
+            var held = new RemoteObject(services, id);
             items.Add(entry[0] switch
             {
-                'd' => new RemoteFolderItem(services, id, name),
-                'f' => new RemoteFileItem(services, id, name, writable: true),
-                _ => new RemoteFileItem(services, id, name, writable: false),
+                'd' => new RemoteFolderItem(services, held, name),
+                'f' => new RemoteFileItem(services, held, name, writable: true),
+                _ => new RemoteFileItem(services, held, name, writable: false),
             });
         }
 
@@ -93,11 +95,19 @@ internal static class RemoteFiles
     }
 }
 
+/// <summary>A browser object the page holds for the application, let go of when the application no longer refers to it.</summary>
+internal sealed class RemoteObject(RemoteServices services, int id)
+{
+    public int Id { get; } = id;
+
+    ~RemoteObject() => services.Send(w => w.Start(RemoteProtocol.FileRelease).I32(Id));
+}
+
 /// <summary>A file a page's picker gave: a File System Access handle (writable) or a <c>File</c> (read only).</summary>
-internal sealed class RemoteFileItem(RemoteServices services, int id, string name, bool writable) : FileItem(name, null)
+internal sealed class RemoteFileItem(RemoteServices services, RemoteObject held, string name, bool writable) : FileItem(name, null)
 {
     /// <summary>The page's handle.</summary>
-    public int HandleId => id;
+    public int HandleId => held.Id;
 
     internal RemoteServices Services => services;
 
@@ -105,23 +115,30 @@ internal sealed class RemoteFileItem(RemoteServices services, int id, string nam
     public override bool CanWrite => writable;
 
     /// <inheritdoc/>
-    public override Task<Stream> OpenReadAsync(CancellationToken cancellationToken = default) => RemoteFiles.OpenReadAsync(services, id, cancellationToken);
+    public override async Task<Stream> OpenReadAsync(CancellationToken cancellationToken = default)
+    {
+        Stream stream = await RemoteFiles.OpenReadAsync(services, held.Id, cancellationToken).ConfigureAwait(false);
+        GC.KeepAlive(held);
+        return stream;
+    }
 
     /// <inheritdoc/>
     public override async Task<Stream> OpenWriteAsync(CancellationToken cancellationToken = default)
     {
         if (!writable)
             throw new UnauthorizedAccessException("The browser gave " + Name + " for reading only.");
-        return await RemoteFiles.OpenWriteAsync(services, (w, request) => w.Start(RemoteProtocol.FileOpenWrite).I32(request).I32(id), cancellationToken)
+        Stream stream = await RemoteFiles.OpenWriteAsync(services, (w, request) => w.Start(RemoteProtocol.FileOpenWrite).I32(request).I32(held.Id), cancellationToken)
             .ConfigureAwait(false);
+        GC.KeepAlive(held);
+        return stream;
     }
 }
 
 /// <summary>A folder a page's picker gave (a File System Access directory handle).</summary>
-internal sealed class RemoteFolderItem(RemoteServices services, int id, string name) : FolderItem(name, null)
+internal sealed class RemoteFolderItem(RemoteServices services, RemoteObject held, string name) : FolderItem(name, null)
 {
     /// <summary>The page's handle.</summary>
-    public int HandleId => id;
+    public int HandleId => held.Id;
 
     internal RemoteServices Services => services;
 
@@ -131,8 +148,9 @@ internal sealed class RemoteFolderItem(RemoteServices services, int id, string n
         cancellationToken.ThrowIfCancellationRequested();
         RemoteFiles.ThrowIfEnded(services);
         int request = services.BeginFile(cancellationToken, tellPageOnCancel: false, out Task<WebFiles.Answer> task);
-        services.Send(w => w.Start(RemoteProtocol.FolderList).I32(request).I32(id));
+        services.Send(w => w.Start(RemoteProtocol.FolderList).I32(request).I32(held.Id));
         StorageItem[] items = await RemoteFiles.ItemsAsync(services, task, folder: true).ConfigureAwait(false) ?? [];
+        GC.KeepAlive(held);
         foreach (StorageItem item in items)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -149,10 +167,11 @@ internal sealed class RemoteFolderItem(RemoteServices services, int id, string n
         int request = services.BeginFile(cancellationToken, tellPageOnCancel: false, out Task<WebFiles.Answer> task);
         services.Send(w =>
         {
-            w.Start(RemoteProtocol.FolderCreateFile).I32(request).I32(id);
+            w.Start(RemoteProtocol.FolderCreateFile).I32(request).I32(held.Id);
             RemoteServices.LongString(w, name);
         });
         StorageItem[]? items = await RemoteFiles.ItemsAsync(services, task, folder: true).ConfigureAwait(false);
+        GC.KeepAlive(held);
         return items is [FileItem file, ..] ? file : throw new IOException("The browser did not create " + name + ".");
     }
 }

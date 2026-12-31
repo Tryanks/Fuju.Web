@@ -49,6 +49,18 @@ internal abstract class BrowserClipboard : IClipboard
         return name.Equals("text/plain", StringComparison.OrdinalIgnoreCase) ? ClipboardRead.Text : null;
     }
 
+    /// <inheritdoc/>
+    public bool SupportsFiles => true;
+
+    /// <summary>
+    /// The files of the paste the user has just made. A browser gives a page files only with its <c>paste</c> event, and
+    /// has no means to write them, so <see cref="IClipboard.SetFilesAsync"/> stays false.
+    /// </summary>
+    public ValueTask<StorageItem[]?> GetFilesAsync(CancellationToken cancellationToken = default) =>
+        cancellationToken.IsCancellationRequested ? ValueTask.FromCanceled<StorageItem[]?>(cancellationToken) : ReadFiles(cancellationToken);
+
+    protected abstract ValueTask<StorageItem[]?> ReadFiles(CancellationToken cancellationToken);
+
     public abstract ValueTask<bool> SetTextAsync(string text);
 
     public abstract ValueTask<bool> SetContentAsync(ClipboardContent content);

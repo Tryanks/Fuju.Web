@@ -20,6 +20,7 @@ addToLibrary({
     applyingFrame: false,
     pendingReads: null,
     pasted: null,
+    pastedFiles: null,
     pasteKey: false,
     pendingCopy: null,
     pendingCopyHtml: null,
@@ -761,11 +762,17 @@ addToLibrary({
         setTimeout(() => {
           if (FujuDomWeb.pendingReads !== pending) return;
           FujuDomWeb.pendingReads = null;
-          for (const [request] of pending) FujuDomWeb.clipboardResult(request, 0, '');
+          for (const [request, kind] of pending) {
+            if (kind === FujuDomWeb.PASTED_FILES) FujuDomWeb.readPastedFiles(request);
+            else FujuDomWeb.clipboardResult(request, 0, '');
+          }
         }, 0);
       }
       return !!handled;
     },
+
+    // The kind of a pending read that asks for a paste's files; the others are ClipboardRead's.
+    PASTED_FILES: -1,
 
     // ClipboardRead in BrowserClipboard.cs: plain, HTML, has plain, has HTML. getData is available only
     // during the event. A rich editor may ask for HTML first and fall back to plain text in a continuation.
@@ -774,8 +781,23 @@ addToLibrary({
       const read = (type) => data && data.types.includes(type) ? data.getData(type) : null;
       const paste = { plain: read('text/plain'), html: read('text/html') };
       FujuDomWeb.pasted = paste;
+      FujuDomWeb.pastedFiles = data ? Array.from(data.files) : [];
       clearTimeout(FujuDomWeb.pasteTimeout);
-      FujuDomWeb.pasteTimeout = setTimeout(() => { FujuDomWeb.pasted = null; }, 5000);
+      FujuDomWeb.pasteTimeout = setTimeout(FujuDomWeb.forgetPaste, 5000);
+    },
+
+    forgetPaste() {
+      FujuDomWeb.pasted = null;
+      FujuDomWeb.pastedFiles = null;
+    },
+
+    // Answers a file request with the files of the paste just made; status 1 when it carried none.
+    readPastedFiles(request) {
+      const files = FujuDomWeb.pastedFiles;
+      FujuDomWeb.fileTask(request, () => {
+        if (files && files.length) FujuDomWeb.fileItems(request, files);
+        else FujuDomWeb.fileResult(request, 1);
+      });
     },
 
     onPaste(w, e) {
@@ -785,8 +807,10 @@ addToLibrary({
         FujuDomWeb.pendingReads = null;
         FujuDomWeb.rememberPaste(e);
         const paste = FujuDomWeb.pasted;
-        for (const [request, kind] of pending)
-          FujuDomWeb.readClipboard(kind, paste).then((text) => FujuDomWeb.clipboardResult(request, text === null ? 0 : 1, text || ''));
+        for (const [request, kind] of pending) {
+          if (kind === FujuDomWeb.PASTED_FILES) FujuDomWeb.readPastedFiles(request);
+          else FujuDomWeb.readClipboard(kind, paste).then((text) => FujuDomWeb.clipboardResult(request, text === null ? 0 : 1, text || ''));
+        }
       } else if (w && w.textInput.active && e.clipboardData) {
         const text = e.clipboardData.getData('text/plain');
         if (text) FujuDomWeb.sendText(w, 0, text, 0, 0);
@@ -3477,12 +3501,17 @@ addToLibrary({
         window.visualViewport.addEventListener('scroll', () => FujuDomWeb.pushAllInsets());
       }
       window.addEventListener('keydown', (e) => {
-        FujuDomWeb.pasted = null;
+        FujuDomWeb.forgetPaste();
         const key = (e.key || '').toLowerCase();
         FujuDomWeb.pasteKey = ((e.ctrlKey || e.metaKey) && (e.code === 'KeyV' || key === 'v')) || (e.shiftKey && key === 'insert');
       }, true);
+      // Firefox sends the paste to where the page's selection is, which with no text field focused is not the focused
+      // element: a read that waits for the event takes it from wherever it comes.
+      window.addEventListener('paste', (e) => {
+        if (FujuDomWeb.pendingReads) FujuDomWeb.onPaste(null, e);
+      });
       window.addEventListener('pointerdown', (e) => {
-        FujuDomWeb.pasted = null;
+        FujuDomWeb.forgetPaste();
         FujuDomWeb.pasteKey = false;
         FujuDomWeb.handleGlobalPointerDown(e);
       }, true);

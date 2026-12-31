@@ -4,7 +4,7 @@ using Tryanks.Fuju.Web.Interop;
 namespace Tryanks.Fuju.Web;
 
 /// <summary>
-/// The page's clipboard for text, and HTML beside it.
+/// The page's clipboard for text, HTML beside it, and the files of a paste.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -24,16 +24,22 @@ namespace Tryanks.Fuju.Web;
 /// (<c>navigator.clipboard.write</c>); over plain HTTP the copy event carries both. Browsers refuse most other types,
 /// so content's other formats are not written.
 /// </para>
+/// <para>
+/// Files come only with a <c>paste</c> event, on every page alike: ask for them in the handler of the paste key, or
+/// after another read made there. The page keeps the event's files for five seconds, or until the next key or click.
+/// </para>
 /// </remarks>
 internal sealed unsafe class WebClipboard : BrowserClipboard
 {
     private readonly Dictionary<int, TaskCompletionSource<string?>> _reads = [];
     private readonly Dictionary<int, TaskCompletionSource<bool>> _writes = [];
+    private readonly WebPlatform _platform;
     private int _nextRequest;
 
     public WebClipboard(WebPlatform platform)
     {
         ArgumentNullException.ThrowIfNull(platform);
+        _platform = platform;
     }
 
     /// <inheritdoc />
@@ -54,6 +60,14 @@ internal sealed unsafe class WebClipboard : BrowserClipboard
             }, (this, request));
         }
         return new ValueTask<string?>(completion.Task);
+    }
+
+    /// <inheritdoc />
+    protected override ValueTask<StorageItem[]?> ReadFiles(CancellationToken cancellationToken)
+    {
+        int request = _platform.Files.Begin(cancellationToken, out Task<WebFiles.Answer> answer);
+        Browser.fuju_domweb_clipboard_read_files(request);
+        return new ValueTask<StorageItem[]?>(_platform.Files.ItemsAsync(answer));
     }
 
     /// <inheritdoc />

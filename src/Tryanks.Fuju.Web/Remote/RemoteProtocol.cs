@@ -214,6 +214,9 @@ internal static class RemoteProtocol
     /// <summary>App: i32 surface, i32 drag sequence, u8 effect (0 none, 1 copy).</summary>
     public const byte DropEffect = 56;
 
+    /// <summary>App: u32 request. Page: a <see cref="FileAnswer"/> that lists the files of the paste just made, or status 1 for none.</summary>
+    public const byte ClipboardFiles = 57;
+
     /// <summary>Page: u8 status (0 refused or empty, 1 text read, 2 written), u8 last part, 2 bytes of padding, u32 request, the text's UTF-16 units.</summary>
     public const byte ClipboardAnswer = 40;
 
