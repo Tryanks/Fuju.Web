@@ -57,9 +57,40 @@ internal abstract class BrowserClipboard : IClipboard
     /// has no means to write them, so <see cref="IClipboard.SetFilesAsync"/> stays false.
     /// </summary>
     public ValueTask<StorageItem[]?> GetFilesAsync(CancellationToken cancellationToken = default) =>
-        cancellationToken.IsCancellationRequested ? ValueTask.FromCanceled<StorageItem[]?>(cancellationToken) : ReadFiles(cancellationToken);
+        cancellationToken.IsCancellationRequested ? ValueTask.FromCanceled<StorageItem[]?>(cancellationToken) : ReadFiles(image: false, cancellationToken);
 
-    protected abstract ValueTask<StorageItem[]?> ReadFiles(CancellationToken cancellationToken);
+    /// <summary>The files of the paste just made, or, for <paramref name="image"/>, the clipboard's image as one PNG file.</summary>
+    protected abstract ValueTask<StorageItem[]?> ReadFiles(bool image, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Whether the clipboard carries images: read from a paste the user makes, in any context, and at other times, as
+    /// written, through the asynchronous Clipboard API, which a page over plain HTTP does not have.
+    /// </summary>
+    public bool SupportsImages => true;
+
+    public ValueTask<byte[]?> GetImageAsync(CancellationToken cancellationToken = default) =>
+        cancellationToken.IsCancellationRequested ? ValueTask.FromCanceled<byte[]?>(cancellationToken) : ReadImage(cancellationToken);
+
+    private async ValueTask<byte[]?> ReadImage(CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await ReadFiles(image: true, cancellationToken).ConfigureAwait(true) is [FileItem png, ..]
+                ? await png.ReadAllBytesAsync(cancellationToken).ConfigureAwait(true)
+                : null;
+        }
+        catch (IOException)
+        {
+            return null; // The page went away while it was read.
+        }
+    }
+
+    private static ReadOnlySpan<byte> PngSignature => [0x89, (byte)'P', (byte)'N', (byte)'G', (byte)'\r', (byte)'\n', 0x1A, (byte)'\n'];
+
+    public ValueTask<bool> SetImageAsync(ReadOnlyMemory<byte> png) =>
+        png.Span.StartsWith(PngSignature) ? WriteImage(png) : ValueTask.FromResult(false);
+
+    protected abstract ValueTask<bool> WriteImage(ReadOnlyMemory<byte> png);
 
     public abstract ValueTask<bool> SetTextAsync(string text);
 

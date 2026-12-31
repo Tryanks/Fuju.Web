@@ -4,7 +4,7 @@ using Tryanks.Fuju.Web.Interop;
 namespace Tryanks.Fuju.Web;
 
 /// <summary>
-/// The page's clipboard for text, HTML beside it, and the files of a paste.
+/// The page's clipboard for text, HTML beside it, PNG images, and the files of a paste.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -25,8 +25,15 @@ namespace Tryanks.Fuju.Web;
 /// so content's other formats are not written.
 /// </para>
 /// <para>
+/// An image is written as one <c>image/png</c> clipboard item, which takes the asynchronous Clipboard API. It is read
+/// from the paste, whose files it is among, or at another time from the first clipboard item with an <c>image/*</c>
+/// type; one that is not a PNG is converted by the browser.
+/// </para>
+/// <para>
 /// Files come only with a <c>paste</c> event, on every page alike: ask for them in the handler of the paste key, or
 /// after another read made there. The page keeps the event's files for five seconds, or until the next key or click.
+/// Its text and HTML answer every read as long. A paste from the browser's own menu, and one in a native field whose
+/// pastes the application takes, are answered so as well.
 /// </para>
 /// </remarks>
 internal sealed unsafe class WebClipboard : BrowserClipboard
@@ -63,10 +70,10 @@ internal sealed unsafe class WebClipboard : BrowserClipboard
     }
 
     /// <inheritdoc />
-    protected override ValueTask<StorageItem[]?> ReadFiles(CancellationToken cancellationToken)
+    protected override ValueTask<StorageItem[]?> ReadFiles(bool image, CancellationToken cancellationToken)
     {
         int request = _platform.Files.Begin(cancellationToken, out Task<WebFiles.Answer> answer);
-        Browser.fuju_domweb_clipboard_read_files(request);
+        Browser.fuju_domweb_clipboard_read_files(request, image ? 1 : 0);
         return new ValueTask<StorageItem[]?>(_platform.Files.ItemsAsync(answer));
     }
 
@@ -105,7 +112,18 @@ internal sealed unsafe class WebClipboard : BrowserClipboard
         return new ValueTask<bool>(completion.Task);
     }
 
-    /// <summary>A clipboard request finished. Status 0: refused or empty; 1: text read; 2: text written.</summary>
+    /// <inheritdoc />
+    protected override ValueTask<bool> WriteImage(ReadOnlyMemory<byte> png)
+    {
+        int request = ++_nextRequest;
+        var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _writes.Add(request, completion);
+        fixed (byte* data = png.Span)
+            Browser.fuju_domweb_clipboard_write_image(request, data, png.Length);
+        return new ValueTask<bool>(completion.Task);
+    }
+
+    /// <summary>A clipboard request finished. Status 0: refused or empty; 1: text read; 2: written.</summary>
     internal void Complete(int request, int status, ReadOnlySpan<char> text)
     {
         if (_reads.Remove(request, out TaskCompletionSource<string?>? read))

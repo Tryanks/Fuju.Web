@@ -87,7 +87,10 @@ macOS) and the BMP decoded by its decoder.
   that disables its element (the page's frames held in between); the page's loss of focus reaches Fuju before the
   field's, which Fuju does not take for the user's, and when the page has the focus back Fuju focuses the field again
   and it takes keys; the keys that move the caret in a text area inside a scrolled view reach the text area and leave
-  the view where it is; and a setting is stored under the application's id and read back after a reload.
+  the view where it is; and a setting is stored under the application's id and read back after a reload. A paste whose
+  event comes with no key, as from the browser's own menu, gives text, a file or a picture to a field whose pastes the
+  application takes, the browser's own to another, and the paste command to an editor Fuju draws; a picture the
+  application copies is written as a PNG (the page's write is caught, so the computer's clipboard is left alone).
 - `verify_accessibility.py <wwwroot> [--keep-going]`: the Accessibility tab read back from the browser's accessibility
   tree (Chromium's through the DevTools Protocol `Accessibility.getFullAXTree`) and from the mirror's DOM (in every
   browser): a toggle button is pressed, a check box checked, a selectable list a list box of options with one

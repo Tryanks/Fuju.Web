@@ -119,6 +119,23 @@ public sealed class RemoteServicesTests
         });
         Assert.IsFalse(Await(fixture, clipboard.SetFilesAsync([]).AsTask()), "a browser writes no files");
 
+        // The clipboard's image is a file the page makes for the request that says so.
+        Task<byte[]?> image = clipboard.GetImageAsync().AsTask();
+        Assert.AreEqual((0, 1), (channel.Of(RemoteProtocol.ClipboardFiles)[0][5], channel.Of(RemoteProtocol.ClipboardFiles)[^1][5]));
+        connection.Receive(PageAnswers.File(channel.LastRequest(RemoteProtocol.ClipboardFiles), 1, 0, 0, ""));
+        Assert.IsNull(Await(fixture, image));
+        byte[] png = [0x89, (byte)'P', (byte)'N', (byte)'G', 13, 10, 26, 10, 1];
+        Task<bool> written = clipboard.SetImageAsync(png).AsTask();
+        byte[] write = channel.Of(RemoteProtocol.ClipboardWriteImage).Single();
+        CollectionAssert.AreEqual(png, write[5..]);
+        var done = new byte[RemoteProtocol.ClipboardAnswerHeader];
+        done[0] = RemoteProtocol.ClipboardAnswer;
+        (done[1], done[2]) = (2, 1);
+        write.AsSpan(1, 4).CopyTo(done.AsSpan(4));
+        connection.Receive(done);
+        Assert.IsTrue(Await(fixture, written));
+        Assert.IsFalse(Await(fixture, clipboard.SetImageAsync(new byte[9]).AsTask()), "not a PNG");
+
         connection.Disconnected();
         fixture.Platform.DrainPosted();
         Assert.IsNull(Await(fixture, clipboard.GetFilesAsync().AsTask()));

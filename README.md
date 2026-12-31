@@ -10,7 +10,7 @@ through `IPaintSink`, and hosts plain text inputs as real `<input>` and `<textar
 The package links native code into the WebAssembly runtime, which needs the .NET WebAssembly workload:
 `dotnet workload install wasm-tools`. Start from Fuju's browser template, whose project file already has the shape
 below and whose `global.json` gives the version of `Fuju.Sdk` (`msbuild-sdks`); this version of the package depends on
-Fuju `0.1.0-preview.39`:
+Fuju `0.1.0-preview.40`:
 
 ```sh
 dotnet new install Fuju.Templates
@@ -34,7 +34,7 @@ browser by `FujuPlatformPackagePlatform`, so that the application's other target
 
   <PropertyGroup>
     <FujuPlatformPackage>Tryanks.Fuju.Web</FujuPlatformPackage>
-    <FujuPlatformPackageVersion>0.1.0-preview.39</FujuPlatformPackageVersion>
+    <FujuPlatformPackageVersion>0.1.0-preview.40</FujuPlatformPackageVersion>
     <FujuPlatformPackagePlatform>browser</FujuPlatformPackagePlatform>
   </PropertyGroup>
 
@@ -70,7 +70,7 @@ Reference the package as a plain `PackageReference` (not through `FujuPlatformPa
 application's platform) and start the server from `OnStarted`, in one call:
 
 ```xml
-<PackageReference Include="Tryanks.Fuju.Web" Version="0.1.0-preview.39" />
+<PackageReference Include="Tryanks.Fuju.Web" Version="0.1.0-preview.40" />
 ```
 
 ```csharp
@@ -162,6 +162,13 @@ menu's item alike, succeeds, and asking later is refused, as the request's resul
   the browser's own paste event, without a prompt. `GetFormatAsync("text/html")` reads formatted text. A rich editor
   can fall back to `GetTextAsync()` in the same paste. Reads and format checks at other times use the browser's
   Clipboard API in a secure context and may prompt for permission.
+- *Paste handlers.* `.OnPaste(...)` hears of every paste the user makes, in both hosting modes: with the key, from the
+  browser's own menu, and in a native field, whose own paste the page then holds back until the application leaves the
+  text to it. What the paste carried answers each read the handler makes in the next five seconds or until the next key
+  or click: the image or the files first, say, then the text.
+- *Images.* `GetImageAsync` gives the image of a paste the user starts as a PNG, converted by the browser where it is
+  another format; at other times it reads the clipboard's through the browser's Clipboard API. `SetImageAsync` copies a
+  PNG in a secure context, and returns `false` over plain HTTP.
 - *Pasted files.* `GetFilesAsync` gives the files of a paste the user starts, in both hosting modes; an image copied as
   an image is one, which the browser names `image.png`. Call it in the handler of the paste key, or after another read
   made there: the page keeps the files for five seconds, or until the next key or click, and at other times the result
@@ -198,8 +205,9 @@ over plain HTTP from another computer is not a secure context, which the browser
 
 | | Loopback (`127.0.0.1`, a secure context) | Another computer over plain HTTP |
 |---|---|---|
-| Copy | the Clipboard API, or `execCommand('copy')` where refused | `execCommand('copy')` |
-| Paste the user starts, text and files | the paste event | the paste event |
+| Copy text | the Clipboard API, or `execCommand('copy')` where refused | `execCommand('copy')` |
+| Copy an image | the Clipboard API | refused (`false`) |
+| Paste the user starts, text, images and files | the paste event | the paste event |
 | Read at another time | `navigator.clipboard.readText` or `read` (may prompt) | none (`null`) |
 | File pickers | Chromium's File System Access pickers; `<input>` and download elsewhere | `<input>` and download in every browser |
 | Links | a new tab | a new tab |
@@ -271,8 +279,8 @@ the pages' text), with no Fuju platform package, `Fuju.Sdk` or desktop library:
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Tryanks.Fuju.Web" Version="0.1.0-preview.39" />
-    <PackageReference Include="Fuju.Native.$(FujuNativeRid)" Version="0.1.0-preview.39" />
+    <PackageReference Include="Tryanks.Fuju.Web" Version="0.1.0-preview.40" />
+    <PackageReference Include="Fuju.Native.$(FujuNativeRid)" Version="0.1.0-preview.40" />
   </ItemGroup>
 </Project>
 ```

@@ -124,6 +124,40 @@ public sealed class RemoteTextFieldTests
         Assert.AreEqual((refusing.Id, (byte)0), (BinaryPrimitives.ReadInt32LittleEndian(focus.AsSpan(1)), focus[9]));
     }
 
+    [TestMethod]
+    public void APasteInAFieldTheApplicationTakesPastesInReachesItWhateverTextThePageHadAndTheTextItLeavesGoesInTheField()
+    {
+        var text = new Signal<string>("ab");
+        int pastes = 0;
+        using var fixture = new RemoteFixture(content: () => Stack(
+            TextField(() => text.Value, v => text.Value = v).Width(200).OnPaste(_ => pastes++),
+            TextField(() => "", _ => { }).Width(200)));
+        (MemoryChannel channel, RemotePlatform connection) = fixture.Connect();
+        fixture.Frame(connection);
+        int[] fields = [.. channel.OfKind(RemoteProtocol.FieldCreate).Select(m => BinaryPrimitives.ReadInt32LittleEndian(m.AsSpan(1)))];
+        bool[] reports = [.. fields.Select(id => channel.OfKind(RemoteProtocol.FieldUpdate).Last(m => BinaryPrimitives.ReadInt32LittleEndian(m.AsSpan(1)) == id))
+            .Select(m => (BinaryPrimitives.ReadUInt16LittleEndian(m.AsSpan(6)) & 256) != 0)];
+        CollectionAssert.AreEqual(new[] { true, false }, reports);
+
+        connection.Receive(PageMessages.Callback(Browser.Callbacks.TextField, [fields[0], 1, 1, 1, 0, 1, 1]));
+        connection.Receive(PageMessages.Callback(Browser.Callbacks.TextField, [fields[0], 4, 0, 0, 0, 2, 0]));
+        fixture.Platform.DrainPosted();
+        Assert.AreEqual(1, pastes);
+        byte[] read = channel.OfKind(RemoteProtocol.ClipboardRead).Single();
+        var answer = new byte[RemoteProtocol.ClipboardAnswerHeader + 2];
+        answer[0] = RemoteProtocol.ClipboardAnswer;
+        answer[1] = answer[2] = 1;
+        read.AsSpan(1, 4).CopyTo(answer.AsSpan(4));
+        answer[RemoteProtocol.ClipboardAnswerHeader] = (byte)'x';
+        connection.Receive(answer);
+        Assert.IsTrue(SpinWait.SpinUntil(() =>
+        {
+            fixture.Platform.DrainPosted();
+            return text.Value == "axb";
+        }, 5000), text.Value);
+        Assert.AreEqual((2, 2, "axb"), LastText(channel));
+    }
+
     private sealed class RefusingClient : INativeTextFieldClient
     {
         public int Edits { get; private set; }
@@ -139,6 +173,10 @@ public sealed class RemoteTextFieldTests
         public bool OnFocusChanged(bool focused) => false;
 
         public bool OnCompositionChanged(bool composing) => false;
+
+        public void OnPaste()
+        {
+        }
     }
 
     [TestMethod]

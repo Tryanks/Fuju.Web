@@ -21,7 +21,7 @@ namespace Tryanks.Fuju.Web.Remote;
 /// <item>The application stamps each text it sets with its own count of texts set in that field and with
 /// <see cref="Seen"/>. It ignores a report of the field's text, selection or composition stamped with an older count of
 /// texts: the page made it on text the application has since replaced, and the page reports again what it holds once
-/// it has the new text. The focus is reported whatever the count.</item>
+/// it has the new text. The focus and a paste are read whatever the count.</item>
 /// <item>A text whose stamp says the application had read all the field's edits is set as in WebAssembly. Otherwise the
 /// application set it without knowing what the user typed since: the page undoes those edits to find the text the
 /// application changed, applies the same change (the part of the text the application replaced) to what it holds now,
@@ -70,13 +70,13 @@ internal sealed class RemoteTextFields(RemotePlatform platform)
 
     /// <summary>
     /// A report of a field: field, kind (0 an edit: start, removed length, inserted length and the text; 1 the selection:
-    /// anchor, caret; 2 the focus; 3 a composition started or ended), the report's number and the count of texts set
-    /// the page had applied.
+    /// anchor, caret; 2 the focus; 3 a composition started or ended; 4 a paste the application takes), the report's
+    /// number and the count of texts set the page had applied.
     /// </summary>
     public void Deliver(PageCallback callback)
     {
         int id = callback.Int(0), kind = callback.Int(1), number = callback.Int(5), texts = callback.Int(6);
-        if (kind is < 0 or > 3 || callback.Strings.Length != (kind == 0 ? 1 : 0))
+        if (kind is < 0 or > 4 || callback.Strings.Length != (kind == 0 ? 1 : 0))
         {
             platform.Fail("A malformed text field report.");
             return;
@@ -204,8 +204,8 @@ internal sealed class RemoteTextField : IDomTextField
     internal void Deliver(int kind, int a, int b, string? text, int texts)
     {
         // Made on text this application has replaced since: the page reports again once it has the new text. The focus
-        // is reported whatever the text.
-        if (_disposed || kind != 2 && texts != _texts)
+        // and a paste, which the page reports once, count whatever the text.
+        if (_disposed || kind is not (2 or 4) && texts != _texts)
             return;
 
         // The core may give the field the pending work's text and then the report's result: only the last is sent, as one
@@ -228,6 +228,9 @@ internal sealed class RemoteTextField : IDomTextField
                     break;
                 case 3:
                     _client.OnCompositionChanged(a != 0);
+                    break;
+                case 4:
+                    _client.OnPaste();
                     break;
             }
         }

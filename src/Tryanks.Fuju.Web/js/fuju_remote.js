@@ -10,7 +10,7 @@
 (() => {
   'use strict';
 
-  const VERSION = 4;
+  const VERSION = 5;
 
   // From the application.
   const WELCOME = 1, WINDOW_CREATE = 2, WINDOW_DESTROY = 3, REQUEST_FRAME = 4, FRAME = 5, BITMAP = 6, TITLE = 7, CURSOR = 8,
@@ -611,7 +611,7 @@
   const CLIPBOARD_WRITE = 40, CLIPBOARD_READ = 41, OPEN_URI = 42, FILE_PICK = 43, FILE_CANCEL = 44, FILE_OPEN_READ = 45,
     FILE_READ = 46, FILE_RELEASE = 47, FILE_OPEN_WRITE = 48, FILE_WRITE = 49, FILE_CLOSE = 50, FOLDER_LIST = 51,
     FOLDER_CREATE_FILE = 52, DOWNLOAD_OPEN = 53, ENABLE_DROP = 54, READ_DROP = 55, DROP_EFFECT = 56,
-    CLIPBOARD_FILES = 57;
+    CLIPBOARD_FILES = 57, CLIPBOARD_WRITE_IMAGE = 58;
   const CLIPBOARD_ANSWER = 40, FILE_ANSWER = 41, FILE_DATA = 42, URI_ANSWER = 43, PAGE_FEATURES = 44;
   // UTF-16 units per part of a long answer (RemoteProtocol.MaxPageMessage less the header).
   const PART_UNITS = 30000;
@@ -714,7 +714,8 @@
   // Clipboard. A paste the user starts with the key (Ctrl+V, Command+V, Shift+Insert) answers the read the application
   // makes for it: the key goes to the application, and the browser's paste event, which follows the key at once, carries
   // the clipboard's text and files, without a prompt and over plain HTTP as well. A paste from the browser's menu reaches the
-  // application as typed text (the core's), and a native field pastes as the browser does.
+  // application as its paste command (the core's), and a native field pastes as the browser does unless the application
+  // takes its pastes.
   document.addEventListener('paste', (e) => {
     if (!core.pasteKey || core.isNativeFieldTarget(e.target)) return;
     core.pasteKey = false;
@@ -924,7 +925,11 @@
       clipboardRead(request, dv.getUint8(5));
       return null;
     case CLIPBOARD_FILES:
-      core.readPastedFiles(request);
+      if (dv.getUint8(5)) core.readImage(request);
+      else core.readPastedFiles(request);
+      return null;
+    case CLIPBOARD_WRITE_IMAGE:
+      core.writeImage(new Uint8Array(buffer, 5)).then((ok) => clipboardAnswer(request, ok ? 2 : 0, ''));
       return null;
     case OPEN_URI:
       uriAnswer(request, core.guard(() => openUri(readLong(buffer, 5)[0])) === true);

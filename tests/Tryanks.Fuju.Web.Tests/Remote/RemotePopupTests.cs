@@ -270,6 +270,10 @@ public sealed class RemotePopupTests
         public bool OnFocusChanged(bool focused) => true;
 
         public bool OnCompositionChanged(bool composing) => true;
+
+        public void OnPaste()
+        {
+        }
     }
 
     private sealed class Events : IWindowEvents

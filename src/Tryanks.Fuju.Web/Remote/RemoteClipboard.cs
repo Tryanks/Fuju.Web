@@ -3,8 +3,8 @@ using Fuju.Platform;
 namespace Tryanks.Fuju.Web.Remote;
 
 /// <summary>
-/// The clipboard of the browser a page is open in, for that page's windows: text, HTML beside it, and the
-/// files of a paste, as <see cref="WebClipboard"/> has them in WebAssembly.
+/// The clipboard of the browser a page is open in, for that page's windows: text, HTML beside it, PNG
+/// images and the files of a paste, as <see cref="WebClipboard"/> has them in WebAssembly.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -20,7 +20,9 @@ namespace Tryanks.Fuju.Web.Remote;
 /// <para>
 /// <b>Reading.</b> A paste the user starts (Ctrl+V, or Command+V) is answered from the browser's own <c>paste</c> event,
 /// which carries the clipboard's text: the key reaches the application, which reads the clipboard, and the page answers
-/// with what the event carried, with no prompt and in any context. A read at another time asks
+/// with what the event carried, for as many reads as the application makes in the next five seconds or until the next key
+/// or click, with no prompt and in any context. So is a paste from the browser's own menu, and one in a native field
+/// whose pastes the application takes. A read at another time asks
 /// <c>navigator.clipboard.readText</c>, which Chromium answers once the user allows it, Firefox after the user confirms
 /// a paste prompt, and WebKit only from its own paste button; over plain HTTP it does not exist and the read returns
 /// <see langword="null"/>. The page answers in parts, so text of any length up to
@@ -32,6 +34,10 @@ namespace Tryanks.Fuju.Web.Remote;
 /// browser until the application reads an item, chunk by chunk as from a file picker (<see cref="RemoteFiles"/>), and
 /// the page lets go of a file once the application holds its item no longer. Nothing is stored on the application's side.
 /// </para>
+/// <para>
+/// <b>Images.</b> One is written as a PNG and read as one: the paste's, or at another time the one
+/// <c>navigator.clipboard.read</c> gives, whose bytes come as a file's do.
+/// </para>
 /// </remarks>
 internal sealed class RemoteClipboard(RemoteServices services) : BrowserClipboard
 {
@@ -42,12 +48,12 @@ internal sealed class RemoteClipboard(RemoteServices services) : BrowserClipboar
     }
 
     /// <inheritdoc/>
-    protected override async ValueTask<StorageItem[]?> ReadFiles(CancellationToken cancellationToken)
+    protected override async ValueTask<StorageItem[]?> ReadFiles(bool image, CancellationToken cancellationToken)
     {
         if (services.HasEnded)
             return null;
         int request = services.BeginFile(cancellationToken, tellPageOnCancel: true, out Task<WebFiles.Answer> answer);
-        services.Send(w => w.Start(RemoteProtocol.ClipboardFiles).I32(request));
+        services.Send(w => w.Start(RemoteProtocol.ClipboardFiles).I32(request).U8(image ? 1 : 0));
         try
         {
             return await RemoteFiles.ItemsAsync(services, answer).ConfigureAwait(true);
@@ -57,6 +63,10 @@ internal sealed class RemoteClipboard(RemoteServices services) : BrowserClipboar
             return null; // The page went away, or could not list them: there is nothing to paste.
         }
     }
+
+    /// <inheritdoc/>
+    protected override ValueTask<bool> WriteImage(ReadOnlyMemory<byte> png) =>
+        services.HasEnded ? ValueTask.FromResult(false) : new ValueTask<bool>(services.WriteClipboardImage(png));
 
     /// <inheritdoc/>
     public override ValueTask<bool> SetTextAsync(string text)

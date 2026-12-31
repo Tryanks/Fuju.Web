@@ -345,6 +345,10 @@ internal sealed partial class RemoteWindow : IPlatformWindow, IPlatformNativeTex
             case 3:
                 _events.OnCompositionEnd();
                 break;
+            case 4:
+                // From the browser's own menu; the clipboard answers with what was pasted.
+                _events.OnTextCommand(TextCommand.Paste, extendSelection: false);
+                break;
         }
     }
 }

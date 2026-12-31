@@ -976,6 +976,7 @@ public sealed class WebPlatform : IPlatform, IPlatformLocale, IPlatformUriLaunch
                 1 => field.DeliverSelectionChanged(arg0, arg1),
                 2 => field.DeliverFocusChanged(arg0 != 0),
                 3 => field.DeliverCompositionChanged(arg0 != 0),
+                4 => field.DeliverPaste(),
                 _ => true,
             };
             return taken ? 1 : 0;

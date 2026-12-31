@@ -119,6 +119,13 @@ internal sealed unsafe class WebTextField : IDomTextField
 
     internal bool DeliverCompositionChanged(bool composing) => _disposed || _client.OnCompositionChanged(composing);
 
+    internal bool DeliverPaste()
+    {
+        if (!_disposed)
+            _client.OnPaste();
+        return true;
+    }
+
     public void Dispose()
     {
         if (_disposed)

@@ -6,7 +6,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from checks import (click_center, verify_composition, verify_disabled_focused_field, verify_field_focused_as_it_is_disabled,
-                    verify_focused_field_removal, verify_inline_field, verify_keys_after_tab, verify_purpose_selection, verify_refused_edit, verify_rewritten_typing, verify_scrolled_text_area_keys,
+                    verify_focused_field_removal, verify_inline_field, verify_keys_after_tab, verify_purpose_selection, verify_refused_edit, verify_rewritten_typing, verify_scrolled_text_area_keys, verify_taken_paste,
                     verify_typing_into_replaced_text, verify_settings, verify_text_fields_tab,
                     verify_window_blur_order)
 from harness import argument_parser, open_app
@@ -20,6 +20,7 @@ def main():
         click_center(app.page, '[data-fuju-testid="tab-textfields"]')
         verify_text_fields_tab(app)
         verify_inline_field(app)
+        verify_taken_paste(app)
         verify_composition(app)
         verify_rewritten_typing(app)
         verify_typing_into_replaced_text(app)

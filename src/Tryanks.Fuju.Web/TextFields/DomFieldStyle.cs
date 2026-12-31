@@ -12,7 +12,7 @@ namespace Tryanks.Fuju.Web.TextFields;
 /// </summary>
 internal readonly struct DomFieldStyle
 {
-    /// <summary>1 multiline, 2 wraps lines, 4 read-only, 8 enabled, 16 right to left, 32 italic, 64 synthetic bold, 128 synthetic italic.</summary>
+    /// <summary>1 multiline, 2 wraps lines, 4 read-only, 8 enabled, 16 right to left, 32 italic, 64 synthetic bold, 128 synthetic italic, 256 reports pastes.</summary>
     public int Flags { get; init; }
 
     public int Weight { get; init; }
@@ -68,7 +68,8 @@ internal readonly struct DomFieldStyle
                 (state.IsRightToLeft ? 16 : 0) |
                 (italic ? 32 : 0) |
                 (synBold ? 64 : 0) |
-                (synItalic ? 128 : 0),
+                (synItalic ? 128 : 0) |
+                (state.ReportsPaste ? 256 : 0),
             Weight = weight,
             CssFamily = cssFamily,
             Language = language,

@@ -402,6 +402,10 @@ internal sealed unsafe partial class WebWindow : IPlatformWindow, IPlatformNativ
             case 3:
                 _events.OnCompositionEnd();
                 break;
+            case 4:
+                // From the browser's own menu; the clipboard answers with what was pasted.
+                _events.OnTextCommand(TextCommand.Paste, extendSelection: false);
+                break;
         }
     }
 

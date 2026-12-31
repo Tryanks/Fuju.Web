@@ -995,6 +995,80 @@ def verify_pasted_file(app):
     print("PASTED_FILE_PASS: the paste key gave the application the file's name and its bytes")
 
 
+PASTE = """(sources) => {
+    // A 2 x 2 picture, drawn here, as a browser names a copied one.
+    const give = async () => {
+        const data = new DataTransfer();
+        for (const [kind, value] of Object.entries(sources)) {
+            if (kind === 'text') data.setData('text/plain', value);
+            if (kind === 'file') data.items.add(new File(['pasted'], value, { type: 'text/plain' }));
+            if (kind === 'picture') {
+                const canvas = document.createElement('canvas');
+                canvas.width = canvas.height = 2;
+                canvas.getContext('2d').fillRect(0, 0, 2, 2);
+                const blob = await new Promise((resolve) => canvas.toBlob(resolve, value));
+                data.items.add(new File([blob], 'image.png', { type: value }));
+            }
+        }
+        const event = new Event('paste', { bubbles: true, cancelable: true });
+        Object.defineProperty(event, 'clipboardData', { value: data });
+        document.activeElement.dispatchEvent(event);
+        return event.defaultPrevented;
+    };
+    return give();
+}"""
+
+
+def verify_taken_paste(app):
+    """A paste from the browser's own menu, whose event comes with no key: in a native field the application takes pastes
+    in, it gets the picture or the file, and the text it leaves goes in the field at the selection; another native field
+    keeps the browser's paste; an editor Fuju draws has its paste command. Then a picture the application copies."""
+    page = app.page
+    caption = '[data-fuju-testid="tf-caption"] input[data-fuju-field]'
+
+    def attached(expected):
+        page.wait_for_function("(t) => document.querySelector('[data-fuju-testid=\"tf-attached\"]').textContent.includes(t)",
+                               arg=expected, timeout=10000)
+
+    focus_field(page, caption)
+    page.keyboard.type("ab")
+    page.keyboard.press("ArrowLeft")
+    assert page.evaluate(PASTE, {"text": "日本"}), "The browser's own paste was not held back"
+    attached("Caption=[a日本b]")
+    page.wait_for_function("(sel) => document.querySelector(sel).value === 'a日本b'", arg=caption, timeout=5000)
+    page.keyboard.type("!")
+    attached("Caption=[a日本!b]")
+    page.evaluate(PASTE, {"file": "貼.txt", "text": "not this"})
+    attached("Attached=[貼.txt]; Caption=[a日本!b]")
+    page.evaluate(PASTE, {"picture": "image/jpeg"})
+    attached("Attached=[picture of")
+
+    # The clipboard is this computer's: the page's write is caught on its way.
+    page.evaluate("""() => {
+        Object.defineProperty(navigator.clipboard, 'write', { configurable: true, value: async (items) => {
+            const png = await items[0].getType('image/png');
+            const bitmap = await createImageBitmap(png);
+            window.__fujuCopied = `${items[0].types} ${bitmap.width}x${bitmap.height}`;
+        } });
+    }""")
+    click_center(page, '[data-fuju-testid="tf-copy-picture"]')
+    attached("Attached=[copied]")
+    copied = page.evaluate("() => { delete navigator.clipboard.write; return window.__fujuCopied; }")
+    assert copied == "image/png 2x2", f"The copied picture: {copied}"
+
+    focus_field(page, SECOND)
+    assert not page.evaluate(PASTE, {"text": "x"}), "A field whose pastes the application does not take lost the browser's paste"
+
+    message = '.fuju-a11y [role="textbox"][data-testid="tf-message"]'
+    click_center(page, '[data-fuju-testid="tf-message"]', x_ratio=0.75)
+    page.wait_for_function("""() => document.activeElement.matches('textarea:not([data-fuju-field])')
+                              && !document.activeElement.readOnly""", timeout=5000)
+    before = page.evaluate("(sel) => document.querySelector(sel).textContent", message)
+    page.evaluate(PASTE, {"text": "menu"})
+    page.wait_for_function("([sel, value]) => document.querySelector(sel).textContent === value", arg=[message, before + "menu"], timeout=5000)
+    print("TAKEN_PASTE_PASS: text, a file and a picture pasted in a field, a picture copied, a paste in a drawn editor")
+
+
 def verify_full_screen(app):
     """A full-screen area puts the page in the browser's full screen, and is back in its place when the browser leaves:
     after the entry is over, and in the middle of it, as soon as the page has its full-screen element and before the

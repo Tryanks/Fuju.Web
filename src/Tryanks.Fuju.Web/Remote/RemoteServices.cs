@@ -104,6 +104,15 @@ internal sealed class RemoteServices
         return pending.Task;
     }
 
+    /// <summary>The page's clipboard: writes a PNG file.</summary>
+    public Task<bool> WriteClipboardImage(ReadOnlyMemory<byte> png)
+    {
+        var pending = new BoolPending();
+        int request = Begin(pending);
+        Send(w => w.Start(RemoteProtocol.ClipboardWriteImage).I32(request).Bytes(png.Span));
+        return pending.Task;
+    }
+
     /// <summary>The page's clipboard: reads; see <see cref="RemoteClipboard"/>.</summary>
     public Task<string?> ReadClipboard(ClipboardRead kind, CancellationToken cancellationToken)
     {

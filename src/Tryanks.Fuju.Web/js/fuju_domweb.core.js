@@ -803,6 +803,7 @@ addToLibrary({
           FujuDomWeb.pendingReads = null;
           for (const [request, kind] of pending) {
             if (kind === FujuDomWeb.PASTED_FILES) FujuDomWeb.readPastedFiles(request);
+            else if (kind === FujuDomWeb.PASTED_IMAGE) FujuDomWeb.fileResult(request, 1);
             else FujuDomWeb.clipboardResult(request, 0, '');
           }
         }, 0);
@@ -810,11 +811,13 @@ addToLibrary({
       return !!handled;
     },
 
-    // The kind of a pending read that asks for a paste's files; the others are ClipboardRead's.
+    // The kinds of a pending read that asks for a paste's files or its image; the others are ClipboardRead's.
     PASTED_FILES: -1,
+    PASTED_IMAGE: -2,
 
     // ClipboardRead in BrowserClipboard.cs: plain, HTML, has plain, has HTML. getData is available only
-    // during the event. A rich editor may ask for HTML first and fall back to plain text in a continuation.
+    // during the event. What it carried answers every read until the next key, click or write, or for five seconds: an
+    // application may ask for HTML or files first and then for the plain text.
     rememberPaste(e) {
       const data = e.clipboardData;
       const read = (type) => data && data.types.includes(type) ? data.getData(type) : null;
@@ -839,6 +842,50 @@ addToLibrary({
       });
     },
 
+    // Answers a file request with the image of the paste just made, or the clipboard's at another time, as a PNG file;
+    // status 1 when there is none or the browser refuses it.
+    readImage(request) {
+      const files = FujuDomWeb.pastedFiles;
+      FujuDomWeb.fileTask(request, async () => {
+        let png = null;
+        try {
+          let image = files && files.find((file) => file.type.startsWith('image/'));
+          if (!files && navigator.clipboard && navigator.clipboard.read) {
+            for (const item of await navigator.clipboard.read()) {
+              const type = item.types.includes('image/png') ? 'image/png' : item.types.find((t) => t.startsWith('image/'));
+              if (!type) continue;
+              image = await item.getType(type);
+              break;
+            }
+          }
+          if (image) png = image.type === 'image/png' ? image : await FujuDomWeb.encodePng(image);
+        } catch (_) { /* refused, or not an image the browser reads */ }
+        if (png) FujuDomWeb.fileItems(request, [new File([png], 'image.png', { type: 'image/png' })]);
+        else FujuDomWeb.fileResult(request, 1);
+      });
+    },
+
+    async encodePng(image) {
+      const bitmap = await createImageBitmap(image);
+      const canvas = document.createElement('canvas');
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      canvas.getContext('2d').drawImage(bitmap, 0, 0);
+      bitmap.close();
+      return new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+    },
+
+    // Puts a PNG file on the clipboard; whether the browser did.
+    async writeImage(bytes) {
+      FujuDomWeb.forgetPaste();
+      try {
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': new Blob([bytes], { type: 'image/png' }) })]);
+        return true;
+      } catch (_) {
+        return false; // refused, or a page without the asynchronous clipboard (plain HTTP)
+      }
+    },
+
     onPaste(w, e) {
       e.preventDefault();
       const pending = FujuDomWeb.pendingReads;
@@ -848,11 +895,13 @@ addToLibrary({
         const paste = FujuDomWeb.pasted;
         for (const [request, kind] of pending) {
           if (kind === FujuDomWeb.PASTED_FILES) FujuDomWeb.readPastedFiles(request);
+          else if (kind === FujuDomWeb.PASTED_IMAGE) FujuDomWeb.readImage(request);
           else FujuDomWeb.readClipboard(kind, paste).then((text) => FujuDomWeb.clipboardResult(request, text === null ? 0 : 1, text || ''));
         }
       } else if (w && w.textInput.active && e.clipboardData) {
-        const text = e.clipboardData.getData('text/plain');
-        if (text) FujuDomWeb.sendText(w, 0, text, 0, 0);
+        // A paste from the browser's own menu: the application's paste command, whose reads the event answers.
+        FujuDomWeb.rememberPaste(e);
+        FujuDomWeb.sendText(w, 4, '', 0, 0);
       }
     },
 
@@ -860,9 +909,7 @@ addToLibrary({
       const html = (kind & 1) !== 0, check = kind >= 2;
       if (pasted) {
         const data = html ? pasted.html : pasted.plain;
-        if (check) return data === null ? null : '1';
-        if (!html || data) FujuDomWeb.pasted = null;
-        return data;
+        return check && data !== null ? '1' : data;
       }
       const clipboard = navigator.clipboard;
       if (!clipboard) return null;
@@ -1477,6 +1524,15 @@ addToLibrary({
       });
       on('input', () => { if (!f.cancelling) FujuDomWeb.reportFieldDiff(f); });
       on('compositionend', () => FujuDomWeb.endFieldComposition(f));
+      // The application takes pastes in this field: it hears of the paste in place of the browser's own, and reads what
+      // the event carried.
+      on('paste', (e) => {
+        if (!f.reportsPaste || f.disposed || f.composing) return;
+        e.preventDefault();
+        FujuDomWeb.reportFieldDiff(f);
+        FujuDomWeb.rememberPaste(e);
+        FujuDomWeb.deliver(() => FujuDomWeb.call(FujuDomWeb.TEXT_FIELD, f.id, 4, 0, 0, 0));
+      });
       on('select', () => FujuDomWeb.reportFieldSelection(f));
       on('mouseup', () => FujuDomWeb.reportFieldSelection(f));
       on('focus', () => {
@@ -1649,8 +1705,9 @@ addToLibrary({
     },
 
     // The field's purpose (TextInputPurpose), flags (1 multiline, 2 wraps lines, 4 read-only, 8 enabled, 16 right to
-    // left, 32 italic, 64 synthetic bold, 128 synthetic italic), length limit (0: none), weight, colours (0xRRGGBBAA),
-    // alignment (TextAlignment), font size and line height in CSS pixels, CSS family and language ('' for none).
+    // left, 32 italic, 64 synthetic bold, 128 synthetic italic, 256 reports pastes), length limit (0: none), weight,
+    // colours (0xRRGGBBAA), alignment (TextAlignment), font size and line height in CSS pixels, CSS family and language
+    // ('' for none).
     updateField(id, purpose, flags, lengthLimit, weight, fgRgba, selRgba, caretRgba, alignment, fontSize, lineHeight, family, lang, letterSpacing, features, variations) {
       const f = FujuDomWeb.fields.get(id);
       if (!f || f.disposed) return;
@@ -1662,6 +1719,7 @@ addToLibrary({
       const italic = (flags & 32) !== 0;
       const synBold = (flags & 64) !== 0;
       const synItalic = (flags & 128) !== 0;
+      f.reportsPaste = (flags & 256) !== 0;
 
       if (isMultiline !== f.isMultiline) {
         const oldEl = f.el;

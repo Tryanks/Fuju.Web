@@ -29,7 +29,7 @@ namespace Tryanks.Fuju.Web.Remote;
 internal static class RemoteProtocol
 {
     /// <summary>The version of these messages; the page sends the one it speaks, and a page that speaks another is refused.</summary>
-    public const ushort Version = 4;
+    public const ushort Version = 5;
 
     // ---- From the page ----
 
@@ -217,8 +217,14 @@ internal static class RemoteProtocol
     /// <summary>App: i32 surface, i32 drag sequence, u8 effect (0 none, 1 copy).</summary>
     public const byte DropEffect = 56;
 
-    /// <summary>App: u32 request. Page: a <see cref="FileAnswer"/> that lists the files of the paste just made, or status 1 for none.</summary>
+    /// <summary>
+    /// App: u32 request, u8 whether the image is asked for. Page: a <see cref="FileAnswer"/> that lists the files of the
+    /// paste just made, or its image (the clipboard's at another time) as a PNG file, or status 1 for none.
+    /// </summary>
     public const byte ClipboardFiles = 57;
+
+    /// <summary>App: u32 request, a PNG file's bytes. Page: <see cref="ClipboardAnswer"/>.</summary>
+    public const byte ClipboardWriteImage = 58;
 
     /// <summary>Page: u8 status (0 refused or empty, 1 text read, 2 written), u8 last part, 2 bytes of padding, u32 request, the text's UTF-16 units.</summary>
     public const byte ClipboardAnswer = 40;
